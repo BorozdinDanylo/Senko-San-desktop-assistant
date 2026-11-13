@@ -17,3 +17,6 @@ build-backend = "uv_build"
 
 [tool.uv.sources]
 senko-protocol = { workspace = true }
+
+[project.scripts]
+senko = "senko_client.senko_cli:app"

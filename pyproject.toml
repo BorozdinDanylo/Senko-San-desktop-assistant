@@ -25,6 +25,7 @@ dependencies = [
     "fishaudio>=0.0.5",
     "tiktoken>=0.14.0",
     "aiosqlite>=0.22.1",
+    "typer[all]>=0.29.1",
 ]
 
 [tool.uv.workspace]
