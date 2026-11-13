@@ -3,7 +3,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from listener import TextInput
+from listener.text_combining.text_input import TextInput
+from core.components import Queues
+from unittest.mock import patch
 
 
 class TextInputTests(unittest.IsolatedAsyncioTestCase):
@@ -25,6 +27,11 @@ class TextInputTests(unittest.IsolatedAsyncioTestCase):
         for text in ("first", "second", "third"):
             text_input.text_queue.put_nowait(text)
 
+        queue_patch = patch.multiple(
+            Queues, text_queue=text_input.text_queue, tts_queue=text_input.tts_queue,
+        )
+        queue_patch.start()
+        self.addCleanup(queue_patch.stop)
         worker = asyncio.create_task(text_input.hear())
         try:
             answer = await asyncio.wait_for(text_input.tts_queue.get(), timeout=1)

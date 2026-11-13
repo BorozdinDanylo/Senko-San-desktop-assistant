@@ -6,6 +6,8 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from senko import NewMessage
+from core.components import Queues
+from openai.types.responses import ResponseInputItemParam
 
 
 class IntegrationTests(unittest.IsolatedAsyncioTestCase):
@@ -14,7 +16,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             'type': 'function_call_output', 'call_id': 'call', 'output': '{"success":true}'
         }))
         with patch.dict(sys.modules, {'tools': types.SimpleNamespace(Tool=fake_tool)}):
-            from senko import Speaker
+            from senko.models.speaker import Speaker
         from openai.types.responses import ResponseFunctionToolCall
         call = ResponseFunctionToolCall(type='function_call', call_id='call', name='terminal_command', arguments='{"command":"true"}')
 
@@ -31,7 +33,20 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         speaker = Speaker.__new__(Speaker)
         speaker.text_analiz = asyncio.Queue()
         speaker.tts_queue = asyncio.Queue()
-        speaker.history = []
+        messages: list[ResponseInputItemParam] = []
+
+        async def add_message(message: ResponseInputItemParam) -> None:
+            messages.append(message)
+
+        speaker.history = types.SimpleNamespace(
+            load=AsyncMock(), add=AsyncMock(side_effect=add_message),
+            get=lambda: list(messages), open_new_chunk=AsyncMock(),
+        )
+        queue_patch = patch.multiple(
+            Queues, text_analiz=speaker.text_analiz, tts_queue=speaker.tts_queue,
+        )
+        queue_patch.start()
+        self.addCleanup(queue_patch.stop)
         speaker.client = types.SimpleNamespace(responses=types.SimpleNamespace(create=client))
         NewMessage.clear()
         speaker.text_analiz.put_nowait('Перевір')
@@ -59,15 +74,18 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             NewMessage.clear()
 
     async def test_tts_discards_synthesis_from_previous_generation(self):
-        fish = types.ModuleType('fishaudio')
+        fish = types.ModuleType('fishaudio.client')
         fish.AsyncFishAudio = object
         utils = types.ModuleType('fishaudio.utils')
         utils.play = lambda audio: None
-        with patch.dict(sys.modules, {'fishaudio': fish, 'fishaudio.utils': utils}), patch.dict('os.environ', {'SENKO_SAN_API_KEY': 'test', 'SENKO_SAN_VOICE_ID': 'test'}):
+        with patch.dict(sys.modules, {'fishaudio.client': fish, 'fishaudio.utils': utils}), patch.dict('os.environ', {'SENKO_SAN_API_KEY': 'test', 'SENKO_SAN_VOICE_ID': 'test'}):
             module = importlib.import_module('voice.model.senko')
         voice = module.SenkoVoice.__new__(module.SenkoVoice)
         voice.tts_queue = asyncio.Queue()
         voice.audio_queue = asyncio.Queue()
+        queue_patch = patch.object(Queues, "tts_queue", voice.tts_queue)
+        queue_patch.start()
+        self.addCleanup(queue_patch.stop)
         started = asyncio.Event()
         release = asyncio.Event()
 
@@ -83,6 +101,8 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(voice.tts_worker())
         try:
             await asyncio.wait_for(started.wait(), 1)
+            await voice.stop_talking()
+            self.assertIn('Старе.', NewMessage.get_message(clear=False))
             NewMessage.get_message()
             release.set()
             await asyncio.sleep(.01)

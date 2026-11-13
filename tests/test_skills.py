@@ -24,7 +24,7 @@ with patch.object(Path, 'rglob', side_effect=AssertionError('dynamic discovery c
     from senko import SENKO_PROMPT
     print(SENKO_PROMPT)
 """
-        result = subprocess.run([sys.executable, '-c', script], cwd='/', env={**os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parents[1] / 'src')}, capture_output=True, text=True, check=True)
+        result = subprocess.run([sys.executable, '-c', script], cwd='/', env={**os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parents[1] / 'core' / 'src')}, capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout, SENKO_PROMPT + '\n')
 
     def test_empty_and_interrupted_history(self):
@@ -48,7 +48,7 @@ class TerminalIntegrationTests(unittest.TestCase):
 import asyncio, json, sys, types
 from pathlib import Path
 package = types.ModuleType('tools')
-package.__path__ = [str(Path('src/tools').resolve())]
+package.__path__ = [str(Path('core/src/tools').resolve())]
 sys.modules['tools'] = package
 from tools.terminal.terminal_tool import TerminalTool
 from tools.types.tool import Tool
@@ -74,7 +74,9 @@ async def main():
     with tempfile.TemporaryDirectory() as sandbox:
         store = shlex.quote(str(Path(sandbox) / 'todo.md'))
         helper = 'python3 /home/Senka/skills/todo/scripts/tasks.py --file ' + store
-        result = json.loads(await settle(TerminalTool.command(helper + ' init')))
+        raw: str = await settle(TerminalTool.command(helper + ' init'))
+        assert raw.startswith('{'), repr(raw)
+        result = json.loads(raw)
         assert result['ok'] and result['created']
         result = json.loads(await settle(TerminalTool.command(helper + " add --description 'Terminal integration task'")))
         assert result['ok'] and result['task']['status'] == 'pending'

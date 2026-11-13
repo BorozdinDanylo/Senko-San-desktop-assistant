@@ -51,14 +51,19 @@ class Speaker:
 
         return prompt
 
-    async def live(self):
+    async def live(self) -> None:
         await self.history.load()
         print("Senko-San is ready")
+        continuation: bool = False
+
         while True:
-            text = await Queues.text_analiz.get()
-            # await Events.on_interrupt.emit()
+            if not continuation:
+                text: str = await Queues.text_analiz.get()
+                await self.update_content("assistant", NewMessage.get_message())
+                await self.history.open_new_chunk()
+                await self.update_content("user", text)
+
             await asyncio.sleep(0)  # Drain queued speech before the next response.
-            await self.update_content("user", text)
             messages = self.history.get()
 
             stream: AsyncStream[ResponseStreamEvent] = await self.client.responses.create(
@@ -130,10 +135,10 @@ class Speaker:
                     await self.history.add(tool_answer)
 
                 print("Recalling Senko...")
-                await Queues.text_analiz.put("")
+                continuation = True
 
-            await self.update_content("assistant", NewMessage.get_message())
-            await self.history.open_new_chunk()
+            else:
+                continuation = False
 
             # Give the transcription router current context without resetting playback tracking.
             # answer = NewMessage.get_message(clear=False)

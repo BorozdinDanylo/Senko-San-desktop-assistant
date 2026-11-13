@@ -19,7 +19,7 @@ class TerminalTool(Tool):
     prompt: Literal["__SENKO_PROMPT__"] = "__SENKO_PROMPT__"
 
     @classmethod
-    def initialize(cls):
+    def initialize(cls) -> None:
         cls.rows = 30
         cls.cols = 120
 
@@ -40,7 +40,7 @@ class TerminalTool(Tool):
         cls.stream = pyte.Stream(cls.screen_buffer)
 
         cls.process.sendline(
-            f"export PS1='{cls.prompt} '"
+            f"bind 'set enable-bracketed-paste off'; export PS1='{cls.prompt} '"
         )
 
         cls.process.expect(cls.prompt)

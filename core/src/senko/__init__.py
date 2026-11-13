@@ -27,12 +27,12 @@ class NewMessage:
     spoken_text: str = ""
 
     @classmethod
-    def add_text(cls, text: str):
+    def add_text(cls, text: str) -> None:
         cls.full_text += f"{text} "
         print(text)
 
     @classmethod
-    def spoken(cls, text: str):
+    def spoken(cls, text: str) -> None:
         if not cls.full_text[len(cls.spoken_text):].startswith(f"{text} "):
             return
 
@@ -40,7 +40,7 @@ class NewMessage:
         print(text)
 
     @classmethod
-    def clear(cls):
+    def clear(cls) -> None:
         cls.generation += 1
         cls.full_text = ""
         cls.spoken_text = ""
@@ -50,9 +50,15 @@ class NewMessage:
         if cls.full_text == "":
             return ""
 
-        # unspoken_text = cls.full_text[len(cls.spoken_text):] if cls.full_text.startswith(cls.spoken_text) else cls.full_text
-
-        message: str = cls.spoken_text.strip()
+        unspoken_text: str = (
+            cls.full_text[len(cls.spoken_text):]
+            if cls.full_text.startswith(cls.spoken_text)
+            else cls.full_text
+        )
+        message: str = (
+            f"Spoken text: {cls.spoken_text.strip() or '<empty>'}\n"
+            f"Unspoken text: {unspoken_text.strip() or '<empty>'}"
+        )
 
         if clear:
             cls.clear()
