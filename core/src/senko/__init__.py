@@ -11,7 +11,7 @@ with open(SENKO_PROMPT_FILE, "r", encoding="utf-8") as f:
 # Senko-San config
 type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
 
-SENKO_MODEL_NAME: ChatModel = "gpt-5.6-luna"
+SENKO_MODEL_NAME: ChatModel = "gpt-6-luna"
 SENKO_THINK_MODE: ReasoningEffort = "low"
 SENKO_TEMPERATURE = .7
 
