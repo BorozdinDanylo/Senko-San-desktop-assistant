@@ -1,12 +1,53 @@
 import asyncio
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from audio.input import Microphone
+from audio import input as audio_input
 from senko_protocol.enum import MicrophoneActions
 
 
 class MicrophoneCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_microphone_recovers_when_pipewire_becomes_available(self) -> None:
+        Microphone.singleton = None
+        self.addCleanup(setattr, Microphone, 'singleton', None)
+        microphone: Microphone = Microphone()
+        self.addAsyncCleanup(microphone.stop_streaming)
+        opened: asyncio.Event = asyncio.Event()
+        context: MagicMock = MagicMock()
+        context.__enter__.side_effect = lambda: opened.set()
+
+        with patch.object(audio_input, 'MICROPHONE_RETRY_DELAY', 0.001), patch.object(
+            audio_input.sd, 'InputStream',
+            side_effect=[audio_input.sd.PortAudioError('audio session not ready'), context],
+        ) as factory, self.assertLogs(audio_input.logger, level='WARNING'):
+            await microphone.start_streaming()
+            await asyncio.wait_for(opened.wait(), 1)
+            self.assertEqual(factory.call_count, 2)
+            self.assertIsNotNone(microphone.stream)
+            self.assertFalse(microphone.stream.done())
+            await microphone.stop_streaming()
+
+        context.__exit__.assert_called_once()
+        self.assertFalse(microphone.status)
+
+    async def test_microphone_off_cancels_retry_without_reopening_device(self) -> None:
+        Microphone.singleton = None
+        self.addCleanup(setattr, Microphone, 'singleton', None)
+        microphone: Microphone = Microphone()
+        self.addAsyncCleanup(microphone.stop_streaming)
+
+        with patch.object(audio_input.sd, 'InputStream', side_effect=audio_input.sd.PortAudioError('offline')) as factory:
+            with self.assertLogs(audio_input.logger, level='WARNING'):
+                await microphone.start_streaming()
+                await asyncio.sleep(0)
+            await microphone.set_status(MicrophoneActions.OFF)
+            await asyncio.sleep(0)
+
+        self.assertEqual(factory.call_count, 1)
+        self.assertIsNone(microphone.stream)
+        self.assertFalse(microphone.status)
+
     async def test_on_off_switch_release_stream_and_clear_audio(self) -> None:
         Microphone.singleton = None
         microphone: Microphone = Microphone()

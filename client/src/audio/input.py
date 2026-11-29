@@ -5,12 +5,15 @@ from typing import Self, Literal
 import sounddevice as sd
 import numpy as np
 import asyncio
+import logging
 
 
 SAMPLE_RATE = 16_000
 MAX_SILENT_LENGTH = .8
 MIN_SPEECH_CHUNKS_LENGTH = 12
 MIN_VOLUME = -35
+MICROPHONE_RETRY_DELAY: float = 5.0
+logger: logging.Logger = logging.getLogger(__name__)
 
 
 def is_speaking(audio: np.ndarray) -> bool:
@@ -66,15 +69,25 @@ class Microphone:
 
 
     async def create_stream(self) -> None:
-        with sd.InputStream(
-                device="pipewire",
-                samplerate=SAMPLE_RATE,
-                channels=1,
-                dtype="float32",
-                callback=self.sound_buffer_control,
-                blocksize=1600,  # приблизно 100 ms
-        ):
-            await asyncio.Event().wait()
+        while True:
+            try:
+                with sd.InputStream(
+                        device="pipewire",
+                        samplerate=SAMPLE_RATE,
+                        channels=1,
+                        dtype="float32",
+                        callback=self.sound_buffer_control,
+                        blocksize=1600,  # приблизно 100 ms
+                ):
+                    self.start_silent_at = monotonic()
+                    print("Stream Started")
+                    await asyncio.Event().wait()
+            except sd.PortAudioError as error:
+                logger.warning(
+                    "Cannot open microphone: %s; retrying in %s seconds",
+                    error, MICROPHONE_RETRY_DELAY,
+                )
+                await asyncio.sleep(MICROPHONE_RETRY_DELAY)
 
     def silent_check(self, audio: np.ndarray) -> None:
         time_now: float = monotonic()
@@ -103,7 +116,6 @@ class Microphone:
         self.start_silent_at = monotonic()
         print("Start Streaming...")
         self.stream = asyncio.create_task(self.create_stream())
-        print("Stream Started")
         self._status = True
 
     async def stop_streaming(self) -> None:
