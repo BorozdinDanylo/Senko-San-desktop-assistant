@@ -13,7 +13,7 @@ coding tasks through Codex.
 - Generates replies with OpenAI and speech with Fish Audio.
 - Stores conversation history in SQLite and loads optional startup memories.
 - Runs terminal commands and monitors background Codex tasks.
-- Connects the assistant and audio client over a local Unix socket.
+- Connects independent components through a local Crossbar WAMP router.
 - Controls the desktop microphone with `senko microphone on|off|switch`.
 
 ## Production deployment
@@ -41,6 +41,7 @@ From the repository root:
 
 ```bash
 uv sync --locked --all-packages
+.venv/bin/python deployment/patch_autobahn.py
 cp .env.example .env
 ```
 
@@ -51,7 +52,7 @@ for your own unprivileged account:
 
 | Path | Purpose |
 | --- | --- |
-| `/run/senko/` | Writable socket directory; socket is `/run/senko/senko.sock` |
+| `/run/senko/` | Router-owned directory; socket is `/run/senko/senko.sock` |
 | `/home/Senka/memory/` | Writable directory for `history.db` |
 | `/home/Senka/main_memories.md` | Optional long-term memory |
 | `/home/Senka/notes_to_next_start.md` | Optional startup notes |
@@ -65,8 +66,10 @@ Do not run the assistant as root.
 
 ## Run
 
-Start the assistant and audio client in separate terminals, from the repository
-root:
+First prepare/start the independent router and provision separate component
+tickets using [the deployment guide](deployment/README.md). For tests, that guide
+provides a temporary-router setup that never uses the production socket.
+Then start the assistant and audio client in separate terminals:
 
 ```bash
 uv run python -m pipeline.main
@@ -81,9 +84,8 @@ are source files, and standalone wheel installation is not supported by this
 release.
 
 To install the CLI launcher for your source checkout, see
-[the CLI instructions](client/README.md). `senko status` checks whether Core's
-socket is reachable. Microphone commands require the updated desktop audio
-client to be running and connected.
+[the CLI instructions](client/README.md). `senko status` invokes Core's registered
+procedure. Microphone commands invoke Desktop directly and work without Core.
 
 ## Project layout
 
@@ -91,7 +93,8 @@ client to be running and connected.
 | --- | --- |
 | `core/` | Assistant runtime, speech recognition, response generation, tools |
 | `client/` | Microphone capture and audio playback |
-| `protocol/` | Shared messages, framing, events, and shutdown helpers |
+| `protocol/` | WAMP contracts, local events, and shutdown helpers |
+| `deployment/router/` | Independent Crossbar configuration and uv environment |
 | `skills/` | Memory and task-management instructions and helpers |
 | `tests/` | Offline behavior and integration tests |
 
@@ -123,5 +126,7 @@ uv run python -m unittest discover -s tests -v
 uv lock --check
 ```
 
-Tests mock remote services; a passing suite does not validate a live GPU,
-microphone, paid API, or an authenticated Codex session.
+Tests mock remote services and start real temporary Crossbar routers when the
+isolated router environment is installed. A passing suite does not validate a
+live GPU, microphone, paid API, or an authenticated Codex session. See the
+[WAMP contracts](protocol/README.md) for message limits and library fixes.

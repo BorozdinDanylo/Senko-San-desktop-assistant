@@ -44,6 +44,7 @@ class Microphone:
         self.loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
 
         self._status: bool = False
+        self.active: bool = False
 
         self.initialized: Literal[True] = True
 
@@ -81,13 +82,19 @@ class Microphone:
                 ):
                     self.start_silent_at = monotonic()
                     print("Stream Started")
+                    self.active = True
+                    await Events.on_microphone_changed.emit(self.status)
                     await asyncio.Event().wait()
             except sd.PortAudioError as error:
                 logger.warning(
                     "Cannot open microphone: %s; retrying in %s seconds",
                     error, MICROPHONE_RETRY_DELAY,
                 )
-                await asyncio.sleep(MICROPHONE_RETRY_DELAY)
+            finally:
+                if self.active:
+                    self.active = False
+                    await Events.on_microphone_changed.emit(self.status)
+            await asyncio.sleep(MICROPHONE_RETRY_DELAY)
 
     def silent_check(self, audio: np.ndarray) -> None:
         time_now: float = monotonic()
@@ -117,6 +124,7 @@ class Microphone:
         print("Start Streaming...")
         self.stream = asyncio.create_task(self.create_stream())
         self._status = True
+        await Events.on_microphone_changed.emit(True)
 
     async def stop_streaming(self) -> None:
         if self.stream is None:
@@ -132,6 +140,7 @@ class Microphone:
             self.stream = None
             self.sound_buffer.clear()
             self._status = False
+            await Events.on_microphone_changed.emit(False)
 
 
 __all__ = ["Microphone"]

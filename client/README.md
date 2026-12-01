@@ -1,37 +1,38 @@
-# Senko CLI
+# Senko CLI and Desktop
 
-To use this checkout's CLI from any directory on Linux, prepare the project
-environment and add the launcher to your user command directory:
+Prepare the application and independent router as described in
+[deployment](../deployment/README.md). Install this checkout's launcher from the
+repository root:
 
 ```bash
-uv sync --all-packages
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$(pwd)/scripts/senko" "$HOME/.local/bin/senko"
 ```
 
-Run these installation commands from the repository root. Ensure
-`$HOME/.local/bin` is on your `PATH`; if needed, add
-`export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` and open a new terminal.
-The launcher uses this checkout's `.venv` without requiring activation.
-Keep the checkout in place; recreate the symlink if you move it.
-
-From any directory:
+Keep the checkout in place and include `~/.local/bin` in your PATH. Default
+credentials are `~/.config/senko/cli.ticket` for CLI and
+`~/.config/senko/desktop.ticket` for Desktop (or under `$XDG_CONFIG_HOME`). Both
+files must be private to your user. You also need membership in `senko-ipc` and
+a new login session after joining the group. Never run Desktop as root.
 
 ```bash
 senko --help
 senko status
+senko microphone
 senko microphone on
 senko microphone off
 senko microphone switch
+/opt/senko/.venv/bin/python -m senko_client
 ```
 
-Microphone commands require a running Senko server and connected audio client.
-A successful response confirms command forwarding. The `status` command checks
-socket reachability; it does not validate API credentials or microphone hardware.
+`status` calls Core's registered status procedure, so router reachability alone
+is insufficient. `microphone` reads Desktop's state; actions call Desktop
+**directly**, even with Core stopped. An action succeeds after Desktop applies
+the setting. Device availability is separately reported as `active` by the RPC
+state; an enabled microphone retries an unavailable audio device. WAMP errors,
+timeouts, missing tickets, or missing providers produce a nonzero CLI exit.
 
-For production, install the launcher from `/opt/senko/scripts/senko` after the
-upgrade described in [the deployment guide](../deployment/README.md). The CLI
-uses the production virtual environment and needs no Core environment file or
-API keys. The desktop user needs write access to `/run/senko/senko.sock`, normally
-through membership in the `senka` group. Core and the audio client must both use
-the updated command protocol.
+Desktop subscribes to global reply audio and retains its local audio queues and
+events. Future Tray clients can subscribe to microphone state changes; Desktop
+needs no Tray-specific integration. Protocol details are in
+[the shared contracts](../protocol/README.md).

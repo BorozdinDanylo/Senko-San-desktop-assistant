@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from listener.whisper.stt import SpeechToText
     from senko.models.speaker import Speaker
     from voice.model.senko import SenkoVoice
-    from server.server import Server
+    from core.ipc import CoreIPC
 
 
 class Runtime(metaclass=SingletonMeta):
@@ -17,14 +17,14 @@ class Runtime(metaclass=SingletonMeta):
         from listener.whisper.stt import SpeechToText
         from senko.models.speaker import Speaker
         from voice.model.senko import SenkoVoice
-        from server.server import Server
+        from core.ipc import CoreIPC
 
         self.stt: SpeechToText = SpeechToText()
         self.senko: Speaker = Speaker()
         self.voice: SenkoVoice = SenkoVoice()
 
-        self.server: Server = Server()
-        self.server.start()
+        self.ipc: CoreIPC = CoreIPC()
+        self.ipc.start()
 
 
     async def close(self) -> None:
@@ -32,7 +32,7 @@ class Runtime(metaclass=SingletonMeta):
             resources.push_async_callback(self.senko.history.close)
             resources.push_async_callback(self.senko.client.close)
             resources.push_async_callback(self.voice.client.close)
-            resources.push_async_callback(self.server.close)
+            resources.push_async_callback(self.ipc.close)
 
 
     @staticmethod

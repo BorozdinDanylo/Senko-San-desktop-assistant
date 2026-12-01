@@ -1,0 +1,719 @@
+{
+  "dependencies": [
+    {
+      "name": "aiohappyeyeballs",
+      "version": "2.7.1",
+      "vulns": []
+    },
+    {
+      "name": "aiohttp",
+      "version": "3.14.5",
+      "vulns": []
+    },
+    {
+      "name": "aiosignal",
+      "version": "1.4.0",
+      "vulns": []
+    },
+    {
+      "name": "annotated-types",
+      "version": "0.8.0",
+      "vulns": []
+    },
+    {
+      "name": "appdirs",
+      "version": "1.4.4",
+      "vulns": []
+    },
+    {
+      "name": "argon2-cffi",
+      "version": "25.1.0",
+      "vulns": []
+    },
+    {
+      "name": "argon2-cffi-bindings",
+      "version": "26.2.0",
+      "vulns": []
+    },
+    {
+      "name": "arrow",
+      "version": "1.4.0",
+      "vulns": []
+    },
+    {
+      "name": "attrs",
+      "version": "26.1.0",
+      "vulns": []
+    },
+    {
+      "name": "autobahn",
+      "version": "26.11.2",
+      "vulns": []
+    },
+    {
+      "name": "automat",
+      "version": "25.4.16",
+      "vulns": []
+    },
+    {
+      "name": "base58",
+      "version": "2.1.1",
+      "vulns": []
+    },
+    {
+      "name": "bcrypt",
+      "version": "5.0.0",
+      "vulns": []
+    },
+    {
+      "name": "binaryornot",
+      "version": "0.6.0",
+      "vulns": []
+    },
+    {
+      "name": "bitarray",
+      "version": "3.12.4",
+      "vulns": []
+    },
+    {
+      "name": "bjdata",
+      "version": "0.6.8",
+      "vulns": []
+    },
+    {
+      "name": "blake3",
+      "version": "1.0.11",
+      "vulns": []
+    },
+    {
+      "name": "blinker",
+      "version": "1.9.0",
+      "vulns": []
+    },
+    {
+      "name": "brotli",
+      "version": "1.2.1",
+      "vulns": []
+    },
+    {
+      "name": "cbor2",
+      "version": "6.3.0",
+      "vulns": []
+    },
+    {
+      "name": "certifi",
+      "version": "2026.11.20",
+      "vulns": []
+    },
+    {
+      "name": "cffi",
+      "version": "2.1.1",
+      "vulns": []
+    },
+    {
+      "name": "cfxdb",
+      "version": "26.11.1",
+      "vulns": []
+    },
+    {
+      "name": "charset-normalizer",
+      "version": "3.5.3",
+      "vulns": []
+    },
+    {
+      "name": "ckzg",
+      "version": "2.1.8",
+      "vulns": []
+    },
+    {
+      "name": "click",
+      "version": "8.5.1",
+      "vulns": []
+    },
+    {
+      "name": "colorama",
+      "version": "0.4.6",
+      "vulns": []
+    },
+    {
+      "name": "constantly",
+      "version": "23.10.4",
+      "vulns": []
+    },
+    {
+      "name": "cookiecutter",
+      "version": "2.7.1",
+      "vulns": []
+    },
+    {
+      "name": "crossbar",
+      "version": "26.11.1",
+      "vulns": []
+    },
+    {
+      "name": "cryptography",
+      "version": "50.0.2",
+      "vulns": []
+    },
+    {
+      "name": "cytoolz",
+      "version": "1.2.0",
+      "vulns": []
+    },
+    {
+      "name": "docker",
+      "version": "7.2.0",
+      "vulns": []
+    },
+    {
+      "name": "ecdsa",
+      "version": "0.19.2",
+      "vulns": [
+        {
+          "id": "PYSEC-2026-1325",
+          "fix_versions": [],
+          "aliases": [
+            "CVE-2024-23342",
+            "GHSA-wj6h-64fc-37mp"
+          ],
+          "description": "python-ecdsa has been found to be subject to a Minerva timing attack on the P-256 curve. Using the `ecdsa.SigningKey.sign_digest()` API function and timing signatures an attacker can leak the internal nonce which may allow for private key discovery. Both ECDSA signatures, key generation, and ECDH operations are affected. ECDSA signature verification is unaffected. The python-ecdsa project considers side channel attacks out of scope for the project and there is no planned fix."
+        },
+        {
+          "id": "PYSEC-2026-1325",
+          "fix_versions": [],
+          "aliases": [
+            "CVE-2024-23342",
+            "GHSA-wj6h-64fc-37mp"
+          ],
+          "description": "python-ecdsa has been found to be subject to a Minerva timing attack on the P-256 curve. Using the `ecdsa.SigningKey.sign_digest()` API function and timing signatures an attacker can leak the internal nonce which may allow for private key discovery. Both ECDSA signatures, key generation, and ECDH operations are affected. ECDSA signature verification is unaffected. The python-ecdsa project considers side channel attacks out of scope for the project and there is no planned fix."
+        }
+      ]
+    },
+    {
+      "name": "eth-abi",
+      "version": "5.1.0",
+      "vulns": []
+    },
+    {
+      "name": "eth-account",
+      "version": "0.14.0",
+      "vulns": []
+    },
+    {
+      "name": "eth-hash",
+      "version": "0.8.0",
+      "vulns": []
+    },
+    {
+      "name": "eth-keyfile",
+      "version": "0.10.0",
+      "vulns": []
+    },
+    {
+      "name": "eth-keys",
+      "version": "0.8.0",
+      "vulns": []
+    },
+    {
+      "name": "eth-rlp",
+      "version": "3.0.0",
+      "vulns": []
+    },
+    {
+      "name": "eth-typing",
+      "version": "6.0.0",
+      "vulns": []
+    },
+    {
+      "name": "eth-utils",
+      "version": "6.0.0",
+      "vulns": []
+    },
+    {
+      "name": "flask",
+      "version": "3.1.3",
+      "vulns": []
+    },
+    {
+      "name": "frozenlist",
+      "version": "1.8.0",
+      "vulns": []
+    },
+    {
+      "name": "h2",
+      "version": "4.4.1",
+      "vulns": []
+    },
+    {
+      "name": "hexbytes",
+      "version": "2.0.0",
+      "vulns": []
+    },
+    {
+      "name": "hkdf",
+      "version": "0.0.3",
+      "vulns": []
+    },
+    {
+      "name": "hpack",
+      "version": "4.2.0",
+      "vulns": []
+    },
+    {
+      "name": "humanize",
+      "version": "4.17.0",
+      "vulns": []
+    },
+    {
+      "name": "hyperframe",
+      "version": "6.1.0",
+      "vulns": []
+    },
+    {
+      "name": "hyperlink",
+      "version": "21.0.0",
+      "vulns": []
+    },
+    {
+      "name": "idna",
+      "version": "3.20",
+      "vulns": []
+    },
+    {
+      "name": "importlib-resources",
+      "version": "7.1.0",
+      "vulns": []
+    },
+    {
+      "name": "incremental",
+      "version": "24.11.0",
+      "vulns": []
+    },
+    {
+      "name": "iso8601",
+      "version": "2.1.0",
+      "vulns": []
+    },
+    {
+      "name": "itsdangerous",
+      "version": "2.2.0",
+      "vulns": []
+    },
+    {
+      "name": "jinja2",
+      "version": "3.1.6",
+      "vulns": []
+    },
+    {
+      "name": "jinja2-highlight",
+      "version": "0.6.1",
+      "vulns": []
+    },
+    {
+      "name": "jsonschema",
+      "version": "4.26.0",
+      "vulns": []
+    },
+    {
+      "name": "jsonschema-specifications",
+      "version": "2025.9.1",
+      "vulns": []
+    },
+    {
+      "name": "markdown-it-py",
+      "version": "4.3.0",
+      "vulns": []
+    },
+    {
+      "name": "markupsafe",
+      "version": "3.0.4",
+      "vulns": []
+    },
+    {
+      "name": "mdurl",
+      "version": "0.1.2",
+      "vulns": []
+    },
+    {
+      "name": "mistune",
+      "version": "3.4.0",
+      "vulns": []
+    },
+    {
+      "name": "mmh3",
+      "version": "5.3.1",
+      "vulns": []
+    },
+    {
+      "name": "mnemonic",
+      "version": "0.21",
+      "vulns": []
+    },
+    {
+      "name": "morphys",
+      "version": "1.0",
+      "vulns": []
+    },
+    {
+      "name": "msgpack",
+      "version": "1.2.4",
+      "vulns": []
+    },
+    {
+      "name": "multidict",
+      "version": "7.2.1",
+      "vulns": []
+    },
+    {
+      "name": "multipart",
+      "version": "2.0.2",
+      "vulns": []
+    },
+    {
+      "name": "netaddr",
+      "version": "1.3.0",
+      "vulns": []
+    },
+    {
+      "name": "numpy",
+      "version": "2.5.5",
+      "vulns": []
+    },
+    {
+      "name": "packaging",
+      "version": "26.4",
+      "vulns": []
+    },
+    {
+      "name": "parsimonious",
+      "version": "0.10.0",
+      "vulns": []
+    },
+    {
+      "name": "passlib",
+      "version": "1.9.5",
+      "vulns": []
+    },
+    {
+      "name": "priority",
+      "version": "1.3.0",
+      "vulns": []
+    },
+    {
+      "name": "prompt-toolkit",
+      "version": "3.0.53",
+      "vulns": []
+    },
+    {
+      "name": "propcache",
+      "version": "0.5.4",
+      "vulns": []
+    },
+    {
+      "name": "psutil",
+      "version": "7.2.2",
+      "vulns": []
+    },
+    {
+      "name": "py-ecc",
+      "version": "8.0.0",
+      "vulns": []
+    },
+    {
+      "name": "py-eth-sig-utils",
+      "version": "0.4.0",
+      "vulns": []
+    },
+    {
+      "name": "py-multihash",
+      "version": "4.0.0",
+      "vulns": []
+    },
+    {
+      "name": "py-ubjson",
+      "version": "0.16.1",
+      "vulns": []
+    },
+    {
+      "name": "pyasn1",
+      "version": "0.6.5",
+      "vulns": []
+    },
+    {
+      "name": "pyasn1-modules",
+      "version": "0.4.2",
+      "vulns": []
+    },
+    {
+      "name": "pycparser",
+      "version": "3.12",
+      "vulns": []
+    },
+    {
+      "name": "pycryptodome",
+      "version": "3.24.1",
+      "vulns": []
+    },
+    {
+      "name": "pydantic",
+      "version": "2.14.4",
+      "vulns": []
+    },
+    {
+      "name": "pydantic-core",
+      "version": "2.50.5",
+      "vulns": []
+    },
+    {
+      "name": "pygments",
+      "version": "2.21.0",
+      "vulns": []
+    },
+    {
+      "name": "pynacl",
+      "version": "1.6.2",
+      "vulns": []
+    },
+    {
+      "name": "pyopenssl",
+      "version": "26.4.0",
+      "vulns": []
+    },
+    {
+      "name": "pyqrcode",
+      "version": "1.2.1",
+      "vulns": []
+    },
+    {
+      "name": "python-dateutil",
+      "version": "4.0.0",
+      "vulns": []
+    },
+    {
+      "name": "python-slugify",
+      "version": "9.2.0",
+      "vulns": []
+    },
+    {
+      "name": "pytrie",
+      "version": "0.4.0",
+      "vulns": []
+    },
+    {
+      "name": "pyunormalize",
+      "version": "18.0.0",
+      "vulns": []
+    },
+    {
+      "name": "pyyaml",
+      "version": "6.0.4",
+      "vulns": []
+    },
+    {
+      "name": "qrcode",
+      "version": "8.2",
+      "vulns": []
+    },
+    {
+      "name": "referencing",
+      "version": "0.37.0",
+      "vulns": []
+    },
+    {
+      "name": "regex",
+      "version": "2026.11.30",
+      "vulns": []
+    },
+    {
+      "name": "requests",
+      "version": "2.34.2",
+      "vulns": []
+    },
+    {
+      "name": "rich",
+      "version": "15.0.0",
+      "vulns": []
+    },
+    {
+      "name": "rlp",
+      "version": "5.0.0",
+      "vulns": []
+    },
+    {
+      "name": "rpds-py",
+      "version": "2026.9.1",
+      "vulns": []
+    },
+    {
+      "name": "sdnotify",
+      "version": "0.3.2",
+      "vulns": []
+    },
+    {
+      "name": "service-identity",
+      "version": "26.1.0",
+      "vulns": []
+    },
+    {
+      "name": "setproctitle",
+      "version": "1.3.8",
+      "vulns": []
+    },
+    {
+      "name": "setuptools",
+      "version": "84.2.1",
+      "vulns": []
+    },
+    {
+      "name": "six",
+      "version": "1.17.0",
+      "vulns": []
+    },
+    {
+      "name": "sortedcontainers",
+      "version": "2.4.0",
+      "vulns": []
+    },
+    {
+      "name": "spake2",
+      "version": "0.9",
+      "vulns": []
+    },
+    {
+      "name": "stringcase",
+      "version": "1.2.0",
+      "vulns": []
+    },
+    {
+      "name": "tabulate",
+      "version": "0.10.0",
+      "vulns": []
+    },
+    {
+      "name": "text-unidecode",
+      "version": "1.3",
+      "vulns": []
+    },
+    {
+      "name": "toolz",
+      "version": "1.2.0",
+      "vulns": []
+    },
+    {
+      "name": "treq",
+      "version": "26.7.0",
+      "vulns": []
+    },
+    {
+      "name": "twisted",
+      "version": "26.10.0",
+      "vulns": []
+    },
+    {
+      "name": "txaio",
+      "version": "26.11.1",
+      "vulns": []
+    },
+    {
+      "name": "txtorcon",
+      "version": "26.6.0",
+      "vulns": []
+    },
+    {
+      "name": "types-requests",
+      "version": "2.33.0.20261030",
+      "vulns": []
+    },
+    {
+      "name": "typing-extensions",
+      "version": "4.16.0",
+      "vulns": []
+    },
+    {
+      "name": "typing-inspection",
+      "version": "0.4.5",
+      "vulns": []
+    },
+    {
+      "name": "tzdata",
+      "version": "2026.6",
+      "vulns": []
+    },
+    {
+      "name": "u-msgpack-python",
+      "version": "2.9.0",
+      "vulns": []
+    },
+    {
+      "name": "ujson",
+      "version": "6.1.0",
+      "vulns": []
+    },
+    {
+      "name": "urllib3",
+      "version": "2.8.0",
+      "vulns": []
+    },
+    {
+      "name": "validate-email",
+      "version": "1.3",
+      "vulns": []
+    },
+    {
+      "name": "varint",
+      "version": "1.0.2",
+      "vulns": []
+    },
+    {
+      "name": "watchdog",
+      "version": "7.1.1",
+      "vulns": []
+    },
+    {
+      "name": "wcwidth",
+      "version": "0.9.5",
+      "vulns": []
+    },
+    {
+      "name": "web3",
+      "version": "7.16.0",
+      "vulns": []
+    },
+    {
+      "name": "websockets",
+      "version": "15.0.1",
+      "vulns": []
+    },
+    {
+      "name": "werkzeug",
+      "version": "3.1.9",
+      "vulns": []
+    },
+    {
+      "name": "xbr",
+      "version": "26.11.1",
+      "vulns": []
+    },
+    {
+      "name": "yapf",
+      "version": "0.29.0",
+      "vulns": []
+    },
+    {
+      "name": "yarl",
+      "version": "1.25.1",
+      "vulns": []
+    },
+    {
+      "name": "zlmdb",
+      "version": "26.11.1",
+      "vulns": []
+    },
+    {
+      "name": "zope-interface",
+      "version": "8.7",
+      "vulns": []
+    }
+  ],
+  "fixes": []
+}

@@ -1,0 +1,27 @@
+[Unit]
+Description=Senko local WAMP router
+
+[Service]
+Type=notify
+User=senko-router
+Group=senko-ipc
+WorkingDirectory=/var/lib/senko-router
+EnvironmentFile=/etc/senko-router/tickets.env
+RuntimeDirectory=senko
+RuntimeDirectoryMode=0750
+StateDirectory=senko-router
+StateDirectoryMode=0700
+UMask=0007
+ExecStart=/opt/senko/deployment/router/.venv/bin/crossbar start --cbdir /var/lib/senko-router --config /etc/senko-router/config.json
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/run/senko /var/lib/senko-router
+
+[Install]
+WantedBy=multi-user.target
