@@ -1,69 +1,107 @@
-# Senko IPC contracts
+# Senko private D-Bus contracts
 
-The shared realm is `senko`. All application traffic uses Autobahn asyncio,
-MessagePack, and WAMP RawSocket over `/run/senko/senko.sock`. Crossbar owns the
-socket, sessions, routing, registrations, request IDs, errors and cancellation.
-No application component listens on TCP or WebSocket.
+All components connect to the independent private daemon at
+`unix:path=/run/senko/senko.sock`. Set `SENKO_SOCKET_PATH` to an absolute filesystem
+path for an isolated development/test instance. No system/session bus, TCP
+endpoint, WebSocket, shared ticket or API credential is used for local IPC.
 
-| URI | Kind | Provider/publisher | Caller/subscriber |
+| Service | Path | Interface | Members |
 | --- | --- | --- | --- |
-| `senko.core.audio.submit` | RPC | Core | Desktop |
-| `senko.core.status` | RPC | Core | CLI |
-| `senko.core.audio.output` | Event | Core | Desktop(s) |
-| `senko.desktop.microphone.get` | RPC | Desktop | CLI, future Tray |
-| `senko.desktop.microphone.set` | RPC | Desktop | CLI, Core |
-| `senko.desktop.microphone.changed` | Event | Desktop | future Tray(s) |
+| `org.senko.Core` | `/org/senko/Core` | `org.senko.Core1` | `Status`, `SubmitAudio`, `Cancel`, `AudioOutput` signal |
+| `org.senko.Desktop.u<uid>` | `/org/senko/Desktop` | `org.senko.Desktop1` | `GetMicrophone`, `SetMicrophone`, `Cancel`, `MicrophoneChanged` signal |
 
-`audio.submit(data: bytes)` accepts at most 10 MiB of little-endian float32,
-mono, 16 kHz microphone samples. It returns `{"message": "Audio has been
-processed"}` when Core's local audio event has been handled/enqueued, as before;
-this does not mean speech recognition or a reply has finished. Misaligned,
-oversized or nonbinary input raises `senko.error.invalid_audio`. Encoded reply
-audio (WAV/etc.) remains opaque bytes on `audio.output`, broadcast to subscribers.
+CLI addresses its own UID's Desktop. The Core helper uses `SENKO_DESKTOP_UID`
+(defaulting to the current UID for development); the deployment generator writes
+this variable for the primary authorized desktop account. Service names are
+owned natively with DO_NOT_QUEUE, without replacement flags. A duplicate provider
+fails explicitly instead of stealing the existing service. A future local Bridge
+can own `org.senko.Core` and export the same typed methods/signals in place of
+local Core. No Bridge, remote networking, Tray or Push-to-Talk is implemented.
 
-`microphone.set(action: str)` accepts `on`, `off`, `switch` and returns the state.
-`get()` returns the same `{"enabled": bool, "active": bool}` dictionary.
-`enabled` is the recording setting; `active` means the audio device opened
-successfully. An enabled microphone can be inactive while retrying PipeWire.
-Invalid actions raise `senko.error.invalid_argument`. Changes to the setting and
-to hardware activity publish the state after the change. Idempotent settings do
-not create another setting change. Local component events remain independent.
-Subscribe first, then call `get()` to initialize a Tray; repeat after reconnect.
-Events are live, not retained or replayed. No Tray implementation is included.
+## Methods and signals
 
-Each process reads its own private ticket, by default
-`$XDG_CONFIG_HOME/senko/{core,desktop,cli,tray}.ticket` (XDG defaults to
-`~/.config`). `SENKO_WAMP_TICKET_FILE` overrides that path. Core's systemd unit
-sets it to `/etc/senko-core/wamp.ticket`. CLI needs its own WAMP ticket, never Core API
-credentials. See [deployment](../deployment/README.md) for role permissions.
+`Status() -> s` returns `ready` while Core's IPC service is registered. It does
+not validate GPU, speech models, external API credentials or audio hardware.
 
-`WampClient` integrates Autobahn's `Component` with the existing asyncio loop.
-The join callback registers procedures/subscriptions anew on every session;
-readiness is exposed only after setup completes. Native retries use backoff from
-0.5 to 5 seconds with jitter. Missing/wrong credentials fail without readiness;
-authorization and RPC errors retain their WAMP URIs. Offline calls fail rather
-than replaying side effects. Calls default to 10 seconds, with a native WAMP
-millisecond timeout and an asyncio deadline. Cancelling the returned task sends
-native WAMP cancellation. Disconnect fails pending calls; native callee tasks
-are cancelled during session cleanup. Both application entry points supervise
-the component's lifetime and close it during signal-driven shutdown.
+`SubmitAudio(operation: s, deadline_ms: u, data: ay) -> s` accepts at most
+10 MiB of little-endian float32 mono 16 kHz microphone samples. The result means
+Core's existing local audio event was handled/enqueued, not that transcription
+or a reply has finished. Misalignment/oversize raises `org.senko.Error.InvalidAudio`.
+Encoded reply audio remains opaque bytes in `AudioOutput(data: ay)` and is
+broadcast by Core to explicitly authorized desktop accounts.
 
-Compatibility fixes for the pinned libraries are explained in
-[the deployment guide](../deployment/README.md). These are required: reinstalling
-a dependency requires reapplying its version-checked patch.
+`GetMicrophone() -> bb` returns `enabled, active`. `enabled` is the recording
+setting; `active` means the audio device has successfully opened. An enabled
+recorder may be inactive while retrying PipeWire. `SetMicrophone(operation: s,
+deadline_ms: u, action: s) -> bb` accepts `on`, `off`, `switch`; it returns the
+state after applying the setting, and invalid actions raise
+`org.senko.Error.InvalidArgument`. Requests are serialized around microphone
+changes. Idempotent settings do not emit another setting change.
 
-RawSocket permits a maximum **encoded WAMP message** of 16 MiB. Binary bytes,
-nested dictionaries/lists, strings, numbers, booleans and null use MessagePack;
-NumPy arrays are explicitly converted to float32 bytes. Arbitrary Python objects
-are not a wire format. The existing 10 MiB input allowance fits unchanged.
-The old Desktop accepted reply bodies up to 16 MiB; WAMP adds envelope overhead,
-so a body exactly at that old ceiling cannot fit a single RawSocket message.
-Oversized messages are rejected by Autobahn; no custom chunking protocol or
-packet framing is introduced. This boundary is a compatibility limitation.
+`MicrophoneChanged(enabled: b, active: b)` is emitted after setting/activity
+changes through the existing independent local microphone event. Subscribers
+should subscribe first, query state, and repeat after daemon reconnect or a
+Desktop name-owner change. Signals are live, not retained/replayed. The local
+AsyncEvent systems and audio queues remain independent inside each component.
 
-Only one Desktop registers the microphone procedures in a realm. A duplicate
-provider gets WAMP's registration error and retries setup; it cannot silently
-replace the existing provider. Multiple independent CLI and event subscriber
-sessions are supported. A future local Bridge can register the same `senko.core.*`
-procedures and publish the same output topic instead of local Core, without
-changing clients. No Bridge, remote transport or VPS networking is implemented.
+## Cancellation, deadlines and lifecycle
+
+D-Bus does not cancel remote work when a local await is cancelled. Cancellable
+methods therefore take an independent **256-bit random operation capability**,
+encoded as 64 lowercase hex characters, plus a finite remote deadline. These
+identify business work only. dbus-fast owns all transport serials and replies.
+Do not log, publish or expose operation capabilities to unrelated callers.
+
+`Cancel(operation: s) -> b` cancels matching business work and awaits its cleanup
+before acknowledging `true`; it returns `false` if that operation has already
+finished/is unknown. A cancelled operation returns `org.senko.Error.Cancelled`;
+remote deadlines return `org.senko.Error.Timeout`. At most 256 operations per
+service may run concurrently, and deadlines must be positive and at most five
+minutes. The normal client deadline is ten seconds.
+
+`BusClient.call(..., cancellable=True)` generates the capability, sends it with
+the method call, and on local cancellation/timeout sends Cancel on the **original
+connection**, waiting up to two seconds for acknowledgement. It never reconnects
+to replay or cancel a side effect. A cancellation racing completed work cannot
+undo committed changes. If transport loss prevents acknowledgement, remote
+service disconnect cleanup cancels active work; a silently dead caller is
+bounded by the service-side deadline. Killing a client cannot guarantee immediate
+remote cancellation. Long-running Codex business-task cancellation IDs remain
+unchanged and independent of these short IPC operations.
+
+Readiness follows connection, method export, signal subscription and name
+ownership. Native dbus-fast handles discovery, matches, routing and reply
+correlation. A small lifecycle loop creates a new bus after EOF or a missing
+socket, reinstalling services/subscriptions with backoff from 0.1 to five seconds.
+Offline calls fail without queue/replay. Auth/policy/duplicate-provider setup
+failures are terminal and surface through the existing application supervisor.
+Signal-driven shutdown cancels outstanding outgoing calls while connected,
+awaits business-operation cleanup, and disconnects. Stopping Core does not stop
+the daemon or CLI-to-Desktop communication.
+
+The `SenkoBus.send` public-API override discards only method returns/errors after
+transport disconnect: dbus-fast 5.2.0 can otherwise try writing a late service
+reply to a closed descriptor. It uses no private request tables and modifies no
+installed library files. This is covered by the daemon-loss-with-active-work test.
+
+## Payloads and security
+
+The exact **16,777,216-byte application payload** is supported and tested in RPC
+and actual reply-audio signals, without chunking. The private daemon allows
+32 MiB full messages and 128 MiB per-connection input/output queues, leaving room
+for headers. Audio input retains its existing 10 MiB business limit; reply audio
+is explicitly limited to 16 MiB. Typed variants support nested dictionaries,
+arrays, booleans and binary values. D-Bus has no generic null type; any future
+nullable contract must define an explicit typed representation. Arbitrary
+Python objects and NumPy arrays are not serialized implicitly.
+
+Linux UIDs are the trust boundary. Desktop/CLI/future Tray/PTT within one UID
+share permissions. Generated policy permits a desktop UID to own only its own
+UID-suffixed Desktop name and invoke only that Desktop plus explicitly shared
+Core. Other users cannot control/impersonate it or receive its state signals.
+Core can address only allowlisted desktops. Adding a desktop account explicitly
+authorizes sharing this assistant's Core/history/reply audio; this is not a
+multitenant Core with private per-user histories. Use separate instances when
+those Core resources must be isolated. Peer credentials, policy and sender-aware
+signal routing are handled by the daemon; anonymous auth/monitoring are disabled.
+See [deployment](../deployment/README.md) for provisioning and rollback.

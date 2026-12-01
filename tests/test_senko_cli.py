@@ -6,12 +6,11 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from autobahn.wamp.exception import ApplicationError
+from dbus_fast.errors import DBusError
 from typer.testing import CliRunner, Result
 
 from senko_client.senko_cli import app, invoke
 from senko_protocol.enum import MicrophoneActions
-from senko_protocol.wamp import CORE_STATUS, MICROPHONE_GET
 
 
 class SenkoCliTests(unittest.TestCase):
@@ -19,7 +18,7 @@ class SenkoCliTests(unittest.TestCase):
         project: Path = Path(__file__).resolve().parents[1]
         environment: dict[str, str] = {
             key: value for key, value in os.environ.items()
-            if key not in ("OPENAI_API_KEY", "SENKO_SAN_API_KEY", "SENKO_SAN_VOICE_ID", "SENKO_WAMP_TICKET_FILE")
+            if key not in ("OPENAI_API_KEY", "SENKO_SAN_API_KEY", "SENKO_SAN_VOICE_ID", "SENKO_SOCKET_PATH")
         }
         environment["PYTHONPATH"] = os.pathsep.join((
             str(project / "client/src"), str(project / "protocol/src"),
@@ -38,7 +37,7 @@ class SenkoCliTests(unittest.TestCase):
             result: Result = CliRunner().invoke(app, ["status"])
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("Core is ready", result.output)
-        call.assert_awaited_once_with(CORE_STATUS)
+        call.assert_awaited_once_with("Status")
 
     def test_microphone_actions_and_read(self) -> None:
         for action in MicrophoneActions:
@@ -53,10 +52,10 @@ class SenkoCliTests(unittest.TestCase):
         with patch("senko_client.senko_cli.invoke", new_callable=AsyncMock, return_value={"enabled": False}) as call:
             result = CliRunner().invoke(app, ["microphone"])
         self.assertEqual(result.exit_code, 0, result.output)
-        call.assert_awaited_once_with(MICROPHONE_GET)
+        call.assert_awaited_once_with("GetMicrophone")
 
     def test_failures_have_nonzero_exit(self) -> None:
-        for error in (TimeoutError("offline"), ApplicationError("wamp.error.no_such_procedure"), RuntimeError("missing ticket")):
+        for error in (TimeoutError("offline"), DBusError("org.freedesktop.DBus.Error.ServiceUnknown", "offline"), RuntimeError("offline")):
             with self.subTest(error=error), patch("senko_client.senko_cli.invoke", new_callable=AsyncMock, side_effect=error):
                 result: Result = CliRunner().invoke(app, ["status"])
             self.assertEqual(result.exit_code, 1, result.output)
@@ -65,9 +64,9 @@ class SenkoCliTests(unittest.TestCase):
 
 class InvocationLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_invocation_closes_after_readiness_failure(self) -> None:
-        with patch("senko_client.senko_cli.WampClient") as factory:
+        with patch("senko_client.senko_cli.BusClient") as factory:
             factory.return_value.wait_ready = AsyncMock(side_effect=TimeoutError("offline"))
             factory.return_value.stop = AsyncMock()
             with self.assertRaises(TimeoutError):
-                await invoke(CORE_STATUS)
+                await invoke("Status")
         factory.return_value.stop.assert_awaited_once()

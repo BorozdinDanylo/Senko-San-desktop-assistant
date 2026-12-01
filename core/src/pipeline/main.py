@@ -12,7 +12,7 @@ async def worker() -> None:
 
     try:
         async with asyncio.TaskGroup() as workers:
-            workers.create_task(runtime.ipc.wamp.wait_closed())
+            workers.create_task(runtime.ipc.connection.wait_closed())
             workers.create_task(runtime.stt.worker())
             workers.create_task(runtime.senko.live())
             workers.create_task(runtime.voice.tts_worker())

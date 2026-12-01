@@ -1,13 +1,13 @@
 [project]
 name = "senko-protocol"
 version = "0.1.1"
-description = "Shared Senko WAMP contracts and lifecycle utilities"
+description = "Shared Senko D-Bus contracts and lifecycle utilities"
 readme = "README.md"
 authors = [
     { name = "BorozdinDanylo", email = "borozdindanil@gmaiil.com" }
 ]
 requires-python = ">=3.14"
-dependencies = ["autobahn==26.11.2", "msgpack==1.2.4"]
+dependencies = ["dbus-fast==5.2.0"]
 
 [build-system]
 requires = ["uv_build>=0.11.4,<0.12.0"]

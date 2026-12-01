@@ -1,0 +1,23 @@
+[Unit]
+Description=Senko private D-Bus daemon
+
+[Service]
+Type=notify
+User=senko-bus
+Group=senko-ipc
+RuntimeDirectory=senko
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/usr/bin/dbus-daemon --nofork --nopidfile --nosyslog --config-file=/etc/senko-bus/bus.conf
+ExecStartPost=/usr/bin/chmod 0660 /run/senko/senko.sock
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

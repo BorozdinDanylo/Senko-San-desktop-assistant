@@ -2,8 +2,6 @@ __pycache__/
 /.env
 /.idea/*
 /.venv/*
-/deployment/router/.venv/
-/deployment/router/__pycache__/
 /media/*
 /logs/*
 /CODEX_ANALYSIS.txt

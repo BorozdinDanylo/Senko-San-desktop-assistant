@@ -1,49 +1,78 @@
-"""Core's WAMP procedures and bridge to its independent local events."""
+"""Core's native D-Bus methods/signals and independent local events."""
 
+import os
+
+from dbus_fast.aio import MessageBus
+from dbus_fast.errors import DBusError
+from dbus_fast.service import method, signal
 import numpy as np
-from autobahn.asyncio.wamp import ApplicationSession
-from autobahn.wamp.exception import ApplicationError
-from autobahn.wamp.types import PublishOptions
 
 from core.components.events import Events
 from senko_protocol.const import MAX_AUDIO_SIZE
+from senko_protocol.dbus import (
+    BusClient, OperationService, CORE_NAME, CORE_PATH, CORE_INTERFACE,
+    DESKTOP_PATH, DESKTOP_INTERFACE, MAX_PAYLOAD_SIZE, desktop_name, request_name,
+)
 from senko_protocol.enum import MicrophoneActions
 from senko_protocol.typing import AudioArray
-from senko_protocol.wamp import AUDIO_INPUT, AUDIO_OUTPUT, CORE_STATUS, MICROPHONE_SET, WampClient
+
+
+class CoreService(OperationService):
+    def __init__(self) -> None:
+        super().__init__(CORE_INTERFACE)
+
+    @method()
+    def Status(self) -> 's':
+        return "ready"
+
+    @method()
+    async def SubmitAudio(self, operation: 's', deadline_ms: 'u', data: 'ay') -> 's':
+        async def receive() -> str:
+            if len(data) > MAX_AUDIO_SIZE or len(data) % 4:
+                raise DBusError("org.senko.Error.InvalidAudio", "Expected at most 10 MiB of float32 audio")
+            audio: AudioArray = np.frombuffer(data, dtype="<f4")
+            await Events.on_audio_receiving.emit(audio)
+            return "Audio has been processed"
+        return await self.perform(operation, deadline_ms, receive)
+
+    @signal()
+    def AudioOutput(self, data: bytes) -> 'ay':
+        if len(data) > MAX_PAYLOAD_SIZE:
+            raise ValueError("Reply audio exceeds the 16 MiB application limit")
+        return data
 
 
 class CoreIPC:
     def __init__(self) -> None:
-        self.wamp: WampClient = WampClient("core", self.setup)
+        self.service: CoreService | None = None
+        self.connection: BusClient = BusClient(self.setup, self.cleanup)
         Events.on_give_audio.subscribe(self.send_audio_answer)
 
-    async def setup(self, session: ApplicationSession) -> None:
-        await session.register(self.receive_audio, AUDIO_INPUT)
-        await session.register(self.status, CORE_STATUS)
+    async def setup(self, bus: MessageBus) -> None:
+        self.service = CoreService()
+        bus.export(CORE_PATH, self.service)
+        await request_name(bus, CORE_NAME)
 
-    @staticmethod
-    async def status() -> dict[str, str]:
-        return {"status": "ready"}
-
-    @staticmethod
-    async def receive_audio(data: bytes) -> dict[str, str]:
-        if not isinstance(data, bytes) or len(data) > MAX_AUDIO_SIZE or len(data) % 4:
-            raise ApplicationError("senko.error.invalid_audio", "Expected at most 10 MiB of float32 audio")
-        audio: AudioArray = np.frombuffer(data, dtype="<f4")
-        await Events.on_audio_receiving.emit(audio)
-        return {"message": "Audio has been processed"}
+    async def cleanup(self) -> None:
+        if self.service is not None:
+            await self.service.close()
+            self.service = None
 
     def start(self) -> None:
-        self.wamp.start()
+        self.connection.start()
 
     async def close(self) -> None:
         Events.on_give_audio.unsubscribe(self.send_audio_answer)
-        await self.wamp.stop()
+        await self.connection.stop()
 
     async def set_microphone(self, action: MicrophoneActions) -> dict[str, bool]:
-        return await self.wamp.call(MICROPHONE_SET, action.name.lower())
+        uid: int = int(os.environ.get("SENKO_DESKTOP_UID", str(os.getuid())))
+        result: list[bool] = await self.connection.call(
+            desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "SetMicrophone",
+            "s", [action.name.lower()], cancellable=True,
+        )
+        return dict(zip(("enabled", "active"), result))
 
     async def send_audio_answer(self, answer: bytes) -> None:
-        session: ApplicationSession | None = self.wamp.session
-        if session is not None:
-            await session.publish(AUDIO_OUTPUT, answer, options=PublishOptions(acknowledge=True))
+        if self.connection.ready.is_set() and self.service is not None:
+            self.service.AudioOutput(answer)

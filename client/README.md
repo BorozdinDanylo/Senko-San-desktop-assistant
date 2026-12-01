@@ -1,38 +1,41 @@
-# Senko CLI and Desktop
+# Desktop and CLI
 
-Prepare the application and independent router as described in
-[deployment](../deployment/README.md). Install this checkout's launcher from the
-repository root:
+Prepare the application and private bus using
+[deployment instructions](../deployment/README.md). Desktop runs inside the
+user's audio session, never as root. The user must be allowlisted in the bus
+policy and a member of `senko-ipc`; log out/in after changing group membership.
+No component ticket or Core API credentials are required by the CLI.
+
+```bash
+/opt/senko/.venv/bin/python -m senko_client
+```
+
+In another terminal as the same desktop user:
+
+```bash
+/opt/senko/.venv/bin/senko --help
+/opt/senko/.venv/bin/senko status
+/opt/senko/.venv/bin/senko microphone
+/opt/senko/.venv/bin/senko microphone on
+/opt/senko/.venv/bin/senko microphone off
+/opt/senko/.venv/bin/senko microphone switch
+```
+
+`status` calls Core's registered service. Microphone commands call the current
+UID's Desktop directly and continue working with Core absent. State queries and
+change signals distinguish enabled recording from actual device activity.
+An enabled microphone retries an unavailable audio device. Failures return a
+nonzero CLI exit. See [the contracts](../protocol/README.md) for cancellation,
+message limits and future signal subscribers.
+
+For this checkout's launcher, run from the repository root:
 
 ```bash
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$(pwd)/scripts/senko" "$HOME/.local/bin/senko"
 ```
 
-Keep the checkout in place and include `~/.local/bin` in your PATH. Default
-credentials are `~/.config/senko/cli.ticket` for CLI and
-`~/.config/senko/desktop.ticket` for Desktop (or under `$XDG_CONFIG_HOME`). Both
-files must be private to your user. You also need membership in `senko-ipc` and
-a new login session after joining the group. Never run Desktop as root.
-
-```bash
-senko --help
-senko status
-senko microphone
-senko microphone on
-senko microphone off
-senko microphone switch
-/opt/senko/.venv/bin/python -m senko_client
-```
-
-`status` calls Core's registered status procedure, so router reachability alone
-is insufficient. `microphone` reads Desktop's state; actions call Desktop
-**directly**, even with Core stopped. An action succeeds after Desktop applies
-the setting. Device availability is separately reported as `active` by the RPC
-state; an enabled microphone retries an unavailable audio device. WAMP errors,
-timeouts, missing tickets, or missing providers produce a nonzero CLI exit.
-
-Desktop subscribes to global reply audio and retains its local audio queues and
-events. Future Tray clients can subscribe to microphone state changes; Desktop
-needs no Tray-specific integration. Protocol details are in
-[the shared contracts](../protocol/README.md).
+Keep the checkout in place and include `~/.local/bin` in PATH. Development/test
+instances can set `SENKO_SOCKET_PATH` to their private Unix socket. Every component
+of the instance must use the same path; the CLI always controls its own UID's
+Desktop. No remote or network address is accepted.

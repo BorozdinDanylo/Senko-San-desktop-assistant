@@ -1,0 +1,62 @@
+{
+  "dbus_daemon": "1.16.4",
+  "python": "3.14.10",
+  "dbus_fast": "5.2.0",
+  "settle_seconds": 5,
+  "idle_sample_seconds": 15,
+  "active_application_clients": 0,
+  "runs": [
+    {
+      "run": 1,
+      "rss_mib": 4.046875,
+      "pss_mib": 0.8759765625,
+      "uss_mib": 0.55859375,
+      "cpu_percent_one_core": 0.0,
+      "socket_seconds": 0.005685668998921756,
+      "authenticated_ready_seconds": 0.006261939999603783,
+      "idle_window_seconds": 15.01335588100119
+    },
+    {
+      "run": 2,
+      "rss_mib": 4.06640625,
+      "pss_mib": 0.8828125,
+      "uss_mib": 0.55859375,
+      "cpu_percent_one_core": 0.0,
+      "socket_seconds": 0.005583678999755648,
+      "authenticated_ready_seconds": 0.006168949999846518,
+      "idle_window_seconds": 15.014158251000481
+    },
+    {
+      "run": 3,
+      "rss_mib": 4.20703125,
+      "pss_mib": 0.9189453125,
+      "uss_mib": 0.578125,
+      "cpu_percent_one_core": 0.0,
+      "socket_seconds": 0.0055715880007483065,
+      "authenticated_ready_seconds": 0.006024670999977388,
+      "idle_window_seconds": 15.013125547000527
+    }
+  ],
+  "mean": {
+    "rss_mib": 4.106770833333333,
+    "pss_mib": 0.892578125,
+    "uss_mib": 0.5651041666666666,
+    "cpu_percent_one_core": 0.0,
+    "socket_seconds": 0.005613645333141903,
+    "authenticated_ready_seconds": 0.006151853666475897,
+    "idle_window_seconds": 15.013546559667398
+  },
+  "crossbar_baseline": {
+    "version": "26.11.1",
+    "python": "3.12.16",
+    "processes": 2,
+    "rss_mib_mean": 270.43666666666667,
+    "pss_mib_mean": 217.67333333333332,
+    "uss_mib_mean": 197.98666666666668,
+    "cpu_percent_one_core_measured": 0.0,
+    "authenticated_ready_seconds_mean": 1.7605333333333333
+  },
+  "startup_poll_seconds": 0.005,
+  "policy": "deployment.configure_dbus.bus_config, final UID policy with 32 MiB message limit",
+  "max_replies_per_connection": 1024
+}

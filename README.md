@@ -13,7 +13,7 @@ coding tasks through Codex.
 - Generates replies with OpenAI and speech with Fish Audio.
 - Stores conversation history in SQLite and loads optional startup memories.
 - Runs terminal commands and monitors background Codex tasks.
-- Connects independent components through a local Crossbar WAMP router.
+- Connects independent components through a private D-Bus daemon.
 - Controls the desktop microphone with `senko microphone on|off|switch`.
 
 ## Production deployment
@@ -27,7 +27,8 @@ For the root-owned `/opt/senko` installation, follow
 
 This first release runs from a source checkout. It currently assumes a Linux
 machine with an NVIDIA GPU, CUDA 12/cuDNN 9, working microphone/speaker devices,
-and PortAudio and libsndfile system libraries.
+and PortAudio and libsndfile system libraries. Local IPC also requires a
+supported `dbus-daemon` with the 1.16.4 security fixes or equivalent backports.
 
 You also need `uv`, Python 3.14 or newer, an Ollama service with `qwen3:14b`,
 an authenticated Codex installation compatible with the pinned SDK, and OpenAI
@@ -41,7 +42,6 @@ From the repository root:
 
 ```bash
 uv sync --locked --all-packages
-.venv/bin/python deployment/patch_autobahn.py
 cp .env.example .env
 ```
 
@@ -52,7 +52,7 @@ for your own unprivileged account:
 
 | Path | Purpose |
 | --- | --- |
-| `/run/senko/` | Router-owned directory; socket is `/run/senko/senko.sock` |
+| `/run/senko/` | Daemon-owned directory; socket is `/run/senko/senko.sock` |
 | `/home/Senka/memory/` | Writable directory for `history.db` |
 | `/home/Senka/main_memories.md` | Optional long-term memory |
 | `/home/Senka/notes_to_next_start.md` | Optional startup notes |
@@ -66,9 +66,9 @@ Do not run the assistant as root.
 
 ## Run
 
-First prepare/start the independent router and provision separate component
-tickets using [the deployment guide](deployment/README.md). For tests, that guide
-provides a temporary-router setup that never uses the production socket.
+First prepare/start the private daemon and authorize the Linux accounts using
+[the deployment guide](deployment/README.md). Its tests use temporary private
+buses and never connect to the production socket.
 Then start the assistant and audio client in separate terminals:
 
 ```bash
@@ -93,8 +93,8 @@ procedure. Microphone commands invoke Desktop directly and work without Core.
 | --- | --- |
 | `core/` | Assistant runtime, speech recognition, response generation, tools |
 | `client/` | Microphone capture and audio playback |
-| `protocol/` | WAMP contracts, local events, and shutdown helpers |
-| `deployment/router/` | Independent Crossbar configuration and uv environment |
+| `protocol/` | D-Bus contracts, local events, and shutdown helpers |
+| `deployment/` | Private daemon policy generator, systemd units and installation instructions |
 | `skills/` | Memory and task-management instructions and helpers |
 | `tests/` | Offline behavior and integration tests |
 
@@ -126,7 +126,6 @@ uv run python -m unittest discover -s tests -v
 uv lock --check
 ```
 
-Tests mock remote services and start real temporary Crossbar routers when the
-isolated router environment is installed. A passing suite does not validate a
+Tests mock remote services and start real temporary private D-Bus daemons. A passing suite does not validate a
 live GPU, microphone, paid API, or an authenticated Codex session. See the
-[WAMP contracts](protocol/README.md) for message limits and library fixes.
+[D-Bus contracts](protocol/README.md) for payload limits and cancellation.

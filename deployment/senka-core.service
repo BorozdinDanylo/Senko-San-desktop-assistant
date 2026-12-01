@@ -1,9 +1,9 @@
 [Unit]
 Description=Senko assistant Core
 After=network-online.target
-After=senko-router.service
+After=senko-bus.service
 Wants=network-online.target
-Wants=senko-router.service
+Wants=senko-bus.service
 
 [Service]
 Type=simple
@@ -14,7 +14,7 @@ WorkingDirectory=/opt/senko
 EnvironmentFile=/etc/senka/core.env
 Environment=LOG_DIR=/var/log/senka
 Environment=PYTHONDONTWRITEBYTECODE=1
-Environment=SENKO_WAMP_TICKET_FILE=/etc/senko-core/wamp.ticket
+EnvironmentFile=/etc/senko-bus/core.env
 LogsDirectory=senka
 LogsDirectoryMode=0750
 UMask=0027

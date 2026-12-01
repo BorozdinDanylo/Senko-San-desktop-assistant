@@ -8,7 +8,7 @@ async def main() -> None:
 
     try:
         await client.start()
-        await client.senko.wamp.wait_closed()
+        await client.senko.connection.wait_closed()
 
     finally:
         await client.stop()

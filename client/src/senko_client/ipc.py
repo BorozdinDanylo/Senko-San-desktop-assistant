@@ -1,77 +1,98 @@
-"""Desktop procedures and WAMP events, independent of Core's session."""
+"""UID-scoped Desktop D-Bus service and local audio/event adapters."""
 
 import asyncio
 import logging
+from typing import Any
 
-from autobahn.asyncio.wamp import ApplicationSession
-from autobahn.wamp.exception import ApplicationError, TransportLost
-from autobahn.wamp.types import PublishOptions
+from dbus_fast.aio import MessageBus
+from dbus_fast.errors import DBusError
+from dbus_fast.service import method, signal
 
 from audio import Microphone
 from senko_client.components import Events, Queues
 from senko_protocol.const import MAX_AUDIO_SIZE
+from senko_protocol.dbus import (
+    BusClient, OperationService, CORE_NAME, CORE_PATH, CORE_INTERFACE,
+    DESKTOP_PATH, DESKTOP_INTERFACE, MAX_PAYLOAD_SIZE, desktop_name, request_name,
+)
 from senko_protocol.enum import MicrophoneActions
 from senko_protocol.typing import AudioArray
-from senko_protocol.wamp import (
-    AUDIO_INPUT, AUDIO_OUTPUT, MICROPHONE_CHANGED, MICROPHONE_GET, MICROPHONE_SET,
-    WampClient,
-)
+
+
+class DesktopService(OperationService):
+    def __init__(self, microphone: Microphone) -> None:
+        super().__init__(DESKTOP_INTERFACE)
+        self.microphone: Microphone = microphone
+        self.lock: asyncio.Lock = asyncio.Lock()
+
+    @method()
+    def GetMicrophone(self) -> 'bb':
+        return [self.microphone.status, self.microphone.active]
+
+    @method()
+    async def SetMicrophone(self, operation: 's', deadline_ms: 'u', action: 's') -> 'bb':
+        async def change() -> list[bool]:
+            try:
+                requested: MicrophoneActions = MicrophoneActions[action.upper()]
+            except KeyError:
+                raise DBusError("org.senko.Error.InvalidArgument", "Use on, off, or switch") from None
+            async with self.lock:
+                await self.microphone.set_status(requested)
+                return [self.microphone.status, self.microphone.active]
+        return await self.perform(operation, deadline_ms, change)
+
+    @signal()
+    def MicrophoneChanged(self, enabled: bool, active: bool) -> 'bb':
+        return [enabled, active]
 
 
 class DesktopIPC:
     def __init__(self, microphone: Microphone) -> None:
         self.microphone: Microphone = microphone
-        self.wamp: WampClient = WampClient("desktop", self.setup)
-        self._microphone_lock: asyncio.Lock = asyncio.Lock()
+        self.service: DesktopService | None = None
+        self.connection: BusClient = BusClient(self.setup, self.cleanup)
         Events.on_audio_complete.subscribe(self.send_audio)
         Events.on_microphone_changed.subscribe(self.publish_microphone)
 
-    async def setup(self, session: ApplicationSession) -> None:
-        await session.subscribe(self.receive_audio, AUDIO_OUTPUT)
-        await session.register(self.get_microphone, MICROPHONE_GET)
-        await session.register(self.set_microphone, MICROPHONE_SET)
+    async def setup(self, bus: MessageBus) -> None:
+        self.service = DesktopService(self.microphone)
+        bus.export(DESKTOP_PATH, self.service)
+        # Static public introspection lets Desktop subscribe before Core exists.
+        node: str = f'''<node><interface name="{CORE_INTERFACE}"><signal name="AudioOutput"><arg type="ay"/></signal></interface></node>'''
+        interface: Any = bus.get_proxy_object(CORE_NAME, CORE_PATH, node).get_interface(CORE_INTERFACE)
+        interface.on_audio_output(self.receive_audio)
+        await request_name(bus, desktop_name())
 
-    async def get_microphone(self) -> dict[str, bool]:
-        return {"enabled": self.microphone.status, "active": self.microphone.active}
-
-    async def set_microphone(self, action: str) -> dict[str, bool]:
-        try:
-            requested: MicrophoneActions = MicrophoneActions[action.upper()]
-        except (KeyError, AttributeError) as error:
-            raise ApplicationError("senko.error.invalid_argument", "Use on, off, or switch") from error
-
-        async with self._microphone_lock:
-            await self.microphone.set_status(requested)
-            return await self.get_microphone()
-
-    async def publish_microphone(self, enabled: bool) -> None:
-        session: ApplicationSession | None = self.wamp.session
-        if session is not None:
-            try:
-                await session.publish(
-                    MICROPHONE_CHANGED, await self.get_microphone(),
-                    options=PublishOptions(acknowledge=True),
-                )
-            except TransportLost:
-                logging.getLogger(__name__).warning("Microphone changed while router disconnected")
+    async def cleanup(self) -> None:
+        if self.service is not None:
+            await self.service.close()
+            self.service = None
 
     @staticmethod
-    async def receive_audio(data: bytes) -> None:
-        await Queues.audio_queue.put(data)
+    def receive_audio(data: bytes) -> None:
+        if len(data) <= MAX_PAYLOAD_SIZE:
+            Queues.audio_queue.put_nowait(data)
+
+    async def publish_microphone(self, enabled: bool) -> None:
+        if self.connection.ready.is_set() and self.service is not None:
+            self.service.MicrophoneChanged(self.microphone.status, self.microphone.active)
 
     async def send_audio(self, audio: AudioArray) -> None:
         if audio.nbytes > MAX_AUDIO_SIZE:
             logging.getLogger(__name__).warning("Audio exceeds the 10 MiB input limit")
             return
         try:
-            await self.wamp.call(AUDIO_INPUT, audio.astype("<f4", copy=False).tobytes())
-        except (ApplicationError, TransportLost, TimeoutError) as error:
+            await self.connection.call(
+                CORE_NAME, CORE_PATH, CORE_INTERFACE, "SubmitAudio", "ay",
+                [audio.astype("<f4", copy=False).tobytes()], cancellable=True,
+            )
+        except (DBusError, OSError, EOFError, TimeoutError) as error:
             logging.getLogger(__name__).warning("Audio submission failed: %s", error)
 
     async def start(self) -> None:
-        self.wamp.start()
+        self.connection.start()
 
     async def stop(self) -> None:
         Events.on_audio_complete.unsubscribe(self.send_audio)
         Events.on_microphone_changed.unsubscribe(self.publish_microphone)
-        await self.wamp.stop()
+        await self.connection.stop()
