@@ -2,6 +2,7 @@ from senko import SENKO_PROMPT, SENKO_MODEL_NAME, SENKO_REASONING_MODE, NewMessa
 from core.components import Queues, Events, History
 from tools import Tool
 from typing import Literal, cast
+from collections.abc import Awaitable, Callable
 from openai import AsyncOpenAI, AsyncStream
 from openai.types.responses.response_input_param import FunctionCallOutput
 from openai.types.responses import (
@@ -15,12 +16,15 @@ from openai.types.responses import (
     ResponseReasoningItem,
     ResponseFunctionToolCallParam
 )
+from uuid import uuid4
 import asyncio
 import emoji
+from core.components.mode import ModeState
+from senko_protocol.enum import RuntimeMode
 
 
 class Speaker:
-    def __init__(self):
+    def __init__(self) -> None:
         self.history: History = History()
         self.context: str = ""
 
@@ -30,7 +34,7 @@ class Speaker:
             self,
             role: Literal["user", "assistant"],
             content: str,
-    ):
+    ) -> None:
 
         if content == "":
             return
@@ -51,16 +55,72 @@ class Speaker:
 
         return prompt
 
-    async def live(self):
-        await self.history.load()
+    async def live(self) -> None:
         print("Senko-San is ready")
         while True:
-            text = await Queues.text_analiz.get()
-            # await Events.on_interrupt.emit()
-            await asyncio.sleep(0)  # Drain queued speech before the next response.
-            await self.update_content("user", text)
-            messages = self.history.get()
+            text: str = await Queues.text_analiz.get()
+            try:
+                await self.accept_input(text)
+                await self.respond()
+            finally:
+                Queues.text_analiz.task_done()
 
+    async def respond(self) -> None:
+        """Reassess tool results together with any input received during this round."""
+        while True:
+            has_tools: bool = await self.generate_response()
+            await self.history.open_new_chunk()
+            if has_tools and await self.accept_pending_inputs():
+                # A mode requested from the old context must be reconsidered with
+                # the user's new information before it can suspend this worker.
+                ModeState.requested = None
+            if ModeState.requested is not None:
+                requested: RuntimeMode = ModeState.requested
+                ModeState.requested = None
+                if requested == RuntimeMode.SLEEP and ModeState.background_pending:
+                    requested = RuntimeMode.SILENT
+                if requested != ModeState.mode:
+                    previous: RuntimeMode = ModeState.mode
+                    await ModeState.request(requested)
+                    if ModeState.mode != previous:
+                        await asyncio.Event().wait()  # Wait for cancellation by the mode supervisor.
+            if not has_tools:
+                return
+
+    async def accept_input(self, text: str) -> None:
+        if text.startswith("[Background Codex Task"):
+            ModeState.background_pending = max(0, ModeState.background_pending - 1)
+        await self.update_content("user", text)
+
+    async def accept_pending_inputs(self) -> bool:
+        """Append queued input after saved tool outputs, before the next LLM call."""
+        received: bool = False
+        while True:
+            try:
+                text: str = Queues.text_analiz.get_nowait()
+            except asyncio.QueueEmpty:
+                return received
+            try:
+                await self.accept_input(text)
+                received = True
+            finally:
+                # The original queue item stays unfinished for the entire
+                # combined response, so join() still waits for the LLM/tools.
+                Queues.text_analiz.task_done()
+
+    async def generate_response(self) -> bool:
+        messages: list[ResponseInputItemParam] = self.history.get()
+        response_id: str = uuid4().hex
+        if not ModeState.silent:
+            await Events.on_response_started.emit(response_id)
+
+        tool_calls: list[ResponseFunctionToolCall] = []
+        persisted_calls: list[ResponseFunctionToolCallParam] = []
+        answered: set[str] = set()
+        output_items: list[ResponseInputItemParam] = []
+        pending_text: str = ""
+        buffer: str = ""
+        try:
             stream: AsyncStream[ResponseStreamEvent] = await self.client.responses.create(
                 model=SENKO_MODEL_NAME,
                 input=messages,
@@ -69,89 +129,72 @@ class Speaker:
                 reasoning=SENKO_REASONING_MODE,
                 stream=True,
             )
+            try:
+                async for event in stream:
+                    match event.type:
+                        case "response.output_text.delta":
+                            delta_event: ResponseTextDeltaEvent = cast(ResponseTextDeltaEvent, event)
+                            # Persist model text independently of asynchronous speech tracking.
+                            pending_text += delta_event.delta
+                            buffer += emoji.replace_emoji(delta_event.delta)
+                            if any(char in buffer for char in ".!?…"):
+                                await self.speech_chunk(response_id, buffer)
+                                buffer = ""
 
-            buffer = ""
-            tool_calls: list[ResponseFunctionToolCall] = []
-
-            async for event in stream:
-                match event.type:
-                    case "response.output_text.delta":
-                        delta_event: ResponseTextDeltaEvent = cast(ResponseTextDeltaEvent, event)
-
-                        text = emoji.replace_emoji(delta_event.delta)
-                        buffer += text
-
-                        if any(char in buffer for char in ".!?…"):
-                            print(f"{buffer=}")
-                            NewMessage.add_text(buffer)
-                            await Queues.tts_queue.put(buffer)
-                            buffer = ""
-
-                    case "response.output_item.done":
-                        done_event: ResponseOutputItemDoneEvent = cast(ResponseOutputItemDoneEvent, event)
-                        if done_event.item.type == "function_call":
-                            tool_call: ResponseFunctionToolCall = cast(ResponseFunctionToolCall, done_event.item)
-                            tool_calls.append(tool_call)
-                            await self.history.add(ResponseFunctionToolCallParam(
-                                type="function_call",
-                                call_id=tool_call.call_id,
-                                name=tool_call.name,
-                                arguments=tool_call.arguments,
-                            ))
-
-                        elif done_event.item.type == "reasoning":
-                            reasoning: ResponseReasoningItem = cast(ResponseReasoningItem, done_event.item)
-
-                            reasoning_param: ResponseReasoningItemParam = cast(
-                                ResponseReasoningItemParam,
-                                reasoning.model_dump(exclude_none=True),
-                            )
-
-                            await self.history.add(reasoning_param)
-
-                    case "response.completed":
-                        print()
+                        case "response.output_item.done":
+                            if pending_text:
+                                output_items.append(EasyInputMessageParam(role="assistant", content=pending_text))
+                                pending_text = ""
+                            done_event: ResponseOutputItemDoneEvent = cast(ResponseOutputItemDoneEvent, event)
+                            if done_event.item.type == "function_call":
+                                tool_call: ResponseFunctionToolCall = cast(ResponseFunctionToolCall, done_event.item)
+                                tool_calls.append(tool_call)
+                                output_items.append(ResponseFunctionToolCallParam(
+                                    type="function_call", call_id=tool_call.call_id,
+                                    name=tool_call.name, arguments=tool_call.arguments,
+                                ))
+                            elif done_event.item.type == "reasoning":
+                                reasoning: ResponseReasoningItem = cast(ResponseReasoningItem, done_event.item)
+                                output_items.append(cast(
+                                    ResponseReasoningItemParam, reasoning.model_dump(exclude_none=True),
+                                ))
+            finally:
+                closer: Callable[[], Awaitable[None]] = getattr(stream, "close", None) or getattr(stream, "aclose")
+                await closer()
 
             if buffer:
-                print(buffer)
-                NewMessage.add_text(buffer)
-                await Queues.tts_queue.put(buffer)
+                await self.speech_chunk(response_id, buffer)
+            if pending_text:
+                output_items.append(EasyInputMessageParam(role="assistant", content=pending_text))
 
-            if tool_calls:
-                tool_answers = await self.start_tools(tool_calls)
+            item: ResponseInputItemParam
+            for item in output_items:
+                await self.history.add(item)
+                if item.get("type") == "function_call":
+                    persisted_calls.append(cast(ResponseFunctionToolCallParam, item))
 
-                if len(tool_calls) != len(tool_answers):
-                    raise RuntimeError(
-                        f"Tool calls: {len(tool_calls)}, "
-                        f"Tool answers: {len(tool_answers)}"
-                    )
-
-                for tool_answer in tool_answers:
-                    await self.history.add(tool_answer)
-
-                print("Recalling Senko...")
-                await Queues.text_analiz.put("")
-
-            await self.update_content("assistant", NewMessage.get_message())
-            await self.history.open_new_chunk()
-
-            # Give the transcription router current context without resetting playback tracking.
-            # answer = NewMessage.get_message(clear=False)
-            # await Events.on_senko_answer.emit(answer)
-
+            # Save each result immediately so cancellation of a later tool cannot
+            # erase a successful earlier result or leave its call unanswered.
+            call: ResponseFunctionToolCall
+            for call in tool_calls:
+                result: FunctionCallOutput = await Tool.execute(call)
+                await self.history.add(result)
+                answered.add(result["call_id"])
+            return bool(tool_calls)
+        except asyncio.CancelledError:
+            pending: ResponseFunctionToolCallParam
+            for pending in persisted_calls:
+                if pending["call_id"] not in answered:
+                    await self.history.add(FunctionCallOutput(
+                        type="function_call_output", call_id=pending["call_id"],
+                        output="Runtime mode changed; tool turn interrupted. Inspect actual state before resuming.",
+                    ))
+            raise
+        finally:
+            NewMessage.clear()
 
     @staticmethod
-    async def start_tools(tool_calls: list[ResponseFunctionToolCall]) -> list[FunctionCallOutput]:
-        results: list[FunctionCallOutput] = []
-        if not tool_calls:
-            return []
-
-        for call in tool_calls:
-            results.append(await Tool.execute(call))
-
-        print(results)
-        return results
-
-
-
-
+    async def speech_chunk(response_id: str, text: str) -> None:
+        NewMessage.add_text(text)
+        if not ModeState.silent:
+            await Queues.tts_queue.put((response_id, text))

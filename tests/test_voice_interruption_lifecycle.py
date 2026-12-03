@@ -44,14 +44,14 @@ class VoiceInterruptionTests(unittest.IsolatedAsyncioTestCase):
 
     async def start_conversion(self, text):
         NewMessage.add_text(text)
-        await self.queue.put(text)
+        await self.queue.put(('response', text))
         self.assertEqual(await asyncio.wait_for(self.started.get(), 1), text)
         return await self.releases.get()
 
     async def test_stop_during_conversion_clears_queues_and_allows_new_speech(self):
         release = await self.start_conversion('Старе.')
-        await self.queue.put('Черга.')
-        await self.voice.audio_queue.put({'text': 'Черга.', 'audio': b'old', 'generation': NewMessage.generation})
+        await self.queue.put(('response', 'Черга.'))
+        await self.voice.audio_queue.put({'text': 'Черга.', 'audio': b'old', 'generation': NewMessage.generation, 'response_id': 'response'})
         await self.voice.stop_talking()
         self.assertTrue(self.queue.empty())
         self.assertTrue(self.voice.audio_queue.empty())

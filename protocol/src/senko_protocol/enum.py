@@ -1,26 +1,4 @@
-from enum import IntEnum
-
-
-class Version(IntEnum):
-    V1 = 1
-    V2 = 2
-
-
-class DataType(IntEnum):
-    AUDIO = 1
-    TEXT = 2
-    RESPONSE = 3
-    COMMAND = 4
-    REGISTER_CLIENT = 5
-
-
-class Commands(IntEnum):
-    STATUS = 1
-    MICROPHONE = 2
-
-
-class EmptyAction(IntEnum):
-    EMPTY = 0
+from enum import Enum, IntEnum
 
 
 class MicrophoneActions(IntEnum):
@@ -29,8 +7,7 @@ class MicrophoneActions(IntEnum):
     SWITCH = 3
 
 
-type Actions = (
-    EmptyAction
-    | MicrophoneActions
-)
-
+class RuntimeMode(str, Enum):
+    ACTIVE = "active"
+    SILENT = "silent"
+    SLEEP = "sleep"

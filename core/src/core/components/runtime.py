@@ -9,30 +9,35 @@ if TYPE_CHECKING:
     from listener.whisper.stt import SpeechToText
     from senko.models.speaker import Speaker
     from voice.model.senko import SenkoVoice
-    from server.server import Server
+    from core.ipc import CoreIPC
 
 
 class Runtime(metaclass=SingletonMeta):
     def __init__(self) -> None:
-        from listener.whisper.stt import SpeechToText
         from senko.models.speaker import Speaker
         from voice.model.senko import SenkoVoice
-        from server.server import Server
+        from core.ipc import CoreIPC
 
-        self.stt: SpeechToText = SpeechToText()
+        self.stt: SpeechToText | None = None
         self.senko: Speaker = Speaker()
         self.voice: SenkoVoice = SenkoVoice()
 
-        self.server: Server = Server()
-        self.server.start()
+        self.ipc: CoreIPC = CoreIPC(self.finish_response)
+        self.ipc.start()
 
+
+    async def finish_response(self) -> None:
+        await Queues.audio_queue.join()
+        await Queues.text_analiz.join()
+        await Queues.tts_queue.join()
+        await self.voice.audio_queue.join()
 
     async def close(self) -> None:
         async with AsyncExitStack() as resources:
             resources.push_async_callback(self.senko.history.close)
             resources.push_async_callback(self.senko.client.close)
             resources.push_async_callback(self.voice.client.close)
-            resources.push_async_callback(self.server.close)
+            resources.push_async_callback(self.ipc.close)
 
 
     @staticmethod

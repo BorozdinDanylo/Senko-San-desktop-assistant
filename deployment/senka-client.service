@@ -1,0 +1,15 @@
+[Unit]
+Description=Senko desktop audio client
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/senko
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/senko/.venv/bin/python -m senko_client
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

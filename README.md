@@ -4,19 +4,29 @@ A voice-driven desktop companion inspired by Senko-san, with Ukrainian speech
 recognition, spoken replies, persistent conversation history, and background
 coding tasks through Codex.
 
-**Version 0.1.1 · Experimental · Linux · Python 3.14+**
+**Version 0.2.0 · Experimental · Linux · Python 3.14+**
 
 ## What it does
 
 - Recognizes microphone audio with a local Faster Whisper model.
-- Routes conversation and interruptions through Ollama.
 - Generates replies with OpenAI and speech with Fish Audio.
 - Stores conversation history in SQLite and loads optional startup memories.
 - Runs terminal commands and monitors background Codex tasks.
-- Connects the assistant and audio client over a local Unix socket.
-- Controls the desktop microphone with `senko microphone on|off|switch`.
+- Connects independent components through a private D-Bus daemon.
+- Controls the desktop microphone with `senko microphone on|off|switch`; it starts off.
+- `senko push-to-talk` toggles manual recording: the first invocation remembers the
+  microphone state and enables it, and the next submits the recording and restores
+  that state. Bind the same command to a hotkey. Silence does not submit or discard
+  audio in this mode. Other microphone commands are ignored until recording ends.
+  The tray shows the regular microphone state. The existing 10 MiB audio submission
+  limit still applies (about 164 seconds at 16 kHz).
 
 ## Production deployment
+
+To install or update on Linux, use the [system installer](deployment/INSTALL.md):
+it prepares `/opt/senko`, accounts, credentials, the CLI launcher and systemd
+services. It previews changes by default, preserves existing data and backs up
+configuration before replacing it.
 
 For the root-owned `/opt/senko` installation, follow
 [the production upgrade instructions](deployment/README.md). Core runs as
@@ -27,9 +37,10 @@ For the root-owned `/opt/senko` installation, follow
 
 This first release runs from a source checkout. It currently assumes a Linux
 machine with an NVIDIA GPU, CUDA 12/cuDNN 9, working microphone/speaker devices,
-and PortAudio and libsndfile system libraries.
+and PortAudio and libsndfile system libraries. Local IPC also requires a
+supported `dbus-daemon` with the 1.16.4 security fixes or equivalent backports.
 
-You also need `uv`, Python 3.14 or newer, an Ollama service with `qwen3:14b`,
+You also need `uv`, Python 3.14 or newer,
 an authenticated Codex installation compatible with the pinned SDK, and OpenAI
 and Fish Audio credentials. Whisper uses `large-v3` with CUDA/float16 and
 `local_files_only=True`: download its model into the Hugging Face cache before
@@ -51,7 +62,7 @@ for your own unprivileged account:
 
 | Path | Purpose |
 | --- | --- |
-| `/run/senko/` | Writable socket directory; socket is `/run/senko/senko.sock` |
+| `/run/senko/` | Daemon-owned directory; socket is `/run/senko/senko.sock` |
 | `/home/Senka/memory/` | Writable directory for `history.db` |
 | `/home/Senka/main_memories.md` | Optional long-term memory |
 | `/home/Senka/notes_to_next_start.md` | Optional startup notes |
@@ -65,8 +76,10 @@ Do not run the assistant as root.
 
 ## Run
 
-Start the assistant and audio client in separate terminals, from the repository
-root:
+First prepare/start the private daemon and authorize the Linux accounts using
+[the deployment guide](deployment/README.md). Its tests use temporary private
+buses and never connect to the production socket.
+Then start the assistant and audio client in separate terminals:
 
 ```bash
 uv run python -m pipeline.main
@@ -81,9 +94,8 @@ are source files, and standalone wheel installation is not supported by this
 release.
 
 To install the CLI launcher for your source checkout, see
-[the CLI instructions](client/README.md). `senko status` checks whether Core's
-socket is reachable. Microphone commands require the updated desktop audio
-client to be running and connected.
+[the CLI instructions](client/README.md). `senko status` invokes Core's registered
+procedure. Microphone commands invoke Desktop directly and work without Core.
 
 ## Project layout
 
@@ -91,7 +103,8 @@ client to be running and connected.
 | --- | --- |
 | `core/` | Assistant runtime, speech recognition, response generation, tools |
 | `client/` | Microphone capture and audio playback |
-| `protocol/` | Shared messages, framing, events, and shutdown helpers |
+| `protocol/` | D-Bus contracts, local events, and shutdown helpers |
+| `deployment/` | Private daemon policy generator, systemd units and installation instructions |
 | `skills/` | Memory and task-management instructions and helpers |
 | `tests/` | Offline behavior and integration tests |
 
@@ -99,7 +112,6 @@ client to be running and connected.
 
 Audio is transcribed locally. Conversation text and tool output can be sent to
 OpenAI; reply text is sent to Fish Audio, and Codex uses its configured service.
-Ollama handles the local conversation router.
 
 The terminal tool executes commands with the assistant account's permissions.
 Use an account with access only to files and services you intend it to control.
@@ -123,5 +135,22 @@ uv run python -m unittest discover -s tests -v
 uv lock --check
 ```
 
-Tests mock remote services; a passing suite does not validate a live GPU,
-microphone, paid API, or an authenticated Codex session.
+Tests mock remote services and start real temporary private D-Bus daemons. A passing suite does not validate a
+live GPU, microphone, paid API, or an authenticated Codex session. See the
+[D-Bus contracts](protocol/README.md) for payload limits and cancellation.
+
+
+Runtime modes: Senko starts in `sleep`. Use `senko mode` to inspect the mode,
+`senko mode active` for voice conversation, `senko mode silent` to work through
+`/home/Senka/todo.md` without audio, or `senko mode sleep` to stop work and release
+speech recognition resources. IPC remains connected in all modes. Silent mode
+retains completed tasks for later reporting; unavailable/unchanged work is checked
+every 30 seconds without repeated model calls. Codex turns continue during sleep and results wake Senko in silent mode;
+waking reassesses unfinished tasks. Desktop audio follows mode changes automatically.
+The tray shows a crescent for sleep, a checklist for silent, and microphone status
+for active. Enabling the microphone or push-to-talk automatically switches to active mode.
+
+During push-to-talk, microphone off finishes and submits the recording once.
+Switching to silent/sleep finishes that recording and waits for the full spoken
+reply before switching; `senko mode` reports active until playback finishes.
+A newer mode request replaces the pending target; active cancels that transition.

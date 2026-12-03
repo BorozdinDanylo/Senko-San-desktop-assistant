@@ -1,19 +1,19 @@
 from core.components import Queues
 from faster_whisper import WhisperModel
-import numpy as np
+from senko_protocol.typing import AudioArray
 import asyncio
 
 
 class SpeechToText:
-    def __init__(self):
-        self.model = WhisperModel(
+    def __init__(self) -> None:
+        self.model: WhisperModel = WhisperModel(
             "large-v3",
             device="cuda",
             compute_type="float16",
             local_files_only=True,
         )
 
-    def transcribe(self, audio: np.ndarray) -> str:
+    def transcribe(self, audio: AudioArray) -> str:
         segments, _ = self.model.transcribe(
             audio,
             language="uk",
@@ -25,16 +25,13 @@ class SpeechToText:
             for segment in segments
         ).strip()
 
-    async def worker(self):
+    async def worker(self) -> None:
         while True:
-            audio = await Queues.audio_queue.get()
-
-            text = await asyncio.to_thread(
-                self.transcribe,
-                audio,
-            )
-
-
-            if text:
-                print(text)
-                await Queues.text_analiz.put(text)
+            audio: AudioArray = await Queues.audio_queue.get()
+            try:
+                text: str = await asyncio.to_thread(self.transcribe, audio)
+                if text:
+                    print(text)
+                    await Queues.text_analiz.put(text)
+            finally:
+                Queues.audio_queue.task_done()

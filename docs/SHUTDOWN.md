@@ -1,26 +1,29 @@
-# Завершення та перепідключення
+# Shutdown and reconnection
 
-Core (`python -m pipeline.main`) і клієнт (`python -m senko_client`)
-обробляють SIGINT (Ctrl+C) і SIGTERM, який надсилає systemd під час зупинки
-сервісу. Обидва сигнали запускають асинхронне завершення.
+Core and Desktop handle SIGINT/SIGTERM through the existing asyncio lifecycle.
+Workers are cancelled and awaited; Core also closes Codex, API clients and
+history resources. Desktop closes its microphone and player. Neither component
+owns/removes the socket: only `senko-bus.service` manages `/run/senko`.
 
-Core очікує скасування робочих задач, завершує Codex, закриває сервер,
-активні з’єднання, HTTP-клієнти й SQLite історії, видаляє файл сокета.
-Клієнт зупиняє мікрофон, відтворення, сокет і задачу перепідключення.
+BusClient cancels active outgoing calls while the original connection remains
+available, sends explicit remote cancellation and waits for acknowledgement.
+Service cleanup cancels/awaits business work before disconnecting. After daemon
+loss, local pending calls fail and service jobs are cancelled; no audio or side
+effect is replayed. A dead client that cannot send Cancel is bounded by the
+remote deadline. Cancellation cannot reverse work that already committed.
 
-Клієнт робить першу спробу підключення одразу. Якщо core недоступний або
-з’єднання обірвалося, наступні спроби відбуваються з паузою 5 секунд.
-Запити під час відсутності з’єднання та незавершені запити під час обриву
-отримують статус 503. Аудіо, записане без з’єднання, не накопичується для
-повторного надсилання.
+A missing/restarted daemon causes a new dbus-fast connection with backoff capped
+at five seconds. Exports, ownership and signal matches are recreated before
+readiness. Native name-owner changes handle provider restarts without routing
+through Core. Signals are live; subscribers should query microphone state after
+subscribing/reconnecting or after its provider changes.
 
-Під час запуску через systemd або контейнер сигнал має доходити до процесу
-Python. Для shell-обгорток використовуйте `exec`, як у `run.sh`.
-Залишайте час на завершення активних операцій: примусовий SIGKILL не запускає
-очищення ресурсів. Конфігурацію встановлених systemd-сервісів цей патч не змінює.
+Keep Python as the signal recipient (`exec` in wrappers, as in `run.sh`). Allow
+cleanup time; SIGKILL cannot run it. Tests use actual private temporary daemons:
 
-Перевірка:
-
-```sh
-PYTHONPATH=client/src:core/src:protocol/src .venv/bin/python -m unittest discover -s tests -p test_socket_lifecycle.py -v
+```bash
+PYTHONPATH=client/src:core/src:protocol/src .venv/bin/python -m unittest discover -s tests -p test_dbus_integration.py -v
 ```
+
+No production service/socket is used. See [contracts](../protocol/README.md) and
+[deployment](../deployment/README.md) for the private daemon and security model.

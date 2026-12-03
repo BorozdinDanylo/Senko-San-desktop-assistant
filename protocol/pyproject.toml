@@ -1,13 +1,13 @@
 [project]
 name = "senko-protocol"
-version = "0.1.1"
-description = "Shared Senko Unix socket protocol and lifecycle utilities"
+version = "0.2.0"
+description = "Shared Senko D-Bus contracts and lifecycle utilities"
 readme = "README.md"
 authors = [
     { name = "BorozdinDanylo", email = "borozdindanil@gmaiil.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = ["dbus-fast==5.2.0"]
 
 [build-system]
 requires = ["uv_build>=0.11.4,<0.12.0"]
