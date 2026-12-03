@@ -4,7 +4,7 @@ A voice-driven desktop companion inspired by Senko-san, with Ukrainian speech
 recognition, spoken replies, persistent conversation history, and background
 coding tasks through Codex.
 
-**Version 0.1.1 · Experimental · Linux · Python 3.14+**
+**Version 0.2.0 · Experimental · Linux · Python 3.14+**
 
 ## What it does
 
