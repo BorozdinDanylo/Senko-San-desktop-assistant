@@ -5,9 +5,11 @@ import soundfile as sf
 import sounddevice as sd
 import asyncio
 import io
+import logging
 
 
 _lock: asyncio.Lock = asyncio.Lock()
+logger: logging.Logger = logging.getLogger(__name__)
 
 
 class Player(metaclass=SingletonMeta):
@@ -29,24 +31,31 @@ class Player(metaclass=SingletonMeta):
             response_id: str
             audio_data: bytes
             response_id, audio_data = await Queues.audio_queue.get()
-            if response_id in self.interrupted_ids:
-                Queues.audio_queue.task_done()
-                continue
+            try:
+                if response_id in self.interrupted_ids:
+                    continue
 
-            audio: AudioArray
-            samplerate: int
-            audio, samplerate = sf.read(
-                io.BytesIO(audio_data),
-                dtype="float32",
-            )
+                audio: AudioArray
+                samplerate: int
+                audio, samplerate = sf.read(io.BytesIO(audio_data), dtype="float32")
 
-            async with _lock:
-                try:
+                async with _lock:
                     if response_id not in self.interrupted_ids:
                         sd.play(audio, samplerate)
-                        await asyncio.to_thread(sd.wait)
-                finally:
-                    Queues.audio_queue.task_done()
+                        stream: sd.OutputStream = sd.get_stream()
+                        try:
+                            # sd.wait() closes the stream. Running it in a thread
+                            # races sd.stop() during interruption and can deadlock
+                            # PortAudio. All stream operations stay on this loop.
+                            while not stream.closed and stream.active:
+                                await asyncio.sleep(0.01)
+                        finally:
+                            if not stream.closed:
+                                sd.stop()
+            except (sd.PortAudioError, sf.LibsndfileError, OSError, ValueError):
+                logger.exception("Cannot play audio for response %s", response_id)
+            finally:
+                Queues.audio_queue.task_done()
 
     async def interrupt(self) -> None:
         self.interrupted_ids.update(self.response_ids)
