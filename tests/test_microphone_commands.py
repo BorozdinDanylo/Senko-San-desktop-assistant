@@ -124,14 +124,41 @@ class PushToTalkTests(unittest.IsolatedAsyncioTestCase):
                             microphone.sound_buffer_control(np.zeros_like(audio))
                         submit.assert_not_awaited()
                         self.assertEqual(len(microphone.sound_buffer), 26)
-                        await microphone.set_status(MicrophoneActions.OFF)
-                        self.assertTrue(microphone.status)
                         await microphone.toggle_push_to_talk()
                         submit.assert_awaited_once()
                         self.assertEqual(len(submit.call_args.args[0]), 26 * 1600)
                         self.assertEqual(microphone.status, initial)
                         self.assertFalse(microphone.push_to_talk)
                         self.assertEqual(microphone.sound_buffer, [])
+                    finally:
+                        await microphone.stop_streaming()
+                        Microphone.singleton = None
+
+    async def test_microphone_off_finishes_manual_recording_once_and_stays_off(self) -> None:
+        initial: bool
+        for initial in (False, True):
+            with self.subTest(initial=initial):
+                Microphone.singleton = None
+                microphone: Microphone = Microphone()
+                async def stream() -> None:
+                    await asyncio.Event().wait()
+                with patch.object(microphone, "create_stream", side_effect=stream), patch.object(
+                    Events.on_audio_complete, "emit", new_callable=AsyncMock,
+                ) as submit:
+                    try:
+                        if initial:
+                            await microphone.start_streaming()
+                        await microphone.toggle_push_to_talk()
+                        microphone.sound_buffer_control(np.ones((1600, 1), dtype=np.float32))
+                        await microphone.set_status(MicrophoneActions.OFF)
+                        self.assertFalse(microphone.push_to_talk)
+                        self.assertFalse(microphone.status)
+                        self.assertIsNone(microphone.stream)
+                        submit.assert_awaited_once()
+                        self.assertEqual(len(submit.call_args.args[0]), 1600)
+                        await microphone.set_status(MicrophoneActions.OFF)
+                        self.assertFalse(await microphone.finish_push_to_talk(restore=False))
+                        submit.assert_awaited_once()
                     finally:
                         await microphone.stop_streaming()
                         Microphone.singleton = None

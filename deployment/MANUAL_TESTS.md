@@ -198,3 +198,36 @@ PYTHONPATH=client/src:core/src:protocol/src .venv/bin/python -m unittest discove
 The exact 16 MiB capability applies to general binary RPC/reply audio. The
 existing microphone-ingestion business limit remains 10 MiB. No new diagnostic
 method or permissive production role is required for these tests.
+
+
+## Runtime modes and desktop menu
+
+After restarting both Core and Desktop, confirm `senko mode` reports `sleep`,
+the tray shows a crescent, no audio devices are open, and Whisper has not loaded
+onto the GPU. Use the tray’s right-click menu: “Режим роботи” has Active, Silent,
+and Sleep; “Мікрофон” has on/off. Verify mode/icon changes from both the menu and
+`senko mode active|silent|sleep`. `senko microphone on` and `senko push-to-talk`
+should wake into active; microphone off should leave the runtime mode unchanged.
+
+In active, ask Senko to record a concrete harmless task for later. Switch to
+silent: verify no recording/playback/TTS, execution from `/home/Senka/todo.md`,
+and a retained completed entry with verified notes. Return to active and ask what
+finished; verify reporting precedes removal and referenced tasks are retained.
+With an empty/blocked/unchanged list, confirm no repeated model requests.
+
+Ask Senko to delegate a harmless task to Codex and use `runtime_set_mode` to sleep.
+Verify Whisper releases GPU memory while Codex continues, its result wakes Senko
+into silent, and the result updates todo without speech. Repeat with Codex
+completion during active (it must stay active), and test Core/daemon reconnects:
+audio devices should close on disconnect and the desktop should follow the
+current Core mode after reconnect. Inspect GPU memory, actual device handles,
+API usage, and the panel menu on the live machine; offline tests mock these.
+
+
+While push-to-talk is recording, run `senko microphone off`: the buffered phrase
+should be submitted exactly once, recording should stop, and Senko should answer
+in active with the microphone off. Repeat using `senko mode silent` and
+`senko mode sleep`: the phrase and tool continuations should finish and the entire
+spoken reply should play before mode/icon changes. Try an empty recording, a slow
+TTS response, and changing the pending target while the reply plays. Selecting
+active should cancel the pending transition without reopening the microphone.

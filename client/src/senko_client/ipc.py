@@ -16,15 +16,23 @@ from senko_protocol.dbus import (
     BusClient, OperationService, CORE_NAME, CORE_PATH, CORE_INTERFACE,
     DESKTOP_PATH, DESKTOP_INTERFACE, MAX_PAYLOAD_SIZE, desktop_name, request_name,
 )
-from senko_protocol.enum import MicrophoneActions
+from senko_protocol.enum import MicrophoneActions, RuntimeMode
 from senko_protocol.typing import AudioArray
 
 
 class DesktopService(OperationService):
-    def __init__(self, microphone: Microphone) -> None:
+    def __init__(self, microphone: Microphone, connection: BusClient | None = None) -> None:
         super().__init__(DESKTOP_INTERFACE)
+        self.connection: BusClient | None = connection
         self.microphone: Microphone = microphone
         self.lock: asyncio.Lock = asyncio.Lock()
+        self.mode: RuntimeMode = RuntimeMode.SLEEP
+
+    async def wake_core(self) -> None:
+        connection: BusClient | None = self.connection
+        if connection is None:
+            raise DBusError("org.senko.Error.Unavailable", "Core connection is unavailable")
+        await connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SetMode", "s", ["active"])
 
     @method()
     def GetMicrophone(self) -> 'bb':
@@ -38,6 +46,10 @@ class DesktopService(OperationService):
             except KeyError:
                 raise DBusError("org.senko.Error.InvalidArgument", "Use on, off, or switch") from None
             async with self.lock:
+                enabling: bool = requested == MicrophoneActions.ON or (requested == MicrophoneActions.SWITCH and not self.microphone.status)
+                if enabling:
+                    await self.wake_core()
+                    self.mode = RuntimeMode.ACTIVE
                 await self.microphone.set_status(requested)
                 return [self.microphone.status, self.microphone.active]
         return await self.perform(operation, deadline_ms, change)
@@ -46,9 +58,24 @@ class DesktopService(OperationService):
     async def TogglePushToTalk(self, operation: 's', deadline_ms: 'u') -> 'bbb':
         async def change() -> list[bool]:
             async with self.lock:
+                if not self.microphone.push_to_talk:
+                    await self.wake_core()
+                    self.mode = RuntimeMode.ACTIVE
                 await self.microphone.toggle_push_to_talk()
                 return [self.microphone.status, self.microphone.active, self.microphone.push_to_talk]
         return await self.perform(operation, deadline_ms, change)
+
+    @method()
+    async def FinishPushToTalk(self) -> 'b':
+        async with self.lock:
+            return await self.microphone.finish_push_to_talk(restore=False)
+
+    @method()
+    async def WaitPlayback(self, operation: 's', deadline_ms: 'u') -> '':
+        async def wait() -> None:
+            from senko_client.components import Queues
+            await Queues.audio_queue.join()
+        await self.perform(operation, deadline_ms, wait)
 
     @method()
     async def Interrupt(self) -> '':
@@ -65,27 +92,80 @@ class DesktopIPC:
         self.service: DesktopService | None = None
         self.connection: BusClient = BusClient(self.setup, self.cleanup)
         self.player: Player = Player()
+        self.mode: RuntimeMode = RuntimeMode.SLEEP
+        self.mode_worker: asyncio.Task[None] | None = None
+        self.mode_lock: asyncio.Lock = asyncio.Lock()
+        self.mode_wakeup: asyncio.Event = asyncio.Event()
         Events.on_interrupt.subscribe(self.player.interrupt)
         Events.on_audio_complete.subscribe(self.send_audio)
         Events.on_microphone_changed.subscribe(self.publish_microphone)
 
     async def setup(self, bus: MessageBus) -> None:
-        self.service = DesktopService(self.microphone)
+        self.service = DesktopService(self.microphone, self.connection)
         bus.export(DESKTOP_PATH, self.service)
         # Static public introspection lets Desktop subscribe before Core exists.
-        node: str = f'''<node><interface name="{CORE_INTERFACE}"><signal name="AudioOutput"><arg type="s"/><arg type="ay"/></signal><signal name="ResponseStarted"><arg type="s"/></signal></interface></node>'''
+        node: str = f'''<node><interface name="{CORE_INTERFACE}"><signal name="ModeChanged"><arg type="s"/></signal><signal name="AudioOutput"><arg type="s"/><arg type="ay"/></signal><signal name="ResponseStarted"><arg type="s"/></signal></interface></node>'''
         interface: Any = bus.get_proxy_object(CORE_NAME, CORE_PATH, node).get_interface(CORE_INTERFACE)
+        interface.on_mode_changed(self.mode_notified)
         interface.on_audio_output(self.receive_audio)
         interface.on_response_started(self.player.response_started)
+        daemon_node: str = '<node><interface name="org.freedesktop.DBus"><signal name="NameOwnerChanged"><arg type="s"/><arg type="s"/><arg type="s"/></signal></interface></node>'
+        daemon: Any = bus.get_proxy_object("org.freedesktop.DBus", "/org/freedesktop/DBus", daemon_node).get_interface("org.freedesktop.DBus")
+        daemon.on_name_owner_changed(self.owner_changed)
         await request_name(bus, desktop_name())
+        self.mode_wakeup.set()
 
     async def cleanup(self) -> None:
         if self.service is not None:
             await self.service.close()
+            await self.apply_mode(RuntimeMode.SLEEP)
             self.service = None
+        self.mode_wakeup.set()
+
+    def owner_changed(self, name: str, previous: str, current: str) -> None:
+        if name == CORE_NAME:
+            self.mode_wakeup.set()
+
+    def mode_notified(self, mode: str) -> None:
+        self.mode_wakeup.set()
+
+    async def apply_mode(self, mode: RuntimeMode) -> None:
+        async with self.mode_lock:
+            if self.service is not None:
+                async with self.service.lock:
+                    self.service.mode = mode
+                    await self.apply_devices(mode)
+            else:
+                await self.apply_devices(mode)
+
+    async def apply_devices(self, mode: RuntimeMode) -> None:
+        if mode == self.mode:
+            return
+        self.mode = mode
+        if mode == RuntimeMode.ACTIVE:
+            self.player.start()
+            if not self.microphone.status:
+                await self.microphone.set_status(MicrophoneActions.ON)
+        else:
+            self.microphone.push_to_talk = False
+            await self.microphone.stop_streaming()
+            await self.player.interrupt()
+            await self.player.stop()
+        await Events.on_mode_changed.emit(mode)
+
+    async def watch_mode(self) -> None:
+        while True:
+            self.mode_wakeup.clear()
+            try:
+                await self.connection.wait_ready()
+                result: list[Any] = await self.connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "GetMode")
+                await self.apply_mode(RuntimeMode(result[0]))
+            except (ConnectionError, OSError, EOFError, DBusError, TimeoutError):
+                await self.apply_mode(RuntimeMode.SLEEP)
+            await self.mode_wakeup.wait()
 
     def receive_audio(self, response_id: str, data: bytes) -> None:
-        if len(data) <= MAX_PAYLOAD_SIZE:
+        if self.mode == RuntimeMode.ACTIVE and len(data) <= MAX_PAYLOAD_SIZE:
             self.player.receive_audio(response_id, data)
 
     async def publish_microphone(self, enabled: bool) -> None:
@@ -93,6 +173,8 @@ class DesktopIPC:
             self.service.MicrophoneChanged(self.microphone.status, self.microphone.active)
 
     async def send_audio(self, audio: AudioArray) -> None:
+        if self.mode != RuntimeMode.ACTIVE:
+            return
         if audio.nbytes > MAX_AUDIO_SIZE:
             logging.getLogger(__name__).warning("Audio exceeds the 10 MiB input limit")
             return
@@ -106,8 +188,13 @@ class DesktopIPC:
 
     async def start(self) -> None:
         self.connection.start()
+        self.mode_worker = asyncio.create_task(self.watch_mode())
 
     async def stop(self) -> None:
+        if self.mode_worker is not None:
+            self.mode_worker.cancel()
+            await asyncio.gather(self.mode_worker, return_exceptions=True)
+            self.mode_worker = None
         Events.on_interrupt.unsubscribe(self.player.interrupt)
         Events.on_audio_complete.unsubscribe(self.send_audio)
         Events.on_microphone_changed.unsubscribe(self.publish_microphone)

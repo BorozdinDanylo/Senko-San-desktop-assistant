@@ -138,3 +138,19 @@ uv lock --check
 Tests mock remote services and start real temporary private D-Bus daemons. A passing suite does not validate a
 live GPU, microphone, paid API, or an authenticated Codex session. See the
 [D-Bus contracts](protocol/README.md) for payload limits and cancellation.
+
+
+Runtime modes: Senko starts in `sleep`. Use `senko mode` to inspect the mode,
+`senko mode active` for voice conversation, `senko mode silent` to work through
+`/home/Senka/todo.md` without audio, or `senko mode sleep` to stop work and release
+speech recognition resources. IPC remains connected in all modes. Silent mode
+retains completed tasks for later reporting; unavailable/unchanged work is checked
+every 30 seconds without repeated model calls. Codex turns continue during sleep and results wake Senko in silent mode;
+waking reassesses unfinished tasks. Desktop audio follows mode changes automatically.
+The tray shows a crescent for sleep, a checklist for silent, and microphone status
+for active. Enabling the microphone or push-to-talk automatically switches to active mode.
+
+During push-to-talk, microphone off finishes and submits the recording once.
+Switching to silent/sleep finishes that recording and waits for the full spoken
+reply before switching; `senko mode` reports active until playback finishes.
+A newer mode request replaces the pending target; active cancels that transition.

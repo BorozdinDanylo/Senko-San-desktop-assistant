@@ -10,7 +10,9 @@ from dbus_fast.errors import DBusError, InvalidAddressError
 from dbus_fast.service import ServiceInterface, dbus_property, method, signal
 
 from audio import Microphone
+from senko_protocol.enum import RuntimeMode
 from senko_client.components import Events
+from senko_client.tray_menu import TrayMenu, MENU_PATH
 
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -42,10 +44,33 @@ def microphone_pixmaps(enabled: bool, active: bool) -> Pixmaps:
     return result
 
 
+def mode_pixmaps(mode: RuntimeMode) -> Pixmaps:
+    result: Pixmaps = []
+    size: int
+    for size in (22, 32, 48):
+        pixels: bytearray = bytearray()
+        x: int
+        y: int
+        for y in range(size):
+            for x in range(size):
+                px: float = (x + .5) * 32 / size
+                py: float = (y + .5) * 32 / size
+                if mode == RuntimeMode.SLEEP:
+                    filled: bool = (px - 16) ** 2 + (py - 16) ** 2 <= 144 and (px - 22) ** 2 + (py - 11) ** 2 > 121
+                    color: tuple[int, int, int] = (160, 170, 245)
+                else:
+                    filled = (7 <= px <= 25 and (6 <= py <= 8 or 24 <= py <= 26)) or (7 <= px <= 9 and 6 <= py <= 26) or (23 <= px <= 25 and 6 <= py <= 26) or (11 <= px <= 15 and abs(py - px - 4) <= 1.5) or (15 <= px <= 22 and abs(py - (34 - px)) <= 1.5)
+                    color = (90, 195, 220)
+                pixels.extend((255, *color) if filled else (0, 0, 0, 0))
+        result.append([size, size, bytes(pixels)])
+    return result
+
+
 class TrayItem(ServiceInterface):
     def __init__(self, microphone: Microphone) -> None:
         super().__init__("org.kde.StatusNotifierItem")
         self.microphone: Microphone = microphone
+        self.mode: RuntimeMode = RuntimeMode.ACTIVE
         self.pixmaps: Pixmaps = []
         self.description: str = ""
         self.update()
@@ -53,6 +78,9 @@ class TrayItem(ServiceInterface):
     def update(self) -> None:
         self.pixmaps = microphone_pixmaps(self.microphone.status, self.microphone.active)
         self.description = "Microphone on" if self.microphone.active else "Microphone enabled; waiting for audio device" if self.microphone.status else "Microphone off"
+        if self.mode != RuntimeMode.ACTIVE:
+            self.pixmaps = mode_pixmaps(self.mode)
+            self.description = "Sleep — waiting for a mode command" if self.mode == RuntimeMode.SLEEP else "Silent — working on todo.md"
         self.emit_properties_changed({"IconPixmap": self.pixmaps, "ToolTip": self.ToolTip})
         self.NewIcon()
         self.NewToolTip()
@@ -93,6 +121,10 @@ class TrayItem(ServiceInterface):
     def ItemIsMenu(self) -> 'b':
         return False
 
+    @dbus_property(access=PropertyAccess.READ)
+    def Menu(self) -> 'o':
+        return MENU_PATH
+
     @method()
     def Activate(self, x: 'i', y: 'i') -> None:
         pass
@@ -123,13 +155,26 @@ class DesktopTray:
 
     def __init__(self, microphone: Microphone) -> None:
         self.item: TrayItem = TrayItem(microphone)
+        self.menu: TrayMenu = TrayMenu(self.control)
         self.worker: asyncio.Task[None] | None = None
+
+    async def control(self, member: str, value: str) -> None:
+        from senko_client.senko_cli import invoke
+        try:
+            await invoke(member, value)
+        except (OSError, EOFError, RuntimeError, DBusError, TimeoutError) as error:
+            logger.warning("Cannot apply tray action: %s", error)
+
+    async def mode_changed(self, mode: RuntimeMode) -> None:
+        self.item.mode = mode
+        self.item.update()
 
     async def changed(self, enabled: bool) -> None:
         self.item.update()
 
     def start(self) -> None:
         if self.worker is None:
+            Events.on_mode_changed.subscribe(self.mode_changed)
             Events.on_microphone_changed.subscribe(self.changed)
             self.item.update()
             self.worker = asyncio.create_task(self.run())
@@ -141,6 +186,7 @@ class DesktopTray:
                 bus = MessageBus(bus_type=BusType.SESSION)
                 await bus.connect()
                 bus.export(ITEM_PATH, self.item)
+                bus.export(MENU_PATH, self.menu)
                 owner: str | None = None
                 while bus.connected:
                     try:
@@ -160,6 +206,7 @@ class DesktopTray:
                 logger.info("Senko tray unavailable: %s", error)
             finally:
                 if bus is not None:
+                    bus.unexport(MENU_PATH)
                     bus.unexport(ITEM_PATH)
                     bus.disconnect()
                     if bus.unique_name is not None:
@@ -171,6 +218,7 @@ class DesktopTray:
 
     async def stop(self) -> None:
         if self.worker is not None:
+            Events.on_mode_changed.unsubscribe(self.mode_changed)
             Events.on_microphone_changed.unsubscribe(self.changed)
             self.worker.cancel()
             await asyncio.gather(self.worker, return_exceptions=True)

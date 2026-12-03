@@ -9,7 +9,7 @@ import secrets
 import sys
 from typing import Any
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from dbus_fast import Message, MessageType, Variant
 from dbus_fast.aio import MessageBus
@@ -27,7 +27,8 @@ from senko_protocol.dbus import (
     BusClient, OperationService, Setup, CORE_NAME, CORE_PATH, CORE_INTERFACE,
     DESKTOP_PATH, DESKTOP_INTERFACE, MAX_PAYLOAD_SIZE, desktop_name, request_name, checked_call,
 )
-from senko_protocol.enum import MicrophoneActions
+from senko_protocol.enum import MicrophoneActions, RuntimeMode
+from core.components.mode import ModeState
 from senko_protocol.event import AsyncEvent
 from senko_protocol.lifecycle import run_until_stopped
 from dbus_support import PrivateDaemon
@@ -72,6 +73,8 @@ class TestService(OperationService):
 
 class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
+        self.addCleanup(setattr, ModeState, "mode", RuntimeMode.SLEEP)
+        self.addCleanup(setattr, ModeState, "changed", asyncio.Event())
         self.daemon: PrivateDaemon = PrivateDaemon()
         self.clients: list[BusClient] = []
         self.errors: list[dict[str, Any]] = []
@@ -113,7 +116,16 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
             timeout=timeout, cancellable=True,
         )
 
-    async def desktop(self) -> DesktopIPC:
+    async def active_core(self) -> CoreIPC:
+        core: CoreIPC = CoreIPC()
+        core.connection = BusClient(core.setup, core.cleanup, path=self.daemon.socket)
+        self.addAsyncCleanup(core.close)
+        core.start()
+        await core.connection.wait_ready(5)
+        await core.connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SetMode", "s", ["active"])
+        return core
+
+    async def desktop(self, *, active: bool = False) -> DesktopIPC:
         Microphone.singleton = None
         microphone: Microphone = Microphone()
         self.addCleanup(setattr, Microphone, "singleton", None)
@@ -123,7 +135,87 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(microphone.stop_streaming)
         desktop.connection.start()
         await desktop.connection.wait_ready(5)
+        if active:
+            desktop.mode = RuntimeMode.ACTIVE
+            assert desktop.service is not None
+            desktop.service.mode = RuntimeMode.ACTIVE
         return desktop
+
+    async def test_modes_reject_input_in_sleep_and_silent_and_microphone_wakes_active(self) -> None:
+        core: CoreIPC = CoreIPC()
+        core.connection = BusClient(core.setup, core.cleanup, path=self.daemon.socket)
+        self.addAsyncCleanup(core.close)
+        core.start()
+        await core.connection.wait_ready(5)
+        desktop: DesktopIPC = await self.desktop()
+        desktop.mode_worker = asyncio.create_task(desktop.watch_mode())
+        client: BusClient = await self.connect()
+        self.assertEqual(await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "GetMode"), ["sleep"])
+        mode: str
+        for mode in ("silent", "sleep"):
+            await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SetMode", "s", [mode])
+            async with asyncio.timeout(2):
+                while desktop.mode.value != mode:
+                    await asyncio.sleep(.005)
+            with self.assertRaises(DBusError):
+                await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SubmitText", "s", ["hello"], cancellable=True)
+            with self.assertRaises(DBusError):
+                await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SubmitAudio", "ay", [b""], cancellable=True)
+        with self.assertRaises(DBusError):
+            await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SetMode", "s", ["invalid"])
+        with patch("audio.input.sd.InputStream"), patch("audio.output.sd.stop"):
+            await client.call(desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, "SetMicrophone", "s", ["on"], cancellable=True)
+            async with asyncio.timeout(2):
+                while desktop.mode != RuntimeMode.ACTIVE:
+                    await asyncio.sleep(.005)
+            self.assertEqual(await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "GetMode"), ["active"])
+            self.assertTrue(desktop.microphone.status)
+            await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SetMode", "s", ["sleep"])
+            async with asyncio.timeout(2):
+                while desktop.mode != RuntimeMode.SLEEP or desktop.microphone.status:
+                    await asyncio.sleep(.005)
+            self.assertIsNone(desktop.microphone.stream)
+            self.assertIsNone(desktop.player.playing)
+
+    async def test_push_to_talk_mode_change_flushes_once_then_waits_for_playback(self) -> None:
+        from core.components.queues import Queues as CoreQueues
+        generated: asyncio.Event = asyncio.Event()
+        core: CoreIPC = CoreIPC(generated.wait)
+        core.connection = BusClient(core.setup, core.cleanup, path=self.daemon.socket)
+        self.addAsyncCleanup(core.close)
+        core.start()
+        await core.connection.wait_ready(5)
+        ModeState.set(RuntimeMode.ACTIVE)
+        desktop: DesktopIPC = await self.desktop(active=True)
+        desktop.mode_worker = asyncio.create_task(desktop.watch_mode())
+        client: BusClient = await self.connect()
+        input_queue: asyncio.Queue[Any] = asyncio.Queue()
+        playback_queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
+        async def record() -> None:
+            await asyncio.Event().wait()
+        with patch.object(desktop.microphone, "create_stream", side_effect=record), patch.object(
+            CoreQueues, "audio_queue", input_queue,
+        ), patch.object(Queues, "audio_queue", playback_queue), patch("audio.output.sd.stop"):
+            await client.call(desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, "TogglePushToTalk", cancellable=True)
+            desktop.microphone.sound_buffer_control(np.ones((1600, 1), dtype=np.float32))
+            playback_queue.put_nowait(("reply", b"audio"))
+            self.assertEqual(await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SetMode", "s", ["silent"]), ["silent"])
+            self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
+            self.assertFalse(desktop.microphone.push_to_talk)
+            self.assertFalse(desktop.microphone.status)
+            self.assertEqual(input_queue.qsize(), 1)
+            self.assertEqual((await input_queue.get()).size, 1600)
+            input_queue.task_done()
+            self.assertEqual(await client.call(desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, "FinishPushToTalk"), [False])
+            generated.set()
+            await asyncio.sleep(.02)
+            self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
+            playback_queue.get_nowait()
+            playback_queue.task_done()
+            async with asyncio.timeout(2):
+                while ModeState.mode != RuntimeMode.SILENT or desktop.mode != RuntimeMode.SILENT:
+                    await asyncio.sleep(.005)
+            self.assertTrue(input_queue.empty())
 
     async def test_exact_16_mib_binary_concurrent_requests_and_variants(self) -> None:
         _, service = await self.provide()
@@ -166,7 +258,8 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await cli.call(desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, "GetMicrophone"), [False, False])
 
     async def test_push_to_talk_over_dbus_restores_disabled_microphone(self) -> None:
-        desktop: DesktopIPC = await self.desktop()
+        await self.active_core()
+        desktop: DesktopIPC = await self.desktop(active=True)
         client: BusClient = await self.connect()
         with patch("audio.input.sd.InputStream"):
             self.assertEqual(await client.call(
@@ -180,7 +273,8 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(desktop.microphone.push_to_talk)
 
     async def test_microphone_multiple_subscribers_actual_state_and_idempotence(self) -> None:
-        desktop: DesktopIPC = await self.desktop()
+        await self.active_core()
+        desktop: DesktopIPC = await self.desktop(active=True)
         queues: list[asyncio.Queue[list[bool]]] = [asyncio.Queue(), asyncio.Queue()]
         for queue in queues:
             async def subscribe(bus: MessageBus, target: asyncio.Queue[list[bool]] = queue) -> None:
@@ -230,6 +324,7 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(core.close)
         core.start()
         await core.connection.wait_ready(5)
+        ModeState.set(RuntimeMode.ACTIVE)
         queue: asyncio.Queue[str] = asyncio.Queue()
         text: str = 'Привіт! Поясни "цей текст".\nДругий рядок.'
         with patch.object(CoreQueues, "text_analiz", queue):
@@ -259,7 +354,8 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(core.close)
         core.start()
         await core.connection.wait_ready(5)
-        desktop: DesktopIPC = await self.desktop()
+        ModeState.set(RuntimeMode.ACTIVE)
+        desktop: DesktopIPC = await self.desktop(active=True)
         client: BusClient = await self.connect()
         self.assertEqual(await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "Status"), ["ready"])
         self.assertEqual(await core.set_microphone(MicrophoneActions.OFF), {"enabled": False, "active": False})
@@ -288,7 +384,8 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(core.close)
         core.start()
         await core.connection.wait_ready(5)
-        desktop: DesktopIPC = await self.desktop()
+        ModeState.set(RuntimeMode.ACTIVE)
+        desktop: DesktopIPC = await self.desktop(active=True)
         client: BusClient = await self.connect()
         queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
         with patch.object(Queues, "audio_queue", queue), patch("audio.output.sd.stop") as stop:
@@ -408,7 +505,16 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(core.close)
         core.start()
         await core.connection.wait_ready(5)
-        desktop: DesktopIPC = await self.desktop()
+        ModeState.set(RuntimeMode.ACTIVE)
+        desktop: DesktopIPC = await self.desktop(active=True)
+        # Run real mode subscription recovery while leaving audio devices unopened.
+        start_patch: Any = patch.object(desktop.player, "start")
+        microphone_patch: Any = patch.object(desktop.microphone, "set_status", new_callable=AsyncMock)
+        start_patch.start()
+        microphone_patch.start()
+        self.addCleanup(start_patch.stop)
+        self.addCleanup(microphone_patch.stop)
+        desktop.mode_worker = asyncio.create_task(desktop.watch_mode())
         client: BusClient = await self.connect()
         old: MessageBus | None = core.connection.bus
         await self.daemon.stop()
@@ -419,6 +525,9 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*(connection.wait_ready(5) for connection in (core.connection, desktop.connection, client)))
         self.assertIsNot(old, core.connection.bus)
         self.assertEqual(await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "Status"), ["ready"])
+        async with asyncio.timeout(2):
+            while desktop.mode != RuntimeMode.ACTIVE:
+                await asyncio.sleep(.005)
         queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
         with patch.object(Queues, "audio_queue", queue):
             await core.send_audio_answer("recovery", b"recovered")

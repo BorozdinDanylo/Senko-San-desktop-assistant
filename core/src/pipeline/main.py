@@ -3,6 +3,7 @@ load_dotenv()
 
 from core.components import Runtime
 from tools import CodexTool
+from core.components.modes import supervise_modes
 from senko_protocol.lifecycle import run_until_stopped
 import asyncio
 
@@ -13,10 +14,7 @@ async def worker() -> None:
     try:
         async with asyncio.TaskGroup() as workers:
             workers.create_task(runtime.ipc.connection.wait_closed())
-            workers.create_task(runtime.stt.worker())
-            workers.create_task(runtime.senko.live())
-            workers.create_task(runtime.voice.tts_worker())
-            workers.create_task(runtime.voice.speak())
+            workers.create_task(supervise_modes(runtime))
 
     finally:
         try:
