@@ -7,7 +7,7 @@ endpoint, WebSocket, shared ticket or API credential is used for local IPC.
 
 | Service | Path | Interface | Members |
 | --- | --- | --- | --- |
-| `org.senko.Core` | `/org/senko/Core` | `org.senko.Core1` | `Status`, `SubmitAudio`, `Cancel`, `ResponseStarted`, `AudioOutput` signals |
+| `org.senko.Core` | `/org/senko/Core` | `org.senko.Core1` | `Status`, `SubmitAudio`, `SubmitText`, `Cancel`, `ResponseStarted`, `AudioOutput` signals |
 | `org.senko.Desktop.u<uid>` | `/org/senko/Desktop` | `org.senko.Desktop1` | `GetMicrophone`, `SetMicrophone`, `Interrupt`, `Cancel`, `MicrophoneChanged` signal |
 
 CLI addresses its own UID's Desktop. The Core helper uses `SENKO_DESKTOP_UID`
@@ -22,6 +22,12 @@ local Core. No Bridge, remote networking, Tray or Push-to-Talk is implemented.
 
 `Status() -> s` returns `ready` while Core's IPC service is registered. It does
 not validate GPU, speech models, external API credentials or audio hardware.
+
+`SubmitText(operation: s, deadline_ms: u, text: s) -> s` enqueues text directly
+for the existing LLM worker, preserving the original text. Empty or whitespace-only
+input raises `org.senko.Error.InvalidArgument`; more than 16 MiB of UTF-8 raises
+`org.senko.Error.TooLarge`. Success acknowledges enqueueing, without waiting for
+generation or playback. CLI exposes this as `senko send "text"`.
 
 `SubmitAudio(operation: s, deadline_ms: u, data: ay) -> s` accepts at most
 10 MiB of little-endian float32 mono 16 kHz microphone samples. The result means

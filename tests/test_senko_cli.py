@@ -14,6 +14,29 @@ from senko_protocol.enum import MicrophoneActions
 
 
 class SenkoCliTests(unittest.TestCase):
+    def test_send_preserves_text(self) -> None:
+        text: str = 'Привіт! Поясни "цей текст".\nДругий рядок.'
+        with patch("senko_client.senko_cli.invoke", new_callable=AsyncMock) as call:
+            result: Result = CliRunner().invoke(app, ["send", text])
+        self.assertEqual(result.exit_code, 0, result.output)
+        call.assert_awaited_once_with("SubmitText", text)
+        self.assertIn("Text sent", result.output)
+
+    def test_send_requires_nonempty_text(self) -> None:
+        for arguments in (["send"], ["send", ""], ["send", " \n\t"]):
+            with self.subTest(arguments=arguments), patch(
+                "senko_client.senko_cli.invoke", new_callable=AsyncMock,
+            ) as call:
+                result: Result = CliRunner().invoke(app, arguments)
+                self.assertNotEqual(result.exit_code, 0)
+                call.assert_not_awaited()
+
+    def test_send_failure(self) -> None:
+        with patch("senko_client.senko_cli.invoke", new_callable=AsyncMock, side_effect=TimeoutError("offline")):
+            result: Result = CliRunner().invoke(app, ["send", "Привіт"])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("Cannot send text", result.output)
+
     def test_help_runs_without_credentials_from_another_directory(self) -> None:
         project: Path = Path(__file__).resolve().parents[1]
         environment: dict[str, str] = {

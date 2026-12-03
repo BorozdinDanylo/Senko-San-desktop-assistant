@@ -15,12 +15,18 @@ In another terminal as the same desktop user:
 ```bash
 /opt/senko/.venv/bin/senko --help
 /opt/senko/.venv/bin/senko status
+/opt/senko/.venv/bin/senko send "Привіт, Сенко!"
 /opt/senko/.venv/bin/senko interrupt
 /opt/senko/.venv/bin/senko microphone
 /opt/senko/.venv/bin/senko microphone on
 /opt/senko/.venv/bin/senko microphone off
 /opt/senko/.venv/bin/senko microphone switch
 ```
+
+`send "text"` submits a nonempty text request directly to Core's LLM queue,
+using the same processing and spoken response as transcribed speech. The command
+confirms acceptance without waiting for the LLM response. Core must be running;
+the microphone can be off.
 
 `status` calls Core's registered service. Microphone commands call the current
 UID's Desktop directly and continue working with Core absent. State queries and

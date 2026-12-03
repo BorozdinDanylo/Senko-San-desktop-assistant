@@ -32,6 +32,11 @@ async def invoke(member: str, *args: Any) -> Any:
         await connection.wait_ready(timeout=3)
         if member == "Status":
             return (await connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, member))[0]
+        if member == "SubmitText":
+            return (await connection.call(
+                CORE_NAME, CORE_PATH, CORE_INTERFACE, member,
+                "s", list(args), cancellable=True,
+            ))[0]
         result: list[bool] = await connection.call(
             desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, member,
             "s" if args else "", list(args), cancellable=member == "SetMicrophone",
@@ -63,6 +68,19 @@ def microphone(
         typer.echo(f"Cannot control Senko microphone: {error}", err=True)
         raise typer.Exit(code=1) from error
     typer.echo(f"Microphone: {'on' if result['enabled'] else 'off'}")
+
+
+@app.command()
+def send(text: str = typer.Argument(..., help="Text to send to Senko Core.")) -> None:
+    """Send a text request for LLM processing."""
+    if not text.strip():
+        raise typer.BadParameter("Text must not be empty", param_hint="text")
+    try:
+        asyncio.run(invoke("SubmitText", text))
+    except (OSError, EOFError, RuntimeError, TimeoutError, AuthError, DBusError) as error:
+        typer.echo(f"Cannot send text to Senko Core: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo("Text sent to Senko Core")
 
 
 @app.command()
