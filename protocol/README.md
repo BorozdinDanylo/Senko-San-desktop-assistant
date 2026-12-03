@@ -7,8 +7,8 @@ endpoint, WebSocket, shared ticket or API credential is used for local IPC.
 
 | Service | Path | Interface | Members |
 | --- | --- | --- | --- |
-| `org.senko.Core` | `/org/senko/Core` | `org.senko.Core1` | `Status`, `SubmitAudio`, `Cancel`, `AudioOutput` signal |
-| `org.senko.Desktop.u<uid>` | `/org/senko/Desktop` | `org.senko.Desktop1` | `GetMicrophone`, `SetMicrophone`, `Cancel`, `MicrophoneChanged` signal |
+| `org.senko.Core` | `/org/senko/Core` | `org.senko.Core1` | `Status`, `SubmitAudio`, `Cancel`, `ResponseStarted`, `AudioOutput` signals |
+| `org.senko.Desktop.u<uid>` | `/org/senko/Desktop` | `org.senko.Desktop1` | `GetMicrophone`, `SetMicrophone`, `Interrupt`, `Cancel`, `MicrophoneChanged` signal |
 
 CLI addresses its own UID's Desktop. The Core helper uses `SENKO_DESKTOP_UID`
 (defaulting to the current UID for development); the deployment generator writes
@@ -27,8 +27,22 @@ not validate GPU, speech models, external API credentials or audio hardware.
 10 MiB of little-endian float32 mono 16 kHz microphone samples. The result means
 Core's existing local audio event was handled/enqueued, not that transcription
 or a reply has finished. Misalignment/oversize raises `org.senko.Error.InvalidAudio`.
-Encoded reply audio remains opaque bytes in `AudioOutput(data: ay)` and is
+Encoded reply audio remains opaque bytes in `AudioOutput(response_id: s, data: ay)` and is
 broadcast by Core to explicitly authorized desktop accounts.
+
+`ResponseStarted(response_id: s)` is emitted before each LLM generation. Its
+UUID hex ID follows every text chunk through TTS into `AudioOutput`; it stays
+unique across Core restarts. Desktop tracks IDs from both signals.
+
+`Interrupt()` emits the Desktop's local `on_interrupt` event. The player stops
+current audio, clears its queue, and rejects subsequent chunks for all response
+IDs observed so far, including generations with no audio yet. Future response
+IDs remain playable. CLI exposes this as `senko send interrupt`. The enabled
+microphone emits the same event once two seconds of a recording are buffered;
+recording and submission continue. This is separate from operation cancellation
+and does not cancel Core's generation. Interrupted IDs live for the Desktop
+process lifetime. Signals are not replayed after reconnect. Core and Desktop
+must be upgraded together for the changed `AudioOutput` signature (`say`).
 
 `GetMicrophone() -> bb` returns `enabled, active`. `enabled` is the recording
 setting; `active` means the audio device has successfully opened. An enabled

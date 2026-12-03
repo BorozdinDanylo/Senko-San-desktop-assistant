@@ -229,13 +229,34 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(DBusError) as error:
                     await desktop.connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SubmitAudio", "ay", [invalid], cancellable=True)
                 self.assertEqual(error.exception.type, "org.senko.Error.InvalidAudio")
-        queue: asyncio.Queue[bytes] = asyncio.Queue()
+        queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
         with patch.object(Queues, "audio_queue", queue):
             output: bytes = b"\x00\xff" * (MAX_PAYLOAD_SIZE // 2)
-            await CoreEvents.on_give_audio.emit(output)
-            self.assertEqual(await asyncio.wait_for(queue.get(), 5), output)
+            await CoreEvents.on_give_audio.emit("reply", output)
+            self.assertEqual(await asyncio.wait_for(queue.get(), 5), ("reply", output))
             with self.assertRaises(ValueError):
-                await core.send_audio_answer(output + b"x")
+                await core.send_audio_answer("reply", output + b"x")
+
+    async def test_desktop_interrupt_rejects_late_audio_and_accepts_new_response(self) -> None:
+        core: CoreIPC = CoreIPC()
+        core.connection = BusClient(core.setup, core.cleanup, path=self.daemon.socket)
+        self.addAsyncCleanup(core.close)
+        core.start()
+        await core.connection.wait_ready(5)
+        desktop: DesktopIPC = await self.desktop()
+        client: BusClient = await self.connect()
+        queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
+        with patch.object(Queues, "audio_queue", queue), patch("audio.output.sd.stop") as stop:
+            await core.send_response_started("interrupted-before-audio")
+            async with asyncio.timeout(2):
+                while "interrupted-before-audio" not in desktop.player.response_ids:
+                    await asyncio.sleep(0.005)
+            await client.call(desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, "Interrupt")
+            stop.assert_called_once()
+            await core.send_audio_answer("interrupted-before-audio", b"late")
+            await core.send_audio_answer("next-response", b"new")
+            self.assertEqual(await asyncio.wait_for(queue.get(), 2), ("next-response", b"new"))
+            self.assertTrue(queue.empty())
 
     async def test_remote_cancellation_timeout_and_deadline(self) -> None:
         _, service = await self.provide()
@@ -353,10 +374,10 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*(connection.wait_ready(5) for connection in (core.connection, desktop.connection, client)))
         self.assertIsNot(old, core.connection.bus)
         self.assertEqual(await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "Status"), ["ready"])
-        queue: asyncio.Queue[bytes] = asyncio.Queue()
+        queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
         with patch.object(Queues, "audio_queue", queue):
-            await core.send_audio_answer(b"recovered")
-            self.assertEqual(await asyncio.wait_for(queue.get(), 2), b"recovered")
+            await core.send_audio_answer("recovery", b"recovered")
+            self.assertEqual(await asyncio.wait_for(queue.get(), 2), ("recovery", b"recovered"))
         self.assertEqual(await client.call(desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, "GetMicrophone"), [False, False])
 
     async def test_owner_replacement_duplicate_name_and_missing_procedure(self) -> None:

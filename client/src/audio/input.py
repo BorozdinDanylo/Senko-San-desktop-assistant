@@ -12,6 +12,7 @@ SAMPLE_RATE = 16_000
 MAX_SILENT_LENGTH = .8
 MIN_SPEECH_CHUNKS_LENGTH = 12
 MIN_VOLUME = -35
+INTERRUPT_SECONDS: float = 2.0
 MICROPHONE_RETRY_DELAY: float = 5.0
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -43,6 +44,9 @@ class Microphone:
         self.sound_buffer: list[np.ndarray] = []
         self.loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
 
+        self.recorded_samples: int = 0
+        self.interrupt_sent: bool = False
+
         self._status: bool = False
         self.active: bool = False
 
@@ -64,9 +68,16 @@ class Microphone:
             await self.stop_streaming()
 
     def sound_buffer_control(self, indata: np.ndarray, *_: object) -> None:
+        if not self._status:
+            return
+
         audio_data: np.ndarray = indata[:, 0].copy()
         self.silent_check(audio_data)
         self.sound_buffer.append(audio_data)
+        self.recorded_samples += len(audio_data)
+        if not self.interrupt_sent and self.recorded_samples >= SAMPLE_RATE * INTERRUPT_SECONDS:
+            self.interrupt_sent = True
+            asyncio.run_coroutine_threadsafe(Events.on_interrupt.emit(), self.loop)
 
 
     async def create_stream(self) -> None:
@@ -91,10 +102,16 @@ class Microphone:
                     error, MICROPHONE_RETRY_DELAY,
                 )
             finally:
+                self.clear_recording()
                 if self.active:
                     self.active = False
                     await Events.on_microphone_changed.emit(self.status)
             await asyncio.sleep(MICROPHONE_RETRY_DELAY)
+
+    def clear_recording(self) -> None:
+        self.sound_buffer.clear()
+        self.recorded_samples = 0
+        self.interrupt_sent = False
 
     def silent_check(self, audio: np.ndarray) -> None:
         time_now: float = monotonic()
@@ -111,9 +128,9 @@ class Microphone:
                 Events.on_audio_complete.emit(np.concatenate(self.sound_buffer)),
                 self.loop,
             )
-            self.sound_buffer.clear()
+            self.clear_recording()
         elif not is_speaking(audio) and len(self.sound_buffer) < MIN_SPEECH_CHUNKS_LENGTH:
-            self.sound_buffer.clear()
+            self.clear_recording()
 
 
     async def start_streaming(self) -> None:
@@ -138,7 +155,7 @@ class Microphone:
             pass
         finally:
             self.stream = None
-            self.sound_buffer.clear()
+            self.clear_recording()
             self._status = False
             await Events.on_microphone_changed.emit(False)
 

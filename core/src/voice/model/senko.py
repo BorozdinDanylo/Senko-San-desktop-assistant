@@ -8,19 +8,21 @@ import asyncio
 
 
 class SenkoVoice:
-    def __init__(self):
+    def __init__(self) -> None:
         self.client: AsyncFishAudio = AsyncFishAudio(api_key=SENKO_SAN_API_KEY)
         self.audio_queue: asyncio.Queue[AudioDict] = asyncio.Queue[AudioDict]()
 
         Events.on_interrupt.subscribe(self.stop_talking)
 
-    async def tts_worker(self):
+    async def tts_worker(self) -> None:
         while True:
-            text = await Queues.tts_queue.get()
+            response_id: str
+            text: str
+            response_id, text = await Queues.tts_queue.get()
             print(f"text on stt {text}")
 
-            generation = NewMessage.generation
-            audio = await self.client.tts.convert(
+            generation: int = NewMessage.generation
+            audio: bytes = await self.client.tts.convert(
                 text=text,
                 reference_id=SENKO_SAN_VOICE_ID,
                 model="s2.1-pro-free",  # type: ignore[arg-type]
@@ -34,18 +36,19 @@ class SenkoVoice:
                 text=text,
                 audio=audio,
                 generation=generation,
+                response_id=response_id,
             ))
 
-    async def speak(self):
+    async def speak(self) -> None:
         while True:
             audio: AudioDict = await self.audio_queue.get()
 
-            await Events.on_give_audio.emit(audio["audio"])
+            await Events.on_give_audio.emit(audio["response_id"], audio["audio"])
 
             if audio["generation"] == NewMessage.generation:
                 NewMessage.spoken(audio["text"])
 
-    async def stop_talking(self):
+    async def stop_talking(self) -> None:
         NewMessage.interrupt()
         clear_queue(Queues.tts_queue)
         clear_queue(self.audio_queue)

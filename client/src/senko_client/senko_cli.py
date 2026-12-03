@@ -15,6 +15,9 @@ from senko_protocol.dbus import (
 app: typer.Typer = typer.Typer(
     name="senko", help="Senko-San desktop assistant CLI", no_args_is_help=True,
 )
+send_app: typer.Typer = typer.Typer(help="Send desktop events")
+app.add_typer(send_app, name="send")
+
 microphone_app: typer.Typer = typer.Typer(help="Control microphone")
 app.add_typer(microphone_app, name="microphone")
 
@@ -36,6 +39,8 @@ async def invoke(member: str, *args: Any) -> Any:
             desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, member,
             "s" if args else "", list(args), cancellable=member == "SetMicrophone",
         )
+        if member == "Interrupt":
+            return None
         return dict(zip(("enabled", "active"), result))
     finally:
         await connection.stop()
@@ -61,6 +66,17 @@ def microphone(
         typer.echo(f"Cannot control Senko microphone: {error}", err=True)
         raise typer.Exit(code=1) from error
     typer.echo(f"Microphone: {'on' if result['enabled'] else 'off'}")
+
+
+@send_app.command()
+def interrupt() -> None:
+    """Stop desktop playback and discard the interrupted responses."""
+    try:
+        asyncio.run(invoke("Interrupt"))
+    except (OSError, EOFError, RuntimeError, TimeoutError, AuthError, DBusError) as error:
+        typer.echo(f"Cannot interrupt Senko: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo("Playback interrupted")
 
 
 @app.command()

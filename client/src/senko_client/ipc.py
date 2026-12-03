@@ -9,7 +9,8 @@ from dbus_fast.errors import DBusError
 from dbus_fast.service import method, signal
 
 from audio import Microphone
-from senko_client.components import Events, Queues
+from audio.output import Player
+from senko_client.components import Events
 from senko_protocol.const import MAX_AUDIO_SIZE
 from senko_protocol.dbus import (
     BusClient, OperationService, CORE_NAME, CORE_PATH, CORE_INTERFACE,
@@ -41,6 +42,10 @@ class DesktopService(OperationService):
                 return [self.microphone.status, self.microphone.active]
         return await self.perform(operation, deadline_ms, change)
 
+    @method()
+    async def Interrupt(self) -> '':
+        await Events.on_interrupt.emit()
+
     @signal()
     def MicrophoneChanged(self, enabled: bool, active: bool) -> 'bb':
         return [enabled, active]
@@ -51,6 +56,8 @@ class DesktopIPC:
         self.microphone: Microphone = microphone
         self.service: DesktopService | None = None
         self.connection: BusClient = BusClient(self.setup, self.cleanup)
+        self.player: Player = Player()
+        Events.on_interrupt.subscribe(self.player.interrupt)
         Events.on_audio_complete.subscribe(self.send_audio)
         Events.on_microphone_changed.subscribe(self.publish_microphone)
 
@@ -58,9 +65,10 @@ class DesktopIPC:
         self.service = DesktopService(self.microphone)
         bus.export(DESKTOP_PATH, self.service)
         # Static public introspection lets Desktop subscribe before Core exists.
-        node: str = f'''<node><interface name="{CORE_INTERFACE}"><signal name="AudioOutput"><arg type="ay"/></signal></interface></node>'''
+        node: str = f'''<node><interface name="{CORE_INTERFACE}"><signal name="AudioOutput"><arg type="s"/><arg type="ay"/></signal><signal name="ResponseStarted"><arg type="s"/></signal></interface></node>'''
         interface: Any = bus.get_proxy_object(CORE_NAME, CORE_PATH, node).get_interface(CORE_INTERFACE)
         interface.on_audio_output(self.receive_audio)
+        interface.on_response_started(self.player.response_started)
         await request_name(bus, desktop_name())
 
     async def cleanup(self) -> None:
@@ -68,10 +76,9 @@ class DesktopIPC:
             await self.service.close()
             self.service = None
 
-    @staticmethod
-    def receive_audio(data: bytes) -> None:
+    def receive_audio(self, response_id: str, data: bytes) -> None:
         if len(data) <= MAX_PAYLOAD_SIZE:
-            Queues.audio_queue.put_nowait(data)
+            self.player.receive_audio(response_id, data)
 
     async def publish_microphone(self, enabled: bool) -> None:
         if self.connection.ready.is_set() and self.service is not None:
@@ -93,6 +100,7 @@ class DesktopIPC:
         self.connection.start()
 
     async def stop(self) -> None:
+        Events.on_interrupt.unsubscribe(self.player.interrupt)
         Events.on_audio_complete.unsubscribe(self.send_audio)
         Events.on_microphone_changed.unsubscribe(self.publish_microphone)
         await self.connection.stop()

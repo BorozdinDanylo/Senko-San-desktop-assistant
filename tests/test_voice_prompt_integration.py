@@ -32,8 +32,9 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         speaker = Speaker.__new__(Speaker)
         text_queue = asyncio.Queue()
         class SpokenQueue(asyncio.Queue):
-            async def put(self, text):
-                await super().put(text)
+            async def put(self, item: tuple[str, str]) -> None:
+                text: str = item[1]
+                await super().put(item)
                 if text == 'Готово.':
                     NewMessage.spoken(text)
         tts_queue = SpokenQueue()
@@ -49,8 +50,11 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(queues.stop)
         task = asyncio.create_task(speaker.live())
         try:
-            self.assertEqual(await asyncio.wait_for(tts_queue.get(), 1), 'Готово.')
-            self.assertEqual(await asyncio.wait_for(tts_queue.get(), 1), ' Деталі')
+            first: tuple[str, str] = await asyncio.wait_for(tts_queue.get(), 1)
+            second: tuple[str, str] = await asyncio.wait_for(tts_queue.get(), 1)
+            self.assertEqual(first[1], 'Готово.')
+            self.assertEqual(second, (first[0], ' Деталі'))
+            self.assertEqual(len(first[0]), 32)
             fake_tool.execute.assert_awaited_once()
             self.assertEqual(client.await_count, 2)
             text_queue.put_nowait('Що далі?')
@@ -92,7 +96,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         voice.client = types.SimpleNamespace(tts=types.SimpleNamespace(convert=convert))
         NewMessage.clear()
         NewMessage.add_text('Старе.')
-        tts_queue.put_nowait('Старе.')
+        tts_queue.put_nowait(('old-response', 'Старе.'))
         task = asyncio.create_task(voice.tts_worker())
         try:
             await asyncio.wait_for(started.wait(), 1)
@@ -101,9 +105,10 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.01)
             self.assertTrue(voice.audio_queue.empty())
             NewMessage.add_text('Нове.')
-            tts_queue.put_nowait('Нове.')
+            tts_queue.put_nowait(('new-response', 'Нове.'))
             audio = await asyncio.wait_for(voice.audio_queue.get(), 1)
             self.assertEqual(audio['text'], 'Нове.')
+            self.assertEqual(audio['response_id'], 'new-response')
             self.assertEqual(audio['generation'], NewMessage.generation)
         finally:
             task.cancel()

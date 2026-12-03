@@ -36,16 +36,21 @@ class CoreService(OperationService):
         return await self.perform(operation, deadline_ms, receive)
 
     @signal()
-    def AudioOutput(self, data: bytes) -> 'ay':
+    def AudioOutput(self, response_id: str, data: bytes) -> 'say':
         if len(data) > MAX_PAYLOAD_SIZE:
             raise ValueError("Reply audio exceeds the 16 MiB application limit")
-        return data
+        return [response_id, data]
+
+    @signal()
+    def ResponseStarted(self, response_id: str) -> 's':
+        return response_id
 
 
 class CoreIPC:
     def __init__(self) -> None:
         self.service: CoreService | None = None
         self.connection: BusClient = BusClient(self.setup, self.cleanup)
+        Events.on_response_started.subscribe(self.send_response_started)
         Events.on_give_audio.subscribe(self.send_audio_answer)
 
     async def setup(self, bus: MessageBus) -> None:
@@ -62,6 +67,7 @@ class CoreIPC:
         self.connection.start()
 
     async def close(self) -> None:
+        Events.on_response_started.unsubscribe(self.send_response_started)
         Events.on_give_audio.unsubscribe(self.send_audio_answer)
         await self.connection.stop()
 
@@ -73,6 +79,10 @@ class CoreIPC:
         )
         return dict(zip(("enabled", "active"), result))
 
-    async def send_audio_answer(self, answer: bytes) -> None:
+    async def send_response_started(self, response_id: str) -> None:
         if self.connection.ready.is_set() and self.service is not None:
-            self.service.AudioOutput(answer)
+            self.service.ResponseStarted(response_id)
+
+    async def send_audio_answer(self, response_id: str, answer: bytes) -> None:
+        if self.connection.ready.is_set() and self.service is not None:
+            self.service.AudioOutput(response_id, answer)

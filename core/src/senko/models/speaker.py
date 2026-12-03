@@ -15,6 +15,7 @@ from openai.types.responses import (
     ResponseReasoningItem,
     ResponseFunctionToolCallParam
 )
+from uuid import uuid4
 import asyncio
 import emoji
 
@@ -61,6 +62,9 @@ class Speaker:
             await self.update_content("user", text)
             messages = self.history.get()
 
+            response_id: str = uuid4().hex
+            await Events.on_response_started.emit(response_id)
+
             stream: AsyncStream[ResponseStreamEvent] = await self.client.responses.create(
                 model=SENKO_MODEL_NAME,
                 input=messages,
@@ -84,7 +88,7 @@ class Speaker:
                         if any(char in buffer for char in ".!?…"):
                             print(f"{buffer=}")
                             NewMessage.add_text(buffer)
-                            await Queues.tts_queue.put(buffer)
+                            await Queues.tts_queue.put((response_id, buffer))
                             buffer = ""
 
                     case "response.output_item.done":
@@ -115,7 +119,7 @@ class Speaker:
             if buffer:
                 print(buffer)
                 NewMessage.add_text(buffer)
-                await Queues.tts_queue.put(buffer)
+                await Queues.tts_queue.put((response_id, buffer))
 
             if tool_calls:
                 tool_answers = await self.start_tools(tool_calls)
