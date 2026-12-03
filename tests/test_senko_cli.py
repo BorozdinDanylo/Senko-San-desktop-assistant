@@ -39,6 +39,16 @@ class SenkoCliTests(unittest.TestCase):
         self.assertIn("Core is ready", result.output)
         call.assert_awaited_once_with("Status")
 
+    def test_push_to_talk(self) -> None:
+        recording: bool
+        for recording in (True, False):
+            with patch("senko_client.senko_cli.invoke", new_callable=AsyncMock,
+                       return_value={"recording": recording}) as call:
+                result: Result = CliRunner().invoke(app, ["push-to-talk"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            call.assert_awaited_once_with("TogglePushToTalk")
+            self.assertIn("started" if recording else "finished", result.output)
+
     def test_interrupt(self) -> None:
         with patch("senko_client.senko_cli.invoke", new_callable=AsyncMock) as call:
             result: Result = CliRunner().invoke(app, ["interrupt"])

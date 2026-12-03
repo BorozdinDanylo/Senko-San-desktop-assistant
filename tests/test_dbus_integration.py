@@ -165,6 +165,20 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         cli: BusClient = await self.connect()
         self.assertEqual(await cli.call(desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, "GetMicrophone"), [False, False])
 
+    async def test_push_to_talk_over_dbus_restores_disabled_microphone(self) -> None:
+        desktop: DesktopIPC = await self.desktop()
+        client: BusClient = await self.connect()
+        with patch("audio.input.sd.InputStream"):
+            self.assertEqual(await client.call(
+                desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE,
+                "TogglePushToTalk", cancellable=True,
+            ), [True, True, True])
+            self.assertEqual(await client.call(
+                desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE,
+                "TogglePushToTalk", cancellable=True,
+            ), [False, False, False])
+        self.assertFalse(desktop.microphone.push_to_talk)
+
     async def test_microphone_multiple_subscribers_actual_state_and_idempotence(self) -> None:
         desktop: DesktopIPC = await self.desktop()
         queues: list[asyncio.Queue[list[bool]]] = [asyncio.Queue(), asyncio.Queue()]

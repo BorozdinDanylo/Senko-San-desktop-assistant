@@ -34,11 +34,11 @@ async def invoke(member: str, *args: Any) -> Any:
             return (await connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, member))[0]
         result: list[bool] = await connection.call(
             desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, member,
-            "s" if args else "", list(args), cancellable=member == "SetMicrophone",
+            "s" if args else "", list(args), cancellable=member in ("SetMicrophone", "TogglePushToTalk"),
         )
         if member == "Interrupt":
             return None
-        return dict(zip(("enabled", "active"), result))
+        return dict(zip(("enabled", "active", "recording"), result))
     finally:
         await connection.stop()
 
@@ -63,6 +63,17 @@ def microphone(
         typer.echo(f"Cannot control Senko microphone: {error}", err=True)
         raise typer.Exit(code=1) from error
     typer.echo(f"Microphone: {'on' if result['enabled'] else 'off'}")
+
+
+@app.command()
+def push_to_talk() -> None:
+    """Toggle manual recording; invoke again to submit and restore the microphone."""
+    try:
+        result: dict[str, bool] = asyncio.run(invoke("TogglePushToTalk"))
+    except (OSError, EOFError, RuntimeError, TimeoutError, AuthError, DBusError) as error:
+        typer.echo(f"Cannot toggle push-to-talk: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo("Recording started" if result["recording"] else "Recording finished")
 
 
 @app.command()

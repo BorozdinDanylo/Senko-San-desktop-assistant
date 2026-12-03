@@ -8,7 +8,7 @@ endpoint, WebSocket, shared ticket or API credential is used for local IPC.
 | Service | Path | Interface | Members |
 | --- | --- | --- | --- |
 | `org.senko.Core` | `/org/senko/Core` | `org.senko.Core1` | `Status`, `SubmitAudio`, `Cancel`, `ResponseStarted`, `AudioOutput` signals |
-| `org.senko.Desktop.u<uid>` | `/org/senko/Desktop` | `org.senko.Desktop1` | `GetMicrophone`, `SetMicrophone`, `Interrupt`, `Cancel`, `MicrophoneChanged` signal |
+| `org.senko.Desktop.u<uid>` | `/org/senko/Desktop` | `org.senko.Desktop1` | `GetMicrophone`, `SetMicrophone`, `TogglePushToTalk`, `Interrupt`, `Cancel`, `MicrophoneChanged` signal |
 
 CLI addresses its own UID's Desktop. The Core helper uses `SENKO_DESKTOP_UID`
 (defaulting to the current UID for development); the deployment generator writes
@@ -119,3 +119,9 @@ multitenant Core with private per-user histories. Use separate instances when
 those Core resources must be isolated. Peer credentials, policy and sender-aware
 signal routing are handled by the daemon; anonymous auth/monitoring are disabled.
 See [deployment](../deployment/README.md) for provisioning and rollback.
+
+`TogglePushToTalk(operation: s, deadline_ms: u) -> bbb` returns
+`enabled, active, recording`. The first call remembers the microphone state,
+starts it, and suppresses silence detection. The second submits the buffered
+recording and restores the previous microphone state. `SetMicrophone` leaves the
+state unchanged during manual recording. Desktop starts with its microphone off.

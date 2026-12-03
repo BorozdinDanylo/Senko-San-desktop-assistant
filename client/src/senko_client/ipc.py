@@ -43,6 +43,14 @@ class DesktopService(OperationService):
         return await self.perform(operation, deadline_ms, change)
 
     @method()
+    async def TogglePushToTalk(self, operation: 's', deadline_ms: 'u') -> 'bbb':
+        async def change() -> list[bool]:
+            async with self.lock:
+                await self.microphone.toggle_push_to_talk()
+                return [self.microphone.status, self.microphone.active, self.microphone.push_to_talk]
+        return await self.perform(operation, deadline_ms, change)
+
+    @method()
     async def Interrupt(self) -> '':
         await Events.on_interrupt.emit()
 

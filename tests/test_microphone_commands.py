@@ -1,6 +1,10 @@
 import asyncio
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import numpy as np
+
+from senko_client.components import Events
 
 from audio.input import Microphone
 from audio import input as audio_input
@@ -90,3 +94,56 @@ class MicrophoneCommandTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await microphone.stop_streaming()
                 Microphone.singleton = None
+
+
+class PushToTalkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_toggle_preserves_pauses_submits_once_and_restores_state(self) -> None:
+        initial: bool
+        for initial in (False, True):
+            with self.subTest(initial=initial):
+                Microphone.singleton = None
+                microphone: Microphone = Microphone()
+
+                async def stream() -> None:
+                    await asyncio.Event().wait()
+
+                with patch.object(microphone, "create_stream", side_effect=stream), patch.object(
+                    Events.on_audio_complete, "emit", new_callable=AsyncMock,
+                ) as submit:
+                    try:
+                        if initial:
+                            await microphone.start_streaming()
+                        await microphone.toggle_push_to_talk()
+                        self.assertTrue(microphone.status)
+                        self.assertTrue(microphone.push_to_talk)
+                        audio: np.ndarray = np.ones((1600, 1), dtype=np.float32)
+                        microphone.sound_buffer_control(audio)
+                        microphone.start_silent_at = -1000.0
+                        chunk_index: int
+                        for chunk_index in range(25):
+                            microphone.sound_buffer_control(np.zeros_like(audio))
+                        submit.assert_not_awaited()
+                        self.assertEqual(len(microphone.sound_buffer), 26)
+                        await microphone.set_status(MicrophoneActions.OFF)
+                        self.assertTrue(microphone.status)
+                        await microphone.toggle_push_to_talk()
+                        submit.assert_awaited_once()
+                        self.assertEqual(len(submit.call_args.args[0]), 26 * 1600)
+                        self.assertEqual(microphone.status, initial)
+                        self.assertFalse(microphone.push_to_talk)
+                        self.assertEqual(microphone.sound_buffer, [])
+                    finally:
+                        await microphone.stop_streaming()
+                        Microphone.singleton = None
+
+    async def test_empty_recording_is_not_submitted(self) -> None:
+        Microphone.singleton = None
+        self.addCleanup(setattr, Microphone, "singleton", None)
+        microphone: Microphone = Microphone()
+        with patch.object(microphone, "create_stream", new_callable=AsyncMock), patch.object(
+            Events.on_audio_complete, "emit", new_callable=AsyncMock,
+        ) as submit:
+            await microphone.toggle_push_to_talk()
+            await microphone.toggle_push_to_talk()
+        submit.assert_not_awaited()
+        self.assertFalse(microphone.status)

@@ -14,7 +14,6 @@ class Client:
 
 
     async def start(self) -> None:
-        await self.microphone.start_streaming()
         await self.senko.start()
         self.player.start()
         self.tray.start()

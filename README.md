@@ -13,7 +13,13 @@ coding tasks through Codex.
 - Stores conversation history in SQLite and loads optional startup memories.
 - Runs terminal commands and monitors background Codex tasks.
 - Connects independent components through a private D-Bus daemon.
-- Controls the desktop microphone with `senko microphone on|off|switch`.
+- Controls the desktop microphone with `senko microphone on|off|switch`; it starts off.
+- `senko push-to-talk` toggles manual recording: the first invocation remembers the
+  microphone state and enables it, and the next submits the recording and restores
+  that state. Bind the same command to a hotkey. Silence does not submit or discard
+  audio in this mode. Other microphone commands are ignored until recording ends.
+  The tray shows the regular microphone state. The existing 10 MiB audio submission
+  limit still applies (about 164 seconds at 16 kHz).
 
 ## Production deployment
 

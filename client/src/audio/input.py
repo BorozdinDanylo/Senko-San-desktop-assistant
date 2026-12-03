@@ -1,5 +1,6 @@
 from senko_client.components import Events
 from senko_protocol.enum import MicrophoneActions
+from threading import RLock
 from time import monotonic
 from typing import Self, Literal
 import sounddevice as sd
@@ -47,6 +48,9 @@ class Microphone:
         self.recorded_samples: int = 0
         self.interrupt_sent: bool = False
 
+        self.recording_lock: RLock = RLock()
+        self.push_to_talk: bool = False
+        self.previous_status: bool = False
         self._status: bool = False
         self.active: bool = False
 
@@ -57,6 +61,9 @@ class Microphone:
         return self._status
 
     async def set_status(self, action: MicrophoneActions) -> None:
+        if self.push_to_talk:
+            return
+
         enabled: bool = action == MicrophoneActions.ON
 
         if action == MicrophoneActions.SWITCH:
@@ -67,12 +74,40 @@ class Microphone:
         else:
             await self.stop_streaming()
 
+    async def toggle_push_to_talk(self) -> None:
+        if not self.push_to_talk:
+            with self.recording_lock:
+                self.previous_status = self.status
+                self.clear_recording()
+                self.push_to_talk = True
+            await self.start_streaming()
+            return
+
+        audio: np.ndarray | None
+        with self.recording_lock:
+            audio = np.concatenate(self.sound_buffer) if self.sound_buffer else None
+            self.clear_recording()
+            self.start_silent_at = monotonic()
+            self.push_to_talk = False
+            # Block callbacks until the stream has been stopped if it was off.
+            self._status = self.previous_status
+
+        if not self.previous_status:
+            await self.stop_streaming()
+        if audio is not None:
+            await Events.on_audio_complete.emit(audio)
+
     def sound_buffer_control(self, indata: np.ndarray, *_: object) -> None:
+        with self.recording_lock:
+            self.record_audio(indata)
+
+    def record_audio(self, indata: np.ndarray) -> None:
         if not self._status:
             return
 
         audio_data: np.ndarray = indata[:, 0].copy()
-        self.silent_check(audio_data)
+        if not self.push_to_talk:
+            self.silent_check(audio_data)
         self.sound_buffer.append(audio_data)
         self.recorded_samples += len(audio_data)
         if not self.interrupt_sent and self.recorded_samples >= SAMPLE_RATE * INTERRUPT_SECONDS:
@@ -109,9 +144,10 @@ class Microphone:
             await asyncio.sleep(MICROPHONE_RETRY_DELAY)
 
     def clear_recording(self) -> None:
-        self.sound_buffer.clear()
-        self.recorded_samples = 0
-        self.interrupt_sent = False
+        with self.recording_lock:
+            self.sound_buffer.clear()
+            self.recorded_samples = 0
+            self.interrupt_sent = False
 
     def silent_check(self, audio: np.ndarray) -> None:
         time_now: float = monotonic()
