@@ -22,9 +22,15 @@ class Runtime(metaclass=SingletonMeta):
         self.senko: Speaker = Speaker()
         self.voice: SenkoVoice = SenkoVoice()
 
-        self.ipc: CoreIPC = CoreIPC()
+        self.ipc: CoreIPC = CoreIPC(self.finish_response)
         self.ipc.start()
 
+
+    async def finish_response(self) -> None:
+        await Queues.audio_queue.join()
+        await Queues.text_analiz.join()
+        await Queues.tts_queue.join()
+        await self.voice.audio_queue.join()
 
     async def close(self) -> None:
         async with AsyncExitStack() as resources:

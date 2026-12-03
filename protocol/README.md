@@ -8,7 +8,7 @@ endpoint, WebSocket, shared ticket or API credential is used for local IPC.
 | Service | Path | Interface | Members |
 | --- | --- | --- | --- |
 | `org.senko.Core` | `/org/senko/Core` | `org.senko.Core1` | `Status`, `GetMode`, `SetMode`, `SubmitAudio`, `SubmitText`, `Cancel`; `ModeChanged`, `ResponseStarted`, `AudioOutput` signals |
-| `org.senko.Desktop.u<uid>` | `/org/senko/Desktop` | `org.senko.Desktop1` | `GetMicrophone`, `SetMicrophone`, `TogglePushToTalk`, `Interrupt`, `Cancel`, `MicrophoneChanged` signal |
+| `org.senko.Desktop.u<uid>` | `/org/senko/Desktop` | `org.senko.Desktop1` | `GetMicrophone`, `SetMicrophone`, `TogglePushToTalk`, `FinishPushToTalk`, `WaitPlayback`, `Interrupt`, `Cancel`, `MicrophoneChanged` signal |
 
 CLI addresses its own UID's Desktop. The Core helper uses `SENKO_DESKTOP_UID`
 (defaulting to the current UID for development); the deployment generator writes
@@ -30,6 +30,15 @@ asynchronously. `ModeChanged(mode: s)` publishes transitions from CLI, assistant
 tools, and Codex wake-ups. Desktop subscribes to this and Core owner changes,
 queries the current mode, and releases audio devices on disconnect. Core and
 Desktop must be upgraded together. CLI exposes `senko mode [active|silent|sleep]`.
+If a manual push-to-talk recording is active, a non-active mode request first
+calls Desktop `FinishPushToTalk() -> b`, which closes the microphone and submits
+nonempty buffered audio once. The request acknowledges its target while the actual
+mode stays active. Core waits for STT, the complete LLM/tool cycle, TTS, outgoing
+audio, and cancellable `WaitPlayback(operation: s, deadline_ms: u)` on Desktop
+before applying the target. An empty recording needs no response wait. A later
+non-active request replaces the pending target; active cancels it. Microphone off
+also finishes/submits push-to-talk once but leaves Core active for the reply.
+
 Text/audio submission requires active mode; otherwise it raises
 `org.senko.Error.Sleeping`. Silent mode processes todo/background work without
 speech. Sleep stops dialogue/audio workers while retaining IPC and running Codex

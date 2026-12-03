@@ -61,13 +61,15 @@ class Microphone:
         return self._status
 
     async def set_status(self, action: MicrophoneActions) -> None:
-        if self.push_to_talk:
-            return
-
         enabled: bool = action == MicrophoneActions.ON
 
         if action == MicrophoneActions.SWITCH:
             enabled = not self._status
+
+        if self.push_to_talk:
+            if not enabled:
+                await self.finish_push_to_talk(restore=False)
+            return
 
         if enabled:
             await self.start_streaming()
@@ -83,6 +85,13 @@ class Microphone:
             await self.start_streaming()
             return
 
+        await self.finish_push_to_talk()
+
+    async def finish_push_to_talk(self, *, restore: bool | None = None) -> bool:
+        """Submit the current manual recording once and leave recording mode."""
+        if not self.push_to_talk:
+            return False
+        enabled: bool = self.previous_status if restore is None else restore
         audio: np.ndarray | None
         with self.recording_lock:
             audio = np.concatenate(self.sound_buffer) if self.sound_buffer else None
@@ -90,12 +99,13 @@ class Microphone:
             self.start_silent_at = monotonic()
             self.push_to_talk = False
             # Block callbacks until the stream has been stopped if it was off.
-            self._status = self.previous_status
+            self._status = enabled
 
-        if not self.previous_status:
+        if not enabled:
             await self.stop_streaming()
         if audio is not None:
             await Events.on_audio_complete.emit(audio)
+        return audio is not None
 
     def sound_buffer_control(self, indata: np.ndarray, *_: object) -> None:
         with self.recording_lock:

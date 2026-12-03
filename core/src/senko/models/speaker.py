@@ -159,8 +159,10 @@ class Speaker:
                     if requested == RuntimeMode.SLEEP and ModeState.background_pending:
                         requested = RuntimeMode.SILENT
                     if requested != ModeState.mode:
-                        ModeState.set(requested)
-                        await asyncio.Event().wait()  # Supervisor cancels this worker before the next turn.
+                        previous: RuntimeMode = ModeState.mode
+                        await ModeState.request(requested)
+                        if ModeState.mode != previous:
+                            await asyncio.Event().wait()  # Supervisor cancels this worker before the next turn.
 
                 # Give the transcription router current context without resetting playback tracking.
                 # answer = NewMessage.get_message(clear=False)

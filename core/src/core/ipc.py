@@ -1,6 +1,9 @@
 """Core's native D-Bus methods/signals and independent local events."""
 
 import os
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
 
 from dbus_fast.aio import MessageBus
 from dbus_fast.errors import DBusError
@@ -20,6 +23,9 @@ from senko_protocol.enum import MicrophoneActions
 from senko_protocol.typing import AudioArray
 
 
+type DrainResponse = Callable[[], Awaitable[None]]
+
+
 class CoreService(OperationService):
     def __init__(self) -> None:
         super().__init__(CORE_INTERFACE)
@@ -33,13 +39,13 @@ class CoreService(OperationService):
         return ModeState.mode.value
 
     @method()
-    def SetMode(self, mode: 's') -> 's':
+    async def SetMode(self, mode: 's') -> 's':
         try:
             requested: RuntimeMode = RuntimeMode(mode)
         except ValueError:
             raise DBusError("org.senko.Error.InvalidArgument", "Use active, silent, or sleep") from None
         ModeState.requested = None
-        ModeState.set(requested)
+        await ModeState.request(requested)
         return requested.value
 
     @method()
@@ -83,7 +89,12 @@ class CoreService(OperationService):
 
 
 class CoreIPC:
-    def __init__(self) -> None:
+    def __init__(self, drain_response: DrainResponse | None = None) -> None:
+        self.drain_response: DrainResponse | None = drain_response
+        self.transition: asyncio.Task[None] | None = None
+        self.pending_mode: RuntimeMode | None = None
+        self.request_generation: int = 0
+        self.preparing_transition: bool = False
         self.service: CoreService | None = None
         self.connection: BusClient = BusClient(self.setup, self.cleanup)
         Events.on_response_started.subscribe(self.send_response_started)
@@ -92,8 +103,60 @@ class CoreIPC:
     async def setup(self, bus: MessageBus) -> None:
         self.service = CoreService()
         ModeState.publish = self.publish_mode
+        ModeState.request_handler = self.request_mode
         bus.export(CORE_PATH, self.service)
         await request_name(bus, CORE_NAME)
+
+    async def request_mode(self, mode: RuntimeMode) -> None:
+        self.request_generation += 1
+        generation: int = self.request_generation
+        if self.preparing_transition:
+            self.pending_mode = None if mode == RuntimeMode.ACTIVE else mode
+            return
+        if self.transition is not None and not self.transition.done():
+            if mode != RuntimeMode.ACTIVE:
+                self.pending_mode = mode
+                return
+            self.transition.cancel()
+            await asyncio.gather(self.transition, return_exceptions=True)
+            if generation != self.request_generation:
+                return
+        self.pending_mode = None
+        if mode != RuntimeMode.ACTIVE and ModeState.mode == RuntimeMode.ACTIVE:
+            uid: int = int(os.environ.get("SENKO_DESKTOP_UID", str(os.getuid())))
+            self.pending_mode = mode
+            self.preparing_transition = True
+            try:
+                result: list[bool] = await self.connection.call(
+                    desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "FinishPushToTalk", timeout=3,
+                )
+            except (OSError, EOFError, DBusError, TimeoutError):
+                result = [False]
+            finally:
+                self.preparing_transition = False
+            if self.pending_mode is None:
+                return
+            mode = self.pending_mode
+            if result[0]:
+                self.transition = asyncio.create_task(self.finish_then_switch(uid))
+                return
+        self.pending_mode = None
+        ModeState.set(mode)
+
+    async def finish_then_switch(self, uid: int) -> None:
+        try:
+            if self.drain_response is not None:
+                await self.drain_response()
+            await self.connection.call(
+                desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "WaitPlayback",
+                timeout=300, cancellable=True,
+            )
+        except (OSError, EOFError, DBusError, TimeoutError) as error:
+            logging.getLogger(__name__).warning("Cannot finish playback before mode change: %s", error)
+        if self.pending_mode is not None:
+            target: RuntimeMode = self.pending_mode
+            self.pending_mode = None
+            ModeState.set(target)
 
     def publish_mode(self, mode: RuntimeMode) -> None:
         if self.service is not None:
@@ -101,6 +164,12 @@ class CoreIPC:
 
     async def cleanup(self) -> None:
         ModeState.publish = None
+        ModeState.request_handler = None
+        if self.transition is not None:
+            self.transition.cancel()
+            await asyncio.gather(self.transition, return_exceptions=True)
+            self.transition = None
+        self.pending_mode = None
         if self.service is not None:
             await self.service.close()
             self.service = None

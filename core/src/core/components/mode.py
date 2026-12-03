@@ -1,6 +1,6 @@
 """Core-owned runtime mode; IPC remains available while workers sleep."""
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from senko_protocol.enum import RuntimeMode
 
 
@@ -11,6 +11,14 @@ class ModeState:
     requested: RuntimeMode | None = None
     publish: Callable[[RuntimeMode], None] | None = None
     background_pending: int = 0
+    request_handler: Callable[[RuntimeMode], Awaitable[None]] | None = None
+
+    @classmethod
+    async def request(cls, mode: RuntimeMode) -> None:
+        if cls.request_handler is None:
+            cls.set(mode)
+        else:
+            await cls.request_handler(mode)
 
     @classmethod
     def wake_for_background(cls) -> None:

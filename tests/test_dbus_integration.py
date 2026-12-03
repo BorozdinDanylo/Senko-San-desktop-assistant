@@ -177,6 +177,46 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(desktop.microphone.stream)
             self.assertIsNone(desktop.player.playing)
 
+    async def test_push_to_talk_mode_change_flushes_once_then_waits_for_playback(self) -> None:
+        from core.components.queues import Queues as CoreQueues
+        generated: asyncio.Event = asyncio.Event()
+        core: CoreIPC = CoreIPC(generated.wait)
+        core.connection = BusClient(core.setup, core.cleanup, path=self.daemon.socket)
+        self.addAsyncCleanup(core.close)
+        core.start()
+        await core.connection.wait_ready(5)
+        ModeState.set(RuntimeMode.ACTIVE)
+        desktop: DesktopIPC = await self.desktop(active=True)
+        desktop.mode_worker = asyncio.create_task(desktop.watch_mode())
+        client: BusClient = await self.connect()
+        input_queue: asyncio.Queue[Any] = asyncio.Queue()
+        playback_queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
+        async def record() -> None:
+            await asyncio.Event().wait()
+        with patch.object(desktop.microphone, "create_stream", side_effect=record), patch.object(
+            CoreQueues, "audio_queue", input_queue,
+        ), patch.object(Queues, "audio_queue", playback_queue), patch("audio.output.sd.stop"):
+            await client.call(desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, "TogglePushToTalk", cancellable=True)
+            desktop.microphone.sound_buffer_control(np.ones((1600, 1), dtype=np.float32))
+            playback_queue.put_nowait(("reply", b"audio"))
+            self.assertEqual(await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SetMode", "s", ["silent"]), ["silent"])
+            self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
+            self.assertFalse(desktop.microphone.push_to_talk)
+            self.assertFalse(desktop.microphone.status)
+            self.assertEqual(input_queue.qsize(), 1)
+            self.assertEqual((await input_queue.get()).size, 1600)
+            input_queue.task_done()
+            self.assertEqual(await client.call(desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, "FinishPushToTalk"), [False])
+            generated.set()
+            await asyncio.sleep(.02)
+            self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
+            playback_queue.get_nowait()
+            playback_queue.task_done()
+            async with asyncio.timeout(2):
+                while ModeState.mode != RuntimeMode.SILENT or desktop.mode != RuntimeMode.SILENT:
+                    await asyncio.sleep(.005)
+            self.assertTrue(input_queue.empty())
+
     async def test_exact_16_mib_binary_concurrent_requests_and_variants(self) -> None:
         _, service = await self.provide()
         client: BusClient = await self.connect()

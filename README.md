@@ -149,3 +149,8 @@ every 30 seconds without repeated model calls. Codex turns continue during sleep
 waking reassesses unfinished tasks. Desktop audio follows mode changes automatically.
 The tray shows a crescent for sleep, a checklist for silent, and microphone status
 for active. Enabling the microphone or push-to-talk automatically switches to active mode.
+
+During push-to-talk, microphone off finishes and submits the recording once.
+Switching to silent/sleep finishes that recording and waits for the full spoken
+reply before switching; `senko mode` reports active until playback finishes.
+A newer mode request replaces the pending target; active cancels that transition.

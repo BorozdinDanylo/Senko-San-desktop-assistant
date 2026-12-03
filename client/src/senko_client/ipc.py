@@ -66,6 +66,18 @@ class DesktopService(OperationService):
         return await self.perform(operation, deadline_ms, change)
 
     @method()
+    async def FinishPushToTalk(self) -> 'b':
+        async with self.lock:
+            return await self.microphone.finish_push_to_talk(restore=False)
+
+    @method()
+    async def WaitPlayback(self, operation: 's', deadline_ms: 'u') -> '':
+        async def wait() -> None:
+            from senko_client.components import Queues
+            await Queues.audio_queue.join()
+        await self.perform(operation, deadline_ms, wait)
+
+    @method()
     async def Interrupt(self) -> '':
         await Events.on_interrupt.emit()
 
