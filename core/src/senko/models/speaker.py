@@ -59,19 +59,21 @@ class Speaker:
         print("Senko-San is ready")
         while True:
             text: str = await Queues.text_analiz.get()
-            if text.startswith("[Background Codex Task"):
-                ModeState.background_pending = max(0, ModeState.background_pending - 1)
             try:
-                await self.update_content("user", text)
+                await self.accept_input(text)
                 await self.respond()
             finally:
                 Queues.text_analiz.task_done()
 
     async def respond(self) -> None:
-        """Finish this request, including tool continuations, before dequeuing another."""
+        """Reassess tool results together with any input received during this round."""
         while True:
             has_tools: bool = await self.generate_response()
             await self.history.open_new_chunk()
+            if has_tools and await self.accept_pending_inputs():
+                # A mode requested from the old context must be reconsidered with
+                # the user's new information before it can suspend this worker.
+                ModeState.requested = None
             if ModeState.requested is not None:
                 requested: RuntimeMode = ModeState.requested
                 ModeState.requested = None
@@ -84,6 +86,27 @@ class Speaker:
                         await asyncio.Event().wait()  # Wait for cancellation by the mode supervisor.
             if not has_tools:
                 return
+
+    async def accept_input(self, text: str) -> None:
+        if text.startswith("[Background Codex Task"):
+            ModeState.background_pending = max(0, ModeState.background_pending - 1)
+        await self.update_content("user", text)
+
+    async def accept_pending_inputs(self) -> bool:
+        """Append queued input after saved tool outputs, before the next LLM call."""
+        received: bool = False
+        while True:
+            try:
+                text: str = Queues.text_analiz.get_nowait()
+            except asyncio.QueueEmpty:
+                return received
+            try:
+                await self.accept_input(text)
+                received = True
+            finally:
+                # The original queue item stays unfinished for the entire
+                # combined response, so join() still waits for the LLM/tools.
+                Queues.text_analiz.task_done()
 
     async def generate_response(self) -> bool:
         messages: list[ResponseInputItemParam] = self.history.get()

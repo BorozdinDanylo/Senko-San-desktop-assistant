@@ -1,4 +1,4 @@
-"""Queued input must see complete, persisted answers and finished tool turns."""
+"""Persist replies and let new input revise the next tool-continuation round."""
 import asyncio
 from collections.abc import AsyncIterator
 import importlib
@@ -137,9 +137,120 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    async def test_queued_user_cannot_overtake_tool_continuation(self) -> None:
+    async def test_three_second_recording_interrupts_old_id_but_accepts_the_updated_reply(self) -> None:
+        import numpy as np
+        from audio.input import Microphone, SAMPLE_RATE
+        from audio.output import Player
+        from senko_client.components import Events as DesktopEvents, Queues as DesktopQueues
+        from senko_protocol.event import AsyncEvent
+
         executing: asyncio.Event = asyncio.Event()
         finish_tool: asyncio.Event = asyncio.Event()
+        interrupted: asyncio.Event = asyncio.Event()
+        response_ids: list[str] = []
+        playback: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
+        player: Player = Player.__new__(Player)
+        Player.__init__(player)
+        call: ResponseFunctionToolCall = ResponseFunctionToolCall(
+            type="function_call", call_id="check", name="terminal_command", arguments="{}",
+        )
+        async def first() -> AsyncIterator[Any]:
+            yield SimpleNamespace(type="response.output_text.delta", delta="Стара відповідь.")
+            yield SimpleNamespace(type="response.output_item.done", item=call)
+        async def create(**kwargs: Any) -> Any:
+            return first() if len(response_ids) == 1 else stream_text("Відповідь з урахуванням уточнення.")
+        async def execute(tool_call: ResponseFunctionToolCall) -> dict[str, str]:
+            executing.set()
+            await finish_tool.wait()
+            return {"type": "function_call_output", "call_id": tool_call.call_id, "output": "verified"}
+        async def announce(response_id: str) -> None:
+            response_ids.append(response_id)
+            player.response_started(response_id)
+        async def interrupt() -> None:
+            await player.interrupt()
+            interrupted.set()
+        event: AsyncEvent[[]] = AsyncEvent()
+        event.subscribe(interrupt)
+        self.tools.execute.side_effect = execute
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        with patch.object(self.module.Events.on_response_started, "emit", side_effect=announce), patch.object(
+            DesktopEvents, "on_interrupt", event,
+        ), patch.object(DesktopQueues, "audio_queue", playback), patch("audio.output.sd.stop"), patch.object(
+            Microphone, "singleton", None,
+        ):
+            microphone: Microphone = Microphone()
+            task: asyncio.Task[None] = asyncio.create_task(self.speaker.live())
+            try:
+                await self.text_queue.put("Початкове прохання")
+                await asyncio.wait_for(executing.wait(), 1)
+                microphone._status = True
+                microphone.push_to_talk = True
+                microphone.sound_buffer_control(np.ones((SAMPLE_RATE * 3, 1), dtype=np.float32))
+                await asyncio.wait_for(interrupted.wait(), 1)
+                self.assertIn(response_ids[0], player.interrupted_ids)
+                microphone._status = False
+                microphone.push_to_talk = False
+                microphone.clear_recording()
+                await self.text_queue.put("Уточнення після запису")
+                finish_tool.set()
+                await asyncio.wait_for(self.text_queue.join(), 1)
+                self.assertEqual(len(response_ids), 2)
+                self.assertNotEqual(response_ids[0], response_ids[1])
+                self.assertNotIn(response_ids[1], player.interrupted_ids)
+                old_chunk: tuple[str, str] = self.tts_queue.get_nowait()
+                new_chunk: tuple[str, str] = self.tts_queue.get_nowait()
+                self.assertEqual(old_chunk[0], response_ids[0])
+                self.assertEqual(new_chunk[0], response_ids[1])
+                player.receive_audio(old_chunk[0], b"late old synthesis")
+                player.receive_audio(new_chunk[0], b"new reply")
+                self.assertEqual(playback.get_nowait(), (response_ids[1], b"new reply"))
+                self.assertTrue(playback.empty())
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def test_new_user_input_prevents_a_stale_tool_requested_mode_change(self) -> None:
+        target: RuntimeMode
+        for target in (RuntimeMode.SILENT, RuntimeMode.SLEEP):
+            with self.subTest(target=target):
+                executing: asyncio.Event = asyncio.Event()
+                finish_tool: asyncio.Event = asyncio.Event()
+                inputs: list[list[dict[str, Any]]] = []
+                call: ResponseFunctionToolCall = ResponseFunctionToolCall(
+                    type="function_call", call_id="mode", name="runtime_set_mode", arguments="{}",
+                )
+                async def first() -> AsyncIterator[Any]:
+                    yield SimpleNamespace(type="response.output_item.done", item=call)
+                async def execute(tool_call: ResponseFunctionToolCall) -> dict[str, str]:
+                    ModeState.requested = target
+                    executing.set()
+                    await finish_tool.wait()
+                    return {"type": "function_call_output", "call_id": tool_call.call_id, "output": "mode requested"}
+                async def create(**kwargs: Any) -> Any:
+                    inputs.append(kwargs["input"])
+                    return first() if len(inputs) == 1 else stream_text("Залишаюся для уточнення.")
+                self.tools.execute.side_effect = execute
+                self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+                task: asyncio.Task[None] = asyncio.create_task(self.speaker.live())
+                try:
+                    await self.text_queue.put("Виконай завдання")
+                    await asyncio.wait_for(executing.wait(), 1)
+                    await self.text_queue.put("Зачекай, є уточнення")
+                    finish_tool.set()
+                    await asyncio.wait_for(self.text_queue.join(), 1)
+                    self.assertEqual(len(inputs), 2)
+                    self.assertEqual(inputs[1][-1], {"role": "user", "content": "Зачекай, є уточнення"})
+                    self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
+                    self.assertIsNone(ModeState.requested)
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+    async def test_queued_updates_join_tool_results_before_the_next_llm_call(self) -> None:
+        executing: asyncio.Event = asyncio.Event()
+        finish_tool: asyncio.Event = asyncio.Event()
+        answering: asyncio.Event = asyncio.Event()
+        finish_answer: asyncio.Event = asyncio.Event()
         inputs: list[list[dict[str, Any]]] = []
         call: ResponseFunctionToolCall = ResponseFunctionToolCall(
             type="function_call", call_id="check", name="terminal_command", arguments="{}",
@@ -147,41 +258,53 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         async def first() -> AsyncIterator[Any]:
             yield SimpleNamespace(type="response.output_text.delta", delta="Перевіряю.")
             yield SimpleNamespace(type="response.output_item.done", item=call)
+        async def answer() -> AsyncIterator[Any]:
+            answering.set()
+            await finish_answer.wait()
+            yield SimpleNamespace(type="response.output_text.delta", delta="Врахувала уточнення, зупиняю подальші дії.")
         async def execute(tool_call: ResponseFunctionToolCall) -> dict[str, str]:
             executing.set()
             await finish_tool.wait()
             return {"type": "function_call_output", "call_id": tool_call.call_id, "output": "verified"}
         async def create(**kwargs: Any) -> Any:
             inputs.append(kwargs["input"])
-            match len(inputs):
-                case 1:
-                    return first()
-                case 2:
-                    return stream_text("Перевірку завершено.")
-                case 3:
-                    return stream_text("Відповідь на друге питання.")
-                case _:
-                    raise AssertionError("Unexpected extra LLM invocation")
+            if len(inputs) == 1:
+                return first()
+            if len(inputs) == 2:
+                return answer()
+            raise AssertionError("Queued updates must not cause separate duplicate replies")
         self.tools.execute.side_effect = execute
         self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
         task: asyncio.Task[None] = asyncio.create_task(self.speaker.live())
+        joined: asyncio.Task[None] | None = None
         try:
             await self.text_queue.put("Перевір")
             await asyncio.wait_for(executing.wait(), 1)
-            await self.text_queue.put("Друге питання")
+            await self.text_queue.put("Не продовжуй, я помилився")
+            await self.text_queue.put("Ось уточнення")
+            self.assertEqual(len(inputs), 1)
             finish_tool.set()
-            await asyncio.wait_for(self.text_queue.join(), 1)
-            self.assertEqual(len(inputs), 3)
-            self.assertNotIn({"role": "user", "content": "Друге питання"}, inputs[1])
-            self.assertEqual([item.get("type", item.get("role")) for item in inputs[1][-3:]], [
-                "assistant", "function_call", "function_call_output",
+            await asyncio.wait_for(answering.wait(), 1)
+            self.assertEqual(len(inputs), 2)
+            self.assertEqual([item.get("type", item.get("role")) for item in inputs[1][-5:]], [
+                "assistant", "function_call", "function_call_output", "user", "user",
             ])
-            self.assertEqual(inputs[2][-2:], [
-                {"role": "assistant", "content": "Перевірку завершено."},
-                {"role": "user", "content": "Друге питання"},
+            self.assertEqual(inputs[1][-2:], [
+                {"role": "user", "content": "Не продовжуй, я помилився"},
+                {"role": "user", "content": "Ось уточнення"},
             ])
+            self.assertTrue(self.text_queue.empty())
+            joined = asyncio.create_task(self.text_queue.join())
+            await asyncio.sleep(.01)
+            self.assertFalse(joined.done())
+            finish_answer.set()
+            await asyncio.wait_for(joined, 1)
+            self.assertEqual(self.history.get()[-1]["content"], "Врахувала уточнення, зупиняю подальші дії.")
             self.tools.execute.assert_awaited_once()
             self.assertFalse(task.done())
         finally:
             task.cancel()
+            if joined is not None:
+                joined.cancel()
+                await asyncio.gather(joined, return_exceptions=True)
             await asyncio.gather(task, return_exceptions=True)
