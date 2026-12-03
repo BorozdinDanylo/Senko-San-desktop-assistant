@@ -1,6 +1,6 @@
 import asyncio
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 
@@ -34,17 +34,24 @@ class DesktopInterruptionTests(unittest.IsolatedAsyncioTestCase):
         Player.__init__(player)
         queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
         started: asyncio.Event = asyncio.Event()
-        release: asyncio.Event = asyncio.Event()
+        stream: MagicMock = MagicMock(closed=False, active=True)
 
-        async def wait_for_audio(*args: object) -> None:
+        def play_audio(*args: object) -> None:
+            stream.closed = False
+            stream.active = not started.is_set()
             started.set()
-            await release.wait()
+
+        def stop_audio() -> None:
+            stream.closed = True
+            stream.active = False
 
         with patch.object(Queues, 'audio_queue', queue), patch(
             'audio.output.sf.read', return_value=(np.zeros(1), SAMPLE_RATE),
-        ), patch('audio.output.sd.play') as play, patch(
-            'audio.output.asyncio.to_thread', side_effect=wait_for_audio,
-        ), patch('audio.output.sd.stop', side_effect=release.set):
+        ), patch('audio.output.sd.play', side_effect=play_audio) as play, patch(
+            'audio.output.sd.get_stream', return_value=stream,
+        ), patch('audio.output.sd.wait', side_effect=AssertionError('Concurrent stream close')), patch(
+            'audio.output.sd.stop', side_effect=stop_audio,
+        ):
             worker: asyncio.Task[None] = asyncio.create_task(player.play_audio())
             try:
                 player.receive_audio('old', b'playing')
@@ -55,6 +62,27 @@ class DesktopInterruptionTests(unittest.IsolatedAsyncioTestCase):
                 player.receive_audio('next', b'new')
                 await asyncio.wait_for(queue.join(), 1)
                 self.assertEqual(play.call_count, 2)
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_bad_audio_does_not_kill_playback_worker(self) -> None:
+        player: Player = Player.__new__(Player)
+        Player.__init__(player)
+        queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
+        stream: MagicMock = MagicMock(closed=False, active=False)
+        with patch.object(Queues, 'audio_queue', queue), patch(
+            'audio.output.sf.read', side_effect=[ValueError('bad audio'), (np.zeros(1), SAMPLE_RATE)],
+        ), patch('audio.output.sd.play') as play, patch(
+            'audio.output.sd.get_stream', return_value=stream,
+        ), patch('audio.output.sd.stop'), self.assertLogs('audio.output', level='ERROR'):
+            worker: asyncio.Task[None] = asyncio.create_task(player.play_audio())
+            try:
+                player.receive_audio('bad', b'bad')
+                player.receive_audio('good', b'good')
+                await asyncio.wait_for(queue.join(), 1)
+                play.assert_called_once()
+                self.assertFalse(worker.done())
             finally:
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
