@@ -44,8 +44,7 @@ history is stored separately in `/home/Senka/memory`.
    sudo -H -u Senka /opt/senko/.venv/bin/python -c 'from huggingface_hub import snapshot_download; snapshot_download("Systran/faster-whisper-large-v3")'
    ```
 
-2. Install/start Ollama and download `qwen3:14b` with `ollama pull qwen3:14b`.
-   Install Codex where the system service can execute it and authenticate it as
+2. Install Codex where the system service can execute it and authenticate it as
    `Senka`. An existing login or model cache under your desktop account is not
    automatically shared with Core. These external prerequisites are not checked
    by the installer and must be ready before starting Core.

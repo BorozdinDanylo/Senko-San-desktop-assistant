@@ -17,7 +17,7 @@ SOURCE: Path = Path(__file__).resolve().parents[1]
 TARGET: Path = Path('/opt/senko')
 PAYLOAD: tuple[str, ...] = (
     'pyproject.toml', 'uv.lock', 'README.md', 'core', 'client', 'protocol',
-    'deployment', 'skills', 'scripts', 'senko_prompt.md', 'system_prompt.md',
+    'deployment', 'skills', 'scripts', 'senko_prompt.md',
 )
 KEYS: tuple[str, ...] = ('OPENAI_API_KEY', 'SENKO_SAN_API_KEY', 'SENKO_SAN_VOICE_ID')
 

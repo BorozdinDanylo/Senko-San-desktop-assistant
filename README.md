@@ -9,7 +9,6 @@ coding tasks through Codex.
 ## What it does
 
 - Recognizes microphone audio with a local Faster Whisper model.
-- Routes conversation and interruptions through Ollama.
 - Generates replies with OpenAI and speech with Fish Audio.
 - Stores conversation history in SQLite and loads optional startup memories.
 - Runs terminal commands and monitors background Codex tasks.
@@ -34,7 +33,7 @@ machine with an NVIDIA GPU, CUDA 12/cuDNN 9, working microphone/speaker devices,
 and PortAudio and libsndfile system libraries. Local IPC also requires a
 supported `dbus-daemon` with the 1.16.4 security fixes or equivalent backports.
 
-You also need `uv`, Python 3.14 or newer, an Ollama service with `qwen3:14b`,
+You also need `uv`, Python 3.14 or newer,
 an authenticated Codex installation compatible with the pinned SDK, and OpenAI
 and Fish Audio credentials. Whisper uses `large-v3` with CUDA/float16 and
 `local_files_only=True`: download its model into the Hugging Face cache before
@@ -106,7 +105,6 @@ procedure. Microphone commands invoke Desktop directly and work without Core.
 
 Audio is transcribed locally. Conversation text and tool output can be sent to
 OpenAI; reply text is sent to Fish Audio, and Codex uses its configured service.
-Ollama handles the local conversation router.
 
 The terminal tool executes commands with the assistant account's permissions.
 Use an account with access only to files and services you intend it to control.
