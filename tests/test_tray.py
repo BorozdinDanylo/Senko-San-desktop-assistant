@@ -5,7 +5,7 @@ import os
 import unittest
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from dbus_fast.aio import MessageBus
 from dbus_fast.service import ServiceInterface, method
@@ -51,6 +51,22 @@ class TrayTests(unittest.IsolatedAsyncioTestCase):
                 proxy: Any = bus.get_proxy_object(peer, ITEM_PATH, await bus.introspect(peer, ITEM_PATH))
                 properties: Any = proxy.get_interface("org.freedesktop.DBus.Properties")
                 interface: str = "org.kde.StatusNotifierItem"
+                menu_path: str = (await properties.call_get(interface, "Menu")).value
+                menu_proxy: Any = bus.get_proxy_object(peer, menu_path, await bus.introspect(peer, menu_path))
+                menu: Any = menu_proxy.get_interface("com.canonical.dbusmenu")
+                revision: int
+                layout: Any
+                revision, layout = await menu.call_get_layout(0, -1, [])
+                self.assertEqual(revision, 1)
+                self.assertEqual(len(layout[2]), 2)
+                from dbus_fast import Variant
+                with patch.object(tray.menu, "action", new_callable=AsyncMock) as action:
+                    await menu.call_event(7, "clicked", Variant("s", ""), 0)
+                    action.assert_awaited_once_with("SetMode", "sleep")
+                    errors: list[int] = await menu.call_event_group([[6, "clicked", Variant("s", ""), 0], [99, "clicked", Variant("s", ""), 0]])
+                    self.assertEqual(errors, [99])
+                    action.assert_awaited_with("SetMode", "silent")
+                    self.assertEqual(await menu.call_about_to_show_group([1, 4, 99]), [[], [99]])
                 off: Any = await properties.call_get(interface, "IconPixmap")
                 self.assertEqual((await properties.call_get(interface, "ToolTip")).value[3], "Microphone off")
                 changed: asyncio.Event = asyncio.Event()

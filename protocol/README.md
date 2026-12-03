@@ -7,7 +7,7 @@ endpoint, WebSocket, shared ticket or API credential is used for local IPC.
 
 | Service | Path | Interface | Members |
 | --- | --- | --- | --- |
-| `org.senko.Core` | `/org/senko/Core` | `org.senko.Core1` | `Status`, `SubmitAudio`, `SubmitText`, `Cancel`, `ResponseStarted`, `AudioOutput` signals |
+| `org.senko.Core` | `/org/senko/Core` | `org.senko.Core1` | `Status`, `GetMode`, `SetMode`, `SubmitAudio`, `SubmitText`, `Cancel`; `ModeChanged`, `ResponseStarted`, `AudioOutput` signals |
 | `org.senko.Desktop.u<uid>` | `/org/senko/Desktop` | `org.senko.Desktop1` | `GetMicrophone`, `SetMicrophone`, `TogglePushToTalk`, `Interrupt`, `Cancel`, `MicrophoneChanged` signal |
 
 CLI addresses its own UID's Desktop. The Core helper uses `SENKO_DESKTOP_UID`
@@ -16,12 +16,26 @@ this variable for the primary authorized desktop account. Service names are
 owned natively with DO_NOT_QUEUE, without replacement flags. A duplicate provider
 fails explicitly instead of stealing the existing service. A future local Bridge
 can own `org.senko.Core` and export the same typed methods/signals in place of
-local Core. No Bridge, remote networking, Tray or Push-to-Talk is implemented.
+local Core. No Bridge or remote networking is implemented. Desktop also exposes a session-bus StatusNotifierItem with a D-BusMenu for microphone and mode controls.
 
 ## Methods and signals
 
 `Status() -> s` returns `ready` while Core's IPC service is registered. It does
 not validate GPU, speech models, external API credentials or audio hardware.
+
+`GetMode() -> s` returns `active`, `silent`, or `sleep` (the startup default).
+`SetMode(mode: s) -> s` requests a mode transition and returns its target;
+invalid values raise `org.senko.Error.InvalidArgument`. Workers and devices follow
+asynchronously. `ModeChanged(mode: s)` publishes transitions from CLI, assistant
+tools, and Codex wake-ups. Desktop subscribes to this and Core owner changes,
+queries the current mode, and releases audio devices on disconnect. Core and
+Desktop must be upgraded together. CLI exposes `senko mode [active|silent|sleep]`.
+Text/audio submission requires active mode; otherwise it raises
+`org.senko.Error.Sleeping`. Silent mode processes todo/background work without
+speech. Sleep stops dialogue/audio workers while retaining IPC and running Codex
+monitors; Codex results/errors wake Core into silent, preserving active mode if
+already active. Enabling the microphone or starting push-to-talk requests active
+mode first; microphone off does not change mode.
 
 `SubmitText(operation: s, deadline_ms: u, text: s) -> s` enqueues text directly
 for the existing LLM worker, preserving the original text. Empty or whitespace-only
@@ -36,7 +50,7 @@ or a reply has finished. Misalignment/oversize raises `org.senko.Error.InvalidAu
 Encoded reply audio remains opaque bytes in `AudioOutput(response_id: s, data: ay)` and is
 broadcast by Core to explicitly authorized desktop accounts.
 
-`ResponseStarted(response_id: s)` is emitted before each LLM generation. Its
+`ResponseStarted(response_id: s)` is emitted before each active-mode LLM generation. Its
 UUID hex ID follows every text chunk through TTS into `AudioOutput`; it stays
 unique across Core restarts. Desktop tracks IDs from both signals.
 

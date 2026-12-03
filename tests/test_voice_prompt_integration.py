@@ -3,6 +3,7 @@ import importlib
 import sys
 import types
 import unittest
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from senko import NewMessage
@@ -16,6 +17,9 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         }))
         with patch.dict(sys.modules, {'tools': types.SimpleNamespace(Tool=fake_tool)}):
             from senko.models.speaker import Speaker, Queues
+        tool_patch: Any = patch("senko.models.speaker.Tool", fake_tool)
+        tool_patch.start()
+        self.addCleanup(tool_patch.stop)
         from openai.types.responses import ResponseFunctionToolCall
         call = ResponseFunctionToolCall(type='function_call', call_id='call', name='terminal_command', arguments='{"command":"true"}')
 
@@ -70,6 +74,53 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             NewMessage.clear()
+
+    async def test_silent_tool_sleep_saves_output_and_text_without_speaking(self) -> None:
+        from core.components.mode import ModeState
+        from senko_protocol.enum import RuntimeMode
+        from openai.types.responses import ResponseFunctionToolCall
+
+        fake_tool: Any = types.SimpleNamespace(tools_shamas=[], execute=AsyncMock())
+        with patch.dict(sys.modules, {"tools": types.SimpleNamespace(Tool=fake_tool)}):
+            module: Any = importlib.import_module("senko.models.speaker")
+        call: ResponseFunctionToolCall = ResponseFunctionToolCall(
+            type="function_call", call_id="mode-call", name="runtime_set_mode", arguments='{"mode":"sleep"}',
+        )
+        async def execute(tool_call: ResponseFunctionToolCall) -> dict[str, str]:
+            ModeState.requested = RuntimeMode.SLEEP
+            return {"type": "function_call_output", "call_id": tool_call.call_id, "output": "transition requested"}
+        async def stream() -> Any:
+            yield types.SimpleNamespace(type="response.output_text.delta", delta="Завдання передано Codex.")
+            yield types.SimpleNamespace(type="response.output_item.done", item=call)
+        fake_tool.execute.side_effect = execute
+        speaker: Any = module.Speaker.__new__(module.Speaker)
+        history: list[dict[str, Any]] = []
+        async def add(item: dict[str, Any]) -> None:
+            history.append(item)
+        speaker.history = types.SimpleNamespace(add=add, get=lambda: list(history), open_new_chunk=AsyncMock())
+        create: AsyncMock = AsyncMock(return_value=stream())
+        speaker.client = types.SimpleNamespace(responses=types.SimpleNamespace(create=create))
+        text_queue: asyncio.Queue[str] = asyncio.Queue()
+        tts_queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+        text_queue.put_nowait("Continue work")
+        NewMessage.clear()
+        with patch.multiple(ModeState, mode=RuntimeMode.SILENT, silent=True, requested=None,
+                            changed=asyncio.Event(), background_pending=0, publish=None), patch.multiple(
+            Queues, text_analiz=text_queue, tts_queue=tts_queue,
+        ), patch.object(module, "Tool", fake_tool), patch.object(module.Events.on_response_started, "emit", new_callable=AsyncMock) as started:
+            task: asyncio.Task[None] = asyncio.create_task(speaker.live())
+            try:
+                await asyncio.wait_for(ModeState.changed.wait(), 1)
+                self.assertEqual(ModeState.mode, RuntimeMode.SLEEP)
+                self.assertTrue(any(item.get("call_id") == "mode-call" and item.get("type") == "function_call_output" for item in history))
+                self.assertTrue(any(item.get("content") == "Завдання передано Codex." for item in history))
+                self.assertTrue(tts_queue.empty())
+                started.assert_not_awaited()
+                create.assert_awaited_once()
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                NewMessage.clear()
 
     async def test_tts_discards_synthesis_from_previous_generation(self):
         fish = types.ModuleType('fishaudio')

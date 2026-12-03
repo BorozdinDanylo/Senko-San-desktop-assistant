@@ -11,11 +11,12 @@ class Client:
 
         self.senko: DesktopIPC = DesktopIPC(self.microphone)
         self.tray: DesktopTray = DesktopTray(self.microphone)
+        self.tray.item.mode = self.senko.mode
+        self.tray.item.update()
 
 
     async def start(self) -> None:
         await self.senko.start()
-        self.player.start()
         self.tray.start()
 
     async def stop(self) -> None:

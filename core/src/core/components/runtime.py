@@ -14,12 +14,11 @@ if TYPE_CHECKING:
 
 class Runtime(metaclass=SingletonMeta):
     def __init__(self) -> None:
-        from listener.whisper.stt import SpeechToText
         from senko.models.speaker import Speaker
         from voice.model.senko import SenkoVoice
         from core.ipc import CoreIPC
 
-        self.stt: SpeechToText = SpeechToText()
+        self.stt: SpeechToText | None = None
         self.senko: Speaker = Speaker()
         self.voice: SenkoVoice = SenkoVoice()
 

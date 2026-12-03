@@ -1,0 +1,27 @@
+"""Core-owned runtime mode; IPC remains available while workers sleep."""
+import asyncio
+from collections.abc import Callable
+from senko_protocol.enum import RuntimeMode
+
+
+class ModeState:
+    mode: RuntimeMode = RuntimeMode.SLEEP
+    changed: asyncio.Event = asyncio.Event()
+    silent: bool = False
+    requested: RuntimeMode | None = None
+    publish: Callable[[RuntimeMode], None] | None = None
+    background_pending: int = 0
+
+    @classmethod
+    def wake_for_background(cls) -> None:
+        cls.background_pending += 1
+        if cls.mode == RuntimeMode.SLEEP:
+            cls.set(RuntimeMode.SILENT)
+
+    @classmethod
+    def set(cls, mode: RuntimeMode) -> None:
+        if cls.mode != mode:
+            cls.mode = mode
+            cls.changed.set()
+            if cls.publish is not None:
+                cls.publish(mode)
