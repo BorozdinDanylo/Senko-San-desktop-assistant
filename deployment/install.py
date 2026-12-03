@@ -1,139 +1,340 @@
-"""Install a fresh system instance. Preview by default; --apply changes the host."""
+"""Install or update a system instance; preview by default, --apply changes the host."""
 
 import argparse
+from dataclasses import dataclass
+from datetime import datetime, timezone
 import getpass
 import grp
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import xml.etree.ElementTree as ET
 
 from deployment.configure_dbus import bus_config
 
 
 SOURCE: Path = Path(__file__).resolve().parents[1]
-TARGET: Path = Path('/opt/senko')
 PAYLOAD: tuple[str, ...] = (
     'pyproject.toml', 'uv.lock', 'README.md', 'core', 'client', 'protocol',
     'deployment', 'skills', 'scripts', 'senko_prompt.md',
 )
 KEYS: tuple[str, ...] = ('OPENAI_API_KEY', 'SENKO_SAN_API_KEY', 'SENKO_SAN_VOICE_ID')
+SYSTEM_UNITS: tuple[str, ...] = ('senko-bus.service', 'senka-core.service')
+CLIENT_UNIT: str = 'senka-client.service'
 
 
-def run(arguments: list[str], *, env: dict[str, str] | None = None) -> None:
-    subprocess.run(arguments, check=True, cwd=TARGET, env=env)
+@dataclass(frozen=True)
+class Layout:
+    root: Path = Path('/')
+    source: Path = SOURCE
+
+    def path(self, absolute: str) -> Path:
+        return self.root / absolute.lstrip('/')
+
+    @property
+    def target(self) -> Path:
+        return self.path('/opt/senko')
+
+
+def run(
+    arguments: list[str], *, env: dict[str, str] | None = None,
+    cwd: Path | None = None, check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(arguments, check=check, cwd=cwd, env=env, text=True)
+
+
+def environment_values(source: Path) -> dict[str, str]:
+    """Read single-line dotenv/systemd entries literally, without expansion or execution."""
+    values: dict[str, str] = {}
+    if not source.exists():
+        return values
+    for number, line in enumerate(source.read_text(encoding='utf-8').splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        match: re.Match[str] | None = re.fullmatch(r'\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*', line)
+        if match is None:
+            raise ValueError(f'Unsupported environment syntax in {source}, line {number}; values hidden')
+        key: str = match[1]
+        value: str = match[2]
+        if value.startswith(('"', "'")):
+            quoted: re.Match[str] | None = re.fullmatch(r'''("(?:[^"\\]|\\.)*"|'[^']*')\s*(?:#.*)?''', value)
+            if quoted is None:
+                raise ValueError(f'Unsupported quoted value in {source}, line {number}; values hidden')
+            value = quoted[1][1:-1]
+            if quoted[1].startswith('"'):
+                value = re.sub(r'\\([\\"$`])', r'\1', value)
+        else:
+            value = re.split(r'\s+#', value, maxsplit=1)[0].rstrip()
+        values[key] = value
+    return values
 
 
 def credential_text(values: dict[str, str]) -> str:
     lines: list[str] = []
-    for key in KEYS:
-        value: str = values[key]
-        if not value.strip() or any(character in value for character in '\n\r\0'):
-            raise ValueError(f'{key} must be a nonempty single-line value')
+    for key, value in values.items():
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key):
+            raise ValueError('Invalid environment key; values hidden')
+        if any(character in value for character in '\n\r\0'):
+            raise ValueError(f'{key} must be a single-line value')
         escaped: str = value.replace('\\', '\\\\').replace('"', '\\"')
         lines.append(f'{key}="{escaped}"\n')
+    if any(not values.get(key, '').strip() for key in KEYS):
+        raise ValueError('Required Core credentials are missing; values hidden')
     return ''.join(lines)
 
 
-def preflight(desktop_user: str) -> None:
-    if sys.platform != 'linux' or not Path('/run/systemd/system').is_dir():
+def collect_credentials(layout: Layout) -> str:
+    values: dict[str, str] = {}
+    # Installed protected configuration wins over legacy and checkout defaults.
+    for source in (layout.source / '.env', layout.target / '.env'):
+        values.update({key: value for key, value in environment_values(source).items() if key in KEYS})
+    values.update(environment_values(layout.path('/etc/senka/core.env')))
+    for key in KEYS:
+        suffix: str = ' (key detected in existing environment; press Enter to keep): ' if values.get(key) else ': '
+        replacement: str = getpass.getpass(key + suffix)
+        if replacement:
+            values[key] = replacement
+    return credential_text(values)
+
+
+def safe_directory(path: Path) -> None:
+    for parent in (path, *path.parents):
+        if parent.is_symlink():
+            raise ValueError(f'Refusing symlink directory: {parent}')
+    if path.exists() and not path.is_dir():
+        raise ValueError(f'Expected a directory: {path}')
+
+
+def preflight(desktop_user: str, layout: Layout) -> None:
+    if sys.platform != 'linux' or not layout.path('/run/systemd/system').is_dir():
         raise ValueError('This installer requires Linux booted with systemd')
-    if pwd.getpwnam(desktop_user).pw_uid == 0 or desktop_user in ('Senka', 'senko-bus'):
+    desktop: pwd.struct_passwd = pwd.getpwnam(desktop_user)
+    if desktop.pw_uid == 0 or desktop_user in ('Senka', 'senko-bus'):
         raise ValueError('Choose your regular desktop login, distinct from Core')
     for command in ('uv', 'dbus-daemon', 'systemctl', 'systemd-analyze',
                     'useradd', 'usermod', 'groupadd', 'runuser'):
         if shutil.which(command) is None:
             raise ValueError(f'Missing system prerequisite: {command}')
-    for path in (TARGET, Path('/etc/senko-bus'), Path('/etc/senka'),
-                 Path('/etc/systemd/system/senko-bus.service'),
-                 Path('/etc/systemd/system/senka-core.service')):
-        if path.exists() or path.is_symlink():
-            raise ValueError(f'Existing installation at {path}; automatic migration is not supported. Nothing changed.')
+    for path in (layout.target, layout.path('/etc/senko-bus'), layout.path('/etc/senka'),
+                 layout.path('/etc/systemd/system'), layout.path('/etc/systemd/user'),
+                 layout.path('/home/Senka'), Path(desktop.pw_dir) / '.local/bin',
+                 Path(desktop.pw_dir) / '.config/systemd/user/default.target.wants'):
+        safe_directory(path)
     for name in ('Senka', 'senko-bus'):
         try:
-            pwd.getpwnam(name)
+            account: pwd.struct_passwd = pwd.getpwnam(name)
         except KeyError:
             continue
-        raise ValueError(f'Account {name} already exists; use the manual deployment guide to preserve its data')
-    if Path('/home/Senka').exists() or Path('/home/Senka').is_symlink():
-        raise ValueError('/home/Senka already exists; use the manual deployment guide to preserve its data')
-
-
-def install(desktop_user: str, credentials: str) -> None:
-    # Do not silently adopt existing installs or modify their memory/credentials.
-    preflight(desktop_user)
-    TARGET.mkdir(mode=0o755)
+        if account.pw_uid in (0, desktop.pw_uid):
+            raise ValueError(f'Unsafe UID for service account {name}')
+        if name == 'Senka' and account.pw_dir != '/home/Senka':
+            raise ValueError('Existing Senka account must have home /home/Senka')
     for name in PAYLOAD:
-        source: Path = SOURCE / name
-        destination: Path = TARGET / name
-        if source.is_dir():
-            shutil.copytree(source, destination, ignore=shutil.ignore_patterns(
-                '__pycache__', '.venv', '*.pyc', '.env',
-            ))
-        else:
-            shutil.copy2(source, destination)
+        source: Path = layout.source / name
+        if not source.exists():
+            raise ValueError(f'Installation source is incomplete: missing {name}')
+    # Reject redirected destinations before root copies or writes any payload.
+    for name in PAYLOAD:
+        destination: Path = layout.target / name
+        if destination.is_symlink():
+            raise ValueError(f'Refusing redirected application path: {destination}')
+        if destination.is_dir():
+            for entry in destination.rglob('*'):
+                if entry.is_symlink():
+                    raise ValueError(f'Refusing redirected application path: {entry}')
+    for path in (layout.path('/etc/senka/core.env'), layout.path('/etc/senko-bus/bus.conf'),
+                 layout.path('/etc/senko-bus/core.env'),
+                 *[layout.path(f'/etc/systemd/system/{unit}') for unit in SYSTEM_UNITS],
+                 layout.path(f'/etc/systemd/user/{CLIENT_UNIT}')):
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f'Refusing redirected configuration: {path}')
+    wants: Path = Path(desktop.pw_dir) / '.config/systemd/user/default.target.wants' / CLIENT_UNIT
+    if wants.exists() and not wants.is_symlink():
+        raise ValueError(f'Refusing to overwrite an unrelated file: {wants}')
+    skills: Path = layout.path('/home/Senka/skills')
+    if skills.is_symlink() and skills.resolve() != (layout.target / 'skills').resolve():
+        raise ValueError('Existing skills link points elsewhere; resolve the conflict before installing')
 
+
+def user_command(desktop: pwd.struct_passwd, arguments: list[str], layout: Layout) -> list[str]:
+    runtime: Path = layout.path(f'/run/user/{desktop.pw_uid}')
+    return ['runuser', '-u', desktop.pw_name, '--', 'env', f'HOME={desktop.pw_dir}',
+            f'XDG_RUNTIME_DIR={runtime}', f'DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus',
+            'systemctl', '--user', *arguments]
+
+
+def owned_directory(path: Path, uid: int, gid: int, mode: int = 0o755) -> None:
+    safe_directory(path)
+    if not path.exists():
+        owned_directory(path.parent, uid, gid)
+        path.mkdir(mode=mode)
+        os.chown(path, uid, gid)
+
+
+def replace_link(path: Path, destination: Path, uid: int, gid: int) -> None:
+    if path.is_symlink() and path.readlink() == destination:
+        return
+    if path.exists() and not path.is_symlink():
+        raise ValueError(f'Refusing to overwrite an unrelated file: {path}')
+    temporary: Path = path.with_name(path.name + '.senko-new')
+    if temporary.exists() or temporary.is_symlink():
+        raise ValueError(f'Temporary launcher path already exists: {temporary}')
+    temporary.symlink_to(destination)
+    os.lchown(temporary, uid, gid)
+    temporary.replace(path)
+
+
+def write_config(path: Path, content: str, gid: int, backup: Path) -> None:
+    safe_directory(path.parent)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError(f'Refusing redirected configuration: {path}')
+    if path.exists():
+        archived: Path = backup / str(path).lstrip('/')
+        archived.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        shutil.copyfile(path, archived)
+        archived.chmod(0o600)
+    descriptor: int
+    temporary_name: str
+    descriptor, temporary_name = tempfile.mkstemp(prefix='.senko-', dir=path.parent)
+    temporary: Path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chown(temporary, 0, gid)
+        mode: int = 0o600 if path.parent.name == 'senka' else 0o640 if path.parent.name == 'senko-bus' else 0o644
+        temporary.chmod(mode)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def desktop_uids(layout: Layout, desktop_uid: int) -> list[int]:
+    uids: set[int] = {desktop_uid}
+    policy: Path = layout.path('/etc/senko-bus/bus.conf')
+    if policy.exists():
+        root: ET.Element = ET.fromstring(policy.read_text())
+        for entry in root.findall('policy'):
+            for allow in entry.findall('allow'):
+                match: re.Match[str] | None = re.fullmatch(r'org\.senko\.Desktop\.u(\d+)', allow.get('own', ''))
+                if match and entry.get('user') == match[1]:
+                    uids.add(int(match[1]))
+    return sorted(uids)
+
+
+def install(desktop_user: str, credentials: str, layout: Layout) -> None:
+    preflight(desktop_user, layout)
+    desktop: pwd.struct_passwd = pwd.getpwnam(desktop_user)
+    uids: list[int] = desktop_uids(layout, desktop.pw_uid)
+    launcher: Path = Path(desktop.pw_dir) / '.local/bin/senko'
+    if launcher.exists() and not launcher.is_symlink():
+        raise ValueError(f'Launcher path is an unrelated file: {launcher}')
+    user_available: bool = layout.path(f'/run/user/{desktop.pw_uid}/bus').exists()
+    if user_available:
+        run(user_command(desktop, ['stop', CLIENT_UNIT], layout), check=False)
+    for unit in reversed(SYSTEM_UNITS):
+        if layout.path(f'/etc/systemd/system/{unit}').exists():
+            run(['systemctl', 'stop', unit])
+    layout.target.mkdir(mode=0o755, parents=True, exist_ok=True)
+    if layout.source.resolve() != layout.target.resolve():
+        for name in PAYLOAD:
+            source: Path = layout.source / name
+            destination: Path = layout.target / name
+            if source.is_dir():
+                shutil.copytree(source, destination, dirs_exist_ok=True, ignore=shutil.ignore_patterns(
+                    '__pycache__', '.venv', '*.pyc', '.env', '.git',
+                ))
+            else:
+                shutil.copy2(source, destination)
     try:
         grp.getgrnam('senko-ipc')
     except KeyError:
         run(['groupadd', '--system', 'senko-ipc'])
-    run(['useradd', '--system', '--user-group', '--create-home', '--home-dir',
-         '/home/Senka', '--shell', '/usr/sbin/nologin', 'Senka'])
-    run(['useradd', '--system', '--gid', 'senko-ipc', '--home-dir', '/nonexistent',
-         '--no-create-home', '--shell', '/usr/sbin/nologin', 'senko-bus'])
+    for name, arguments in (
+        ('Senka', ['--user-group', '--create-home', '--home-dir', '/home/Senka']),
+        ('senko-bus', ['--gid', 'senko-ipc', '--home-dir', '/nonexistent', '--no-create-home']),
+    ):
+        try:
+            pwd.getpwnam(name)
+        except KeyError:
+            run(['useradd', '--system', *arguments, '--shell', '/usr/sbin/nologin', name])
     for user in ('Senka', desktop_user):
         run(['usermod', '-aG', 'senko-ipc', user])
-
-    environment: dict[str, str] = {**os.environ, 'UV_PYTHON_INSTALL_DIR': str(TARGET / 'python')}
-    run(['uv', 'sync', '--locked', '--all-packages', '--python', '3.14'], env=environment)
+    environment: dict[str, str] = {**os.environ, 'UV_PYTHON_INSTALL_DIR': str(layout.target / 'python')}
+    run(['uv', 'sync', '--locked', '--all-packages', '--python', '3.14'], env=environment, cwd=layout.target)
+    run(['runuser', '-u', 'Senka', '--', str(layout.target / '.venv/bin/python'),
+         '-c', 'import senko_protocol; import senko_client'])
     core: pwd.struct_passwd = pwd.getpwnam('Senka')
     ipc_gid: int = grp.getgrnam('senko-ipc').gr_gid
-    memory: Path = Path('/home/Senka/memory')
-    memory.mkdir(mode=0o700)
-    os.chown(memory, core.pw_uid, core.pw_gid)
-    Path('/home/Senka/skills').symlink_to(TARGET / 'skills', target_is_directory=True)
-
-    config_dir: Path = Path('/etc/senko-bus')
-    config_dir.mkdir(mode=0o750)
-    os.chown(config_dir, 0, ipc_gid)
-    policy: Path = config_dir / 'bus.conf'
-    policy.write_text(bus_config(core.pw_uid, [pwd.getpwnam(desktop_user).pw_uid],
-                                 Path('/run/senko/senko.sock')))
-    policy.chmod(0o640)
-    os.chown(policy, 0, ipc_gid)
-    core_env: Path = config_dir / 'core.env'
-    core_env.write_text(f'SENKO_DESKTOP_UID={pwd.getpwnam(desktop_user).pw_uid}\n')
-    core_env.chmod(0o640)
-    os.chown(core_env, 0, core.pw_gid)
-    secrets_dir: Path = Path('/etc/senka')
-    secrets_dir.mkdir(mode=0o700, exist_ok=True)
-    secret: Path = secrets_dir / 'core.env'
-    descriptor: int = os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, 'w') as stream:
-        stream.write(credentials)
-
-    units: list[str] = ['senko-bus.service', 'senka-core.service']
-    for unit in units:
-        shutil.copyfile(TARGET / 'deployment' / unit, Path('/etc/systemd/system') / unit)
-    run(['systemd-analyze', 'verify', *[f'/etc/systemd/system/{unit}' for unit in units]])
+    owned_directory(layout.path('/home/Senka/memory'), core.pw_uid, core.pw_gid, 0o700)
+    skills: Path = layout.path('/home/Senka/skills')
+    if not skills.exists() and not skills.is_symlink():
+        replace_link(skills, layout.target / 'skills', core.pw_uid, core.pw_gid)
+    elif skills.is_symlink() and skills.resolve() != (layout.target / 'skills').resolve():
+        raise ValueError('Existing skills link points elsewhere; preserve it and resolve the conflict manually')
+    # Real existing skill directories and all memory/model data are preserved.
+    stamp: str = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    backup: Path = layout.path('/var/backups/senko') / stamp
+    backup.mkdir(mode=0o700, parents=True)
+    for directory, gid, mode in (('/etc/senko-bus', ipc_gid, 0o750), ('/etc/senka', 0, 0o700)):
+        path: Path = layout.path(directory)
+        path.mkdir(mode=mode, parents=True, exist_ok=True)
+        os.chown(path, 0, gid)
+        path.chmod(mode)
+    write_config(layout.path('/etc/senko-bus/bus.conf'),
+                 bus_config(core.pw_uid, uids, Path('/run/senko/senko.sock')), ipc_gid, backup)
+    write_config(layout.path('/etc/senko-bus/core.env'),
+                 f'SENKO_DESKTOP_UID={desktop.pw_uid}\nSENKO_SOCKET_PATH=/run/senko/senko.sock\n', core.pw_gid, backup)
+    write_config(layout.path('/etc/senka/core.env'), credentials, 0, backup)
+    for directory in ('/etc/systemd/system', '/etc/systemd/user'):
+        layout.path(directory).mkdir(parents=True, exist_ok=True)
+    for unit in SYSTEM_UNITS:
+        content: str = (layout.target / 'deployment' / unit).read_text()
+        if unit == 'senka-core.service':
+            content = content.replace('Group=senka\n', f'Group={grp.getgrgid(core.pw_gid).gr_name}\n')
+        write_config(layout.path(f'/etc/systemd/system/{unit}'), content, 0, backup)
+    write_config(layout.path(f'/etc/systemd/user/{CLIENT_UNIT}'),
+                 (layout.target / 'deployment' / CLIENT_UNIT).read_text(), 0, backup)
+    owned_directory(launcher.parent, desktop.pw_uid, desktop.pw_gid)
+    replace_link(launcher, layout.target / 'scripts/senko', desktop.pw_uid, desktop.pw_gid)
+    wants: Path = Path(desktop.pw_dir) / '.config/systemd/user/default.target.wants'
+    owned_directory(wants, desktop.pw_uid, desktop.pw_gid)
+    replace_link(wants / CLIENT_UNIT, layout.path(f'/etc/systemd/user/{CLIENT_UNIT}'), desktop.pw_uid, desktop.pw_gid)
+    run(['systemd-analyze', 'verify', *[str(layout.path(f'/etc/systemd/system/{unit}')) for unit in SYSTEM_UNITS]])
     run(['systemctl', 'daemon-reload'])
-    print('Installed. Services have not been started.')
-    print('Next: follow /opt/senko/deployment/INSTALL.md, section After installation.')
+    run(['systemctl', 'enable', '--now', *SYSTEM_UNITS])
+    # enable --now does not restart an already running service after unit updates.
+    run(['systemctl', 'restart', 'senka-core.service'])
+    if user_available:
+        run(user_command(desktop, ['daemon-reload'], layout))
+        run(user_command(desktop, ['enable', '--now', CLIENT_UNIT], layout))
+    else:
+        print('Desktop user manager is unavailable; client enabled for the next login.')
+    print(f'Installed. Configuration backups: {backup}')
+    print('CLI: ~/.local/bin/senko status (ensure ~/.local/bin is on PATH).')
+    print('If group membership was added, log out fully and back in to grant desktop IPC access.')
+    print('Check: systemctl status senko-bus.service senka-core.service; systemctl --user status senka-client.service')
 
 
 def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--desktop-user', default=os.environ.get('SUDO_USER'))
-    parser.add_argument('--apply', action='store_true', help='Install; otherwise only check prerequisites')
+    parser.add_argument('--apply', action='store_true', help='Install/update and start services; otherwise preview')
     args: argparse.Namespace = parser.parse_args()
     if not args.desktop_user:
         parser.error('Pass --desktop-user YOUR_LOGIN (or run through sudo)')
+    layout: Layout = Layout()
     try:
-        preflight(args.desktop_user)
-        print(f'Install {SOURCE} into {TARGET}; Core user Senka; desktop {args.desktop_user}.')
-        print('Create accounts, private bus policy, Python environment and two systemd units.')
+        preflight(args.desktop_user, layout)
+        print(f'Install/update {layout.target}; Core user Senka; desktop {args.desktop_user}.')
+        print('Preserve memory, reuse accounts, sync dependencies, replace configuration with backups.')
+        print('Link ~/.local/bin/senko; enable/start the bus, Core and desktop client.')
         if not args.apply:
             print('Preview only. To install, rerun with sudo and --apply.')
             return
@@ -141,14 +342,13 @@ def main() -> None:
             raise ValueError('--apply requires sudo')
         if not sys.stdin.isatty():
             raise ValueError('Run --apply in an interactive terminal to enter credentials privately')
-        values: dict[str, str] = {key: getpass.getpass(f'{key}: ') for key in KEYS}
-        credentials: str = credential_text(values)
+        credentials: str = collect_credentials(layout)
         previous_umask: int = os.umask(0o022)
         try:
-            install(args.desktop_user, credentials)
+            install(args.desktop_user, credentials, layout)
         finally:
             os.umask(previous_umask)
-    except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, KeyError, ValueError, ET.ParseError, subprocess.CalledProcessError) as error:
         raise SystemExit(f'Installation stopped: {error}') from None
 
 
