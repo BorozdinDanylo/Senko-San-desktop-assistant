@@ -37,7 +37,7 @@ unique across Core restarts. Desktop tracks IDs from both signals.
 `Interrupt()` emits the Desktop's local `on_interrupt` event. The player stops
 current audio, clears its queue, and rejects subsequent chunks for all response
 IDs observed so far, including generations with no audio yet. Future response
-IDs remain playable. CLI exposes this as `senko send interrupt`. The enabled
+IDs remain playable. CLI exposes this as `senko interrupt`. The enabled
 microphone emits the same event once two seconds of a recording are buffered;
 recording and submission continue. This is separate from operation cancellation
 and does not cancel Core's generation. Interrupted IDs live for the Desktop

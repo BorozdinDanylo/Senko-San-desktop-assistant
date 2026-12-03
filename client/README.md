@@ -15,7 +15,7 @@ In another terminal as the same desktop user:
 ```bash
 /opt/senko/.venv/bin/senko --help
 /opt/senko/.venv/bin/senko status
-/opt/senko/.venv/bin/senko send interrupt
+/opt/senko/.venv/bin/senko interrupt
 /opt/senko/.venv/bin/senko microphone
 /opt/senko/.venv/bin/senko microphone on
 /opt/senko/.venv/bin/senko microphone off
@@ -41,7 +41,7 @@ instances can set `SENKO_SOCKET_PATH` to their private Unix socket. Every compon
 of the instance must use the same path; the CLI always controls its own UID's
 Desktop. No remote or network address is accepted.
 
-`senko send interrupt` emits the Desktop's local interruption event: playback
+`senko interrupt` emits the Desktop's local interruption event: playback
 stops, queued audio is cleared, and later chunks belonging to interrupted
 responses are discarded. New LLM responses can play normally. This also works
 with Core absent. An enabled microphone emits the same event once per recording

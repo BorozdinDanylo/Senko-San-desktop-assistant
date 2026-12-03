@@ -15,9 +15,6 @@ from senko_protocol.dbus import (
 app: typer.Typer = typer.Typer(
     name="senko", help="Senko-San desktop assistant CLI", no_args_is_help=True,
 )
-send_app: typer.Typer = typer.Typer(help="Send desktop events")
-app.add_typer(send_app, name="send")
-
 microphone_app: typer.Typer = typer.Typer(help="Control microphone")
 app.add_typer(microphone_app, name="microphone")
 
@@ -68,7 +65,7 @@ def microphone(
     typer.echo(f"Microphone: {'on' if result['enabled'] else 'off'}")
 
 
-@send_app.command()
+@app.command()
 def interrupt() -> None:
     """Stop desktop playback and discard the interrupted responses."""
     try:

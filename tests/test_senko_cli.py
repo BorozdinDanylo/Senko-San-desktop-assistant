@@ -39,16 +39,16 @@ class SenkoCliTests(unittest.TestCase):
         self.assertIn("Core is ready", result.output)
         call.assert_awaited_once_with("Status")
 
-    def test_send_interrupt(self) -> None:
+    def test_interrupt(self) -> None:
         with patch("senko_client.senko_cli.invoke", new_callable=AsyncMock) as call:
-            result: Result = CliRunner().invoke(app, ["send", "interrupt"])
+            result: Result = CliRunner().invoke(app, ["interrupt"])
         self.assertEqual(result.exit_code, 0, result.output)
         call.assert_awaited_once_with("Interrupt")
         self.assertIn("Playback interrupted", result.output)
 
     def test_interrupt_failure(self) -> None:
         with patch("senko_client.senko_cli.invoke", new_callable=AsyncMock, side_effect=TimeoutError("offline")):
-            result: Result = CliRunner().invoke(app, ["send", "interrupt"])
+            result: Result = CliRunner().invoke(app, ["interrupt"])
         self.assertEqual(result.exit_code, 1, result.output)
 
     def test_microphone_actions_and_read(self) -> None:
