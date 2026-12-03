@@ -51,3 +51,26 @@ microphone cannot trigger interruption. This does not cancel LLM/TTS generation.
 
 Core and Desktop must be updated together because reply audio now carries a
 response ID in the D-Bus signal.
+
+The desktop client also exports a `org.kde.StatusNotifierItem` on the user's
+**session bus**, independently of Senko's private IPC bus. It starts automatically
+with `python -m senko_client`; no extra process or Python dependency is needed.
+Waybar must have `"tray"` in its `modules-left`, `modules-center`, or
+`modules-right`. Run the desktop client in the graphical session with
+`DBUS_SESSION_BUS_ADDRESS` available (including in its systemd user environment).
+
+The original, theme-independent microphone icons indicate:
+
+- Green: microphone enabled and audio device active.
+- Red, crossed out: microphone disabled.
+- Yellow: enabled, waiting for the audio device to become available.
+
+Hover for a textual state. The tray observes the same local
+`Events.on_microphone_changed` hook that publishes the existing private D-Bus
+`MicrophoneChanged(enabled, active)` signal, so CLI and Core changes are reflected
+immediately. It reads the current state at startup, including changes made before
+the tray started. It is currently a status indicator; clicks have no action.
+The client retries a missing session bus and re-registers after a Waybar/watcher
+restart. An unavailable tray does not prevent microphone or private IPC use.
+
+Protocol reference: [StatusNotifierItem specification](https://specifications.freedesktop.org/status-notifier-item/latest-single/).
