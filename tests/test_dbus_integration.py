@@ -222,6 +222,37 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid.exception.type, "org.senko.Error.InvalidArgument")
         self.assertFalse(desktop.microphone.status)
 
+    async def test_cli_send_enqueues_text_on_core_without_desktop(self) -> None:
+        from core.components.queues import Queues as CoreQueues
+
+        core: CoreIPC = CoreIPC()
+        core.connection = BusClient(core.setup, core.cleanup, path=self.daemon.socket)
+        self.addAsyncCleanup(core.close)
+        core.start()
+        await core.connection.wait_ready(5)
+        queue: asyncio.Queue[str] = asyncio.Queue()
+        text: str = 'Привіт! Поясни "цей текст".\nДругий рядок.'
+        with patch.object(CoreQueues, "text_analiz", queue):
+            process: asyncio.subprocess.Process = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "senko_client.senko_cli", "send", text,
+                env={**os.environ, "SENKO_SOCKET_PATH": str(self.daemon.socket)},
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            stdout: bytes
+            stderr: bytes
+            stdout, stderr = await asyncio.wait_for(process.communicate(), 10)
+            self.assertEqual(process.returncode, 0, stderr.decode())
+            self.assertIn(b"Text sent", stdout)
+            self.assertEqual(await asyncio.wait_for(queue.get(), 2), text)
+            client: BusClient = await self.connect()
+            for invalid in ("", " \n", "я" * (MAX_PAYLOAD_SIZE // 2 + 1)):
+                with self.assertRaises(DBusError):
+                    await client.call(
+                        CORE_NAME, CORE_PATH, CORE_INTERFACE, "SubmitText",
+                        "s", [invalid], cancellable=True,
+                    )
+            self.assertTrue(queue.empty())
+
     async def test_actual_core_audio_adapter_full_output_and_bidirectional_rpc(self) -> None:
         core: CoreIPC = CoreIPC()
         core.connection = BusClient(core.setup, core.cleanup, path=self.daemon.socket)

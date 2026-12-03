@@ -8,6 +8,7 @@ from dbus_fast.service import method, signal
 import numpy as np
 
 from core.components.events import Events
+from core.components.queues import Queues
 from senko_protocol.const import MAX_AUDIO_SIZE
 from senko_protocol.dbus import (
     BusClient, OperationService, CORE_NAME, CORE_PATH, CORE_INTERFACE,
@@ -24,6 +25,17 @@ class CoreService(OperationService):
     @method()
     def Status(self) -> 's':
         return "ready"
+
+    @method()
+    async def SubmitText(self, operation: 's', deadline_ms: 'u', text: 's') -> 's':
+        async def receive() -> str:
+            if not text.strip():
+                raise DBusError("org.senko.Error.InvalidArgument", "Text must not be empty")
+            if len(text.encode("utf-8")) > MAX_PAYLOAD_SIZE:
+                raise DBusError("org.senko.Error.TooLarge", "Text exceeds the 16 MiB application limit")
+            await Queues.text_analiz.put(text)
+            return "Text accepted for processing"
+        return await self.perform(operation, deadline_ms, receive)
 
     @method()
     async def SubmitAudio(self, operation: 's', deadline_ms: 'u', data: 'ay') -> 's':
