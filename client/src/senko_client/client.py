@@ -1,6 +1,7 @@
 from audio import Microphone
 from audio.output import Player
 from senko_client.ipc import DesktopIPC
+from senko_client.tray import DesktopTray
 
 
 class Client:
@@ -9,14 +10,17 @@ class Client:
         self.player: Player = Player()
 
         self.senko: DesktopIPC = DesktopIPC(self.microphone)
+        self.tray: DesktopTray = DesktopTray(self.microphone)
 
 
     async def start(self) -> None:
         await self.microphone.start_streaming()
         await self.senko.start()
         self.player.start()
+        self.tray.start()
 
     async def stop(self) -> None:
+        await self.tray.stop()
         try:
             await self.microphone.stop_streaming()
         finally:
