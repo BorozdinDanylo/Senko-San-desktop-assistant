@@ -18,6 +18,10 @@ coding tasks through Codex.
 
 ## Production deployment
 
+For a fresh Linux installation, use the [system installer](deployment/INSTALL.md):
+it prepares `/opt/senko`, accounts, credentials and systemd services. It previews
+changes by default and refuses to overwrite an existing installation.
+
 For the root-owned `/opt/senko` installation, follow
 [the production upgrade instructions](deployment/README.md). Core runs as
 `Senka`, reads `/etc/senka/core.env` through systemd, and writes logs under
