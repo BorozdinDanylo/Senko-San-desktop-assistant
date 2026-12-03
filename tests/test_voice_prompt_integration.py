@@ -68,7 +68,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.01)
             history = client.call_args.kwargs['input']
             self.assertEqual(history[-1]['content'], 'Що далі?')
-            self.assertEqual(history[-2]['content'], 'Готово.')
+            self.assertEqual(history[-2]['content'], 'Готово. Деталі')
             self.assertTrue(any(item.get('type') == 'function_call_output' for item in history))
         finally:
             task.cancel()
