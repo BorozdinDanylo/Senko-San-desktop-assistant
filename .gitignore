@@ -4,6 +4,8 @@ __pycache__/
 /.venv/*
 /media/*
 /logs/*
+*.session
+*.session-journal
 /CODEX_ANALYSIS.txt
 /docs/*
 !/docs/SHUTDOWN.md

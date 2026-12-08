@@ -12,7 +12,7 @@ class RuntimeTool(Tool):
     async def set_mode(
         mode: Annotated[RuntimeMode, Field(description="Desired mode: active, silent, or sleep")],
     ) -> str:
-        """Change your work mode. Sleep keeps Codex running; its result wakes you in silent mode."""
+        """Change your work mode. Sleep is standby: incoming Telegram or Codex results wake you in silent mode."""
         requested: RuntimeMode = RuntimeMode(mode)
         ModeState.requested = requested
         return f"Runtime mode transition to {requested.value} requested; applies after this tool response is saved."

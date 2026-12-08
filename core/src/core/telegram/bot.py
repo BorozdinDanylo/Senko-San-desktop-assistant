@@ -1,0 +1,115 @@
+import asyncio
+from collections.abc import Awaitable, Callable
+import io
+import logging
+from typing import Any
+
+import httpx
+
+from core.telegram.config import TelegramConfig
+from core.telegram.inbox import TelegramInbox
+
+
+MAX_VOICE_BYTES: int = 20 * 1024 * 1024
+logger: logging.Logger = logging.getLogger(__name__)
+
+
+class TelegramBot:
+    def __init__(self, config: TelegramConfig, inbox: TelegramInbox, transcribe: Callable[[bytes], Awaitable[str]]) -> None:
+        self.config: TelegramConfig = config
+        self.inbox: TelegramInbox = inbox
+        self.transcribe: Callable[[bytes], Awaitable[str]] = transcribe
+        self.http: httpx.AsyncClient = httpx.AsyncClient(timeout=45)
+        self.bot_id: int | None = None
+        self.identity: str = config.bot_token.partition(":")[0]
+        self.offset_key: str = f"bot_offset:{self.identity}"
+
+    async def call(self, method: str, **parameters: Any) -> Any:
+        try:
+            response: httpx.Response = await self.http.post(
+                f"https://api.telegram.org/bot{self.config.bot_token}/{method}", json=parameters,
+            )
+            data: dict[str, Any] = response.json()
+            if not response.is_success or not data.get("ok"):
+                raise RuntimeError(f"Telegram Bot API {method} failed (status {response.status_code})")
+            return data["result"]
+        except httpx.HTTPError:
+            # HTTPX exception strings contain the URL, including the bot token.
+            raise RuntimeError(f"Telegram Bot API {method} connection failed") from None
+
+    def authorized(self, message: dict[str, Any]) -> bool:
+        return (
+            message.get("from", {}).get("id") == self.config.owner_id
+            and message.get("chat", {}).get("type") == "private"
+            and message.get("chat", {}).get("id") == self.config.owner_id
+        )
+
+    def receive(self, update: dict[str, Any]) -> None:
+        offset: int = update["update_id"] + 1
+        message: dict[str, Any] = update.get("message", {})
+        if self.authorized(message):
+            self.inbox.add(
+                "bot", f"{self.identity}:{update['update_id']}",
+                {**message, "_bot_id": self.identity}, offset, self.offset_key,
+            )
+        else:
+            self.inbox.set_offset(offset, self.offset_key)
+
+    async def run(self) -> None:
+        while True:
+            try:
+                if self.bot_id is None:
+                    self.bot_id = (await self.call("getMe"))["id"]
+                updates: list[dict[str, Any]] = await self.call(
+                    "getUpdates", offset=self.inbox.offset(self.offset_key), timeout=30, allowed_updates=["message"],
+                )
+                for update in updates:
+                    self.receive(update)
+            except Exception as error:
+                logger.warning("Telegram bot polling failed (%s); retrying", type(error).__name__)
+                await asyncio.sleep(5)
+
+    async def voice_text(self, voice: dict[str, Any]) -> str:
+        if voice.get("file_size", 0) > MAX_VOICE_BYTES:
+            return "[Voice message exceeds the 20 MiB download limit.]"
+        file: dict[str, Any] = await self.call("getFile", file_id=voice["file_id"])
+        audio: io.BytesIO = io.BytesIO()
+        try:
+            async with self.http.stream(
+                "GET", f"https://api.telegram.org/file/bot{self.config.bot_token}/{file['file_path']}",
+            ) as response:
+                if not response.is_success:
+                    raise RuntimeError("Telegram voice download failed")
+                async for chunk in response.aiter_bytes():
+                    if audio.tell() + len(chunk) > MAX_VOICE_BYTES:
+                        return "[Voice message exceeds the 20 MiB download limit.]"
+                    audio.write(chunk)
+        except httpx.HTTPError:
+            raise RuntimeError("Telegram voice download connection failed") from None
+        return await self.transcribe(audio.getvalue())
+
+    async def text(self, message: dict[str, Any]) -> str:
+        content: str = message.get("text") or message.get("caption") or ""
+        if "voice" in message:
+            content = "[Voice transcription]\n" + await self.voice_text(message["voice"])
+        if not content:
+            content = "[Non-text attachment received; this attachment type is not decoded.]"
+        return content
+
+    async def send(self, text: str, reply_to_message_id: int | None = None) -> list[int]:
+        if not self.config.bot_enabled:
+            raise RuntimeError("Telegram bot is not configured")
+        if not text.strip():
+            raise ValueError("Message text must not be empty")
+        ids: list[int] = []
+        # 2000 code points fit the 4096 UTF-16-unit limit even for astral characters.
+        for start in range(0, len(text), 2000):
+            parameters: dict[str, Any] = {"chat_id": self.config.owner_id, "text": text[start:start + 2000]}
+            if reply_to_message_id is not None:
+                parameters["reply_parameters"] = {"message_id": reply_to_message_id}
+            result: dict[str, Any] = await self.call("sendMessage", **parameters)
+            ids.append(result["message_id"])
+        return ids
+
+    async def close(self) -> None:
+        await self.http.aclose()

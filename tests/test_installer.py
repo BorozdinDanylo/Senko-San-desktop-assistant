@@ -31,9 +31,9 @@ class InstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             layout: Layout = Layout(Path(directory), Path(directory) / 'source')
             for path, text in (
-                (layout.source / '.env', 'OPENAI_API_KEY=checkout\nSENKO_SAN_API_KEY=fish\nSENKO_SAN_VOICE_ID=voice\nLOG_DIR=logs\nSENKO_SOCKET_PATH=/tmp/dev.sock\n'),
+                (layout.source / '.env', 'OPENAI_API_KEY=checkout\nSENKO_SAN_API_KEY=fish\nSENKO_SAN_VOICE_ID=voice\nTELEGRAM_BOT_TOKEN=checkout-bot\nTELEGRAM_OWNER_ID=42\nLOG_DIR=logs\nSENKO_SOCKET_PATH=/tmp/dev.sock\n'),
                 (layout.target / '.env', 'OPENAI_API_KEY=installed-dotenv\n'),
-                (layout.path('/etc/senka/core.env'), 'OPENAI_API_KEY="protected"\nEXTRA="keep$literal"\n'),
+                (layout.path('/etc/senka/core.env'), 'OPENAI_API_KEY="protected"\nTELEGRAM_BOT_TOKEN="protected-bot"\nEXTRA="keep$literal"\n'),
             ):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
@@ -44,6 +44,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(environment_values(output), {
                 'OPENAI_API_KEY': 'protected', 'SENKO_SAN_API_KEY': 'new-fish',
                 'SENKO_SAN_VOICE_ID': 'voice', 'EXTRA': 'keep$literal',
+                'TELEGRAM_BOT_TOKEN': 'protected-bot', 'TELEGRAM_OWNER_ID': '42',
             })
             prompts: str = str(prompt.call_args_list)
             self.assertIn('press Enter to keep', prompts)

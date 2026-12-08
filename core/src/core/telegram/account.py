@@ -1,0 +1,125 @@
+import asyncio
+import logging
+from typing import Any, TYPE_CHECKING
+
+from core.telegram.config import TelegramConfig
+from core.telegram.inbox import TelegramInbox
+
+if TYPE_CHECKING:
+    from telethon import TelegramClient
+
+
+logger: logging.Logger = logging.getLogger(__name__)
+
+
+class TelegramAccount:
+    def __init__(self, config: TelegramConfig, inbox: TelegramInbox) -> None:
+        self.config: TelegramConfig = config
+        self.inbox: TelegramInbox = inbox
+        self.client: TelegramClient | None = None
+        self.ready: bool = False
+        self.identity_ready: asyncio.Event = asyncio.Event()
+
+    async def receive(self, event: Any) -> None:
+        # Updates may arrive during connect/get_me. Hold them until identity is
+        # verified rather than dropping the first messages after reconnect.
+        if not self.ready:
+            await self.identity_ready.wait()
+        chat_id: int | None = event.chat_id
+        if not self.ready or event.out or chat_id is None:
+            return
+        if self.config.chat_ids and chat_id not in self.config.chat_ids:
+            return
+        bot_id_text: str = self.config.bot_token.partition(":")[0]
+        if bot_id_text.isdigit() and event.sender_id == int(bot_id_text):
+            return  # The separate bot transport already receives this conversation.
+        chat: Any = event.chat
+        sender: Any = event.sender
+        try:
+            chat = chat or await event.get_chat()
+            sender = sender or await event.get_sender()
+        except Exception as error:
+            # Missing/deleted entities must not discard the actual message.
+            logger.warning("Telegram sender metadata unavailable (%s)", type(error).__name__)
+        message: Any = event.message
+        payload: dict[str, Any] = {
+            "owner_id": self.config.owner_id,
+            "chat_id": chat_id,
+            "chat_type": "channel" if event.is_channel and not event.is_group else "group" if event.is_group else "private",
+            "chat_title": getattr(chat, "title", None) or self.display_name(chat),
+            "sender_id": event.sender_id,
+            "sender_name": self.display_name(sender),
+            "sender_username": getattr(sender, "username", None),
+            "author_signature": getattr(message, "post_author", None),
+            "message_id": message.id,
+            "text": message.raw_text or "[Non-text attachment received; attachment contents are not decoded.]",
+            "reply_to_message_id": getattr(message, "reply_to_msg_id", None),
+        }
+        self.inbox.add("account", f"{self.config.owner_id}:{chat_id}:{message.id}", payload)
+
+    @staticmethod
+    def display_name(entity: Any) -> str:
+        return (
+            getattr(entity, "title", None)
+            or " ".join(part for part in (getattr(entity, "first_name", None), getattr(entity, "last_name", None)) if part)
+            or getattr(entity, "username", None)
+            or "Unknown or hidden sender"
+        )
+
+    async def run(self) -> None:
+        from telethon import TelegramClient, events
+
+        if not self.config.api_id or not self.config.api_hash or not self.config.owner_id:
+            logger.warning("Telegram account needs API ID, API hash and owner ID")
+            return
+        if not self.config.session_path.exists():
+            logger.warning("Telegram account needs one-time authorization: python -m core.telegram.authorize")
+            return
+        self.config.session_path.chmod(0o600)
+        self.client = TelegramClient(str(self.config.session_path), self.config.api_id, self.config.api_hash, sequential_updates=True)
+        self.client.add_event_handler(self.receive, events.NewMessage(incoming=True))
+        try:
+            while True:
+                try:
+                    await self.client.connect()
+                    if not await self.client.is_user_authorized():
+                        logger.warning("Telegram account session is not authorized; run core.telegram.authorize")
+                        return
+                    me: Any = await self.client.get_me()
+                    if me.bot or me.id != self.config.owner_id:
+                        logger.error("Telegram account session does not match TELEGRAM_OWNER_ID")
+                        return
+                    self.ready = True
+                    self.identity_ready.set()
+                    await self.client.catch_up()
+                    await self.client.run_until_disconnected()
+                except Exception as error:
+                    logger.warning("Telegram account disconnected (%s); retrying", type(error).__name__)
+                finally:
+                    self.ready = False
+                    self.identity_ready.clear()
+                    await self.client.disconnect()
+                await asyncio.sleep(5)
+        finally:
+            self.ready = False
+            await self.client.disconnect()
+
+    def require_client(self, chat_id: int) -> TelegramClient:
+        if not self.ready or self.client is None:
+            raise RuntimeError("Telegram personal account is not connected or authorized")
+        if self.config.chat_ids and chat_id not in self.config.chat_ids:
+            raise PermissionError("Chat is outside TELEGRAM_ACCOUNT_CHAT_IDS")
+        return self.client
+
+    async def send(self, chat_id: int, text: str, reply_to_message_id: int | None) -> int:
+        client: TelegramClient = self.require_client(chat_id)
+        if not text.strip() or len(text.encode("utf-16-le")) // 2 > 4096:
+            raise ValueError("Message text must contain 1–4096 UTF-16 units; split longer messages")
+        message: Any = await client.send_message(chat_id, text, reply_to=reply_to_message_id, parse_mode=None)
+        return message.id
+
+    async def mark_read(self, chat_id: int, message_id: int) -> None:
+        client: TelegramClient = self.require_client(chat_id)
+        if message_id <= 0:
+            raise ValueError("A positive message ID is required")
+        await client.send_read_acknowledge(chat_id, max_id=message_id)

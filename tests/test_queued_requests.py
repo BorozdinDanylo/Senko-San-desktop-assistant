@@ -64,6 +64,27 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         NewMessage.clear()
         self.addCleanup(NewMessage.clear)
 
+    async def test_hosted_web_search_answers_without_local_tool_execution(self) -> None:
+        async def stream() -> AsyncIterator[Any]:
+            yield SimpleNamespace(
+                type="response.output_item.done",
+                item=SimpleNamespace(type="web_search_call", id="search", status="completed"),
+            )
+            yield SimpleNamespace(type="response.output_text.delta", delta="Знайшла актуальні дані.")
+
+        create: AsyncMock = AsyncMock(return_value=stream())
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        function_tool: dict[str, str] = {"type": "function", "name": "existing_tool"}
+        self.tools.tools_shamas = [function_tool]
+
+        await self.speaker.respond()
+
+        self.assertEqual(create.await_count, 1)
+        self.assertEqual(create.call_args.kwargs["tools"], [function_tool, {"type": "web_search"}])
+        self.assertEqual(self.tools.tools_shamas, [function_tool])
+        self.tools.execute.assert_not_awaited()
+        self.assertEqual(self.history.get()[-1]["content"], "Знайшла актуальні дані.")
+
     async def test_input_queued_during_generation_sees_complete_answer_without_playback(self) -> None:
         started: asyncio.Event = asyncio.Event()
         finish: asyncio.Event = asyncio.Event()

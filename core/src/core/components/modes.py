@@ -9,6 +9,7 @@ from typing import Any, TYPE_CHECKING
 
 from core.components.mode import ModeState
 from core.components.queues import Queues
+from core.components.incoming import IncomingMessage
 from senko_protocol.enum import RuntimeMode
 from senko_protocol.path import BASE_DIR
 
@@ -84,11 +85,11 @@ async def supervise_modes(runtime: Runtime) -> None:
                 job.cancel()
             await asyncio.gather(*jobs, return_exceptions=True)
             await runtime.voice.stop_talking()
-            notifications: list[str] = []
+            notifications: list[str | IncomingMessage] = []
             while not Queues.text_analiz.empty():
-                pending: str = Queues.text_analiz.get_nowait()
+                pending: str | IncomingMessage = Queues.text_analiz.get_nowait()
                 Queues.text_analiz.task_done()
-                if pending.startswith("[Background Codex Task"):
+                if isinstance(pending, IncomingMessage) or pending.startswith("[Background Codex Task"):
                     notifications.append(pending)
             for pending in notifications:
                 Queues.text_analiz.put_nowait(pending)
