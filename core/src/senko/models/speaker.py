@@ -124,7 +124,7 @@ class Speaker:
             stream: AsyncStream[ResponseStreamEvent] = await self.client.responses.create(
                 model=SENKO_MODEL_NAME,
                 input=messages,
-                tools=Tool.tools_shamas,
+                tools=[*Tool.tools_shamas, {"type": "web_search"}],
                 tool_choice="auto",
                 reasoning=SENKO_REASONING_MODE,
                 stream=True,
