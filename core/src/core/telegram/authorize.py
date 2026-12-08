@@ -76,7 +76,7 @@ async def authorize(*, qr: bool = False) -> None:
         if me.bot or me.id != config.owner_id:
             await client.log_out()
             raise ValueError("Logged-in account does not match TELEGRAM_OWNER_ID; session revoked")
-        print("Telegram account authorized. Enable TELEGRAM_ACCOUNT_ENABLED=true and restart Core.")
+        print("Telegram account authorized.")
     finally:
         await client.disconnect()
 
