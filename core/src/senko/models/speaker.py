@@ -20,6 +20,7 @@ from uuid import uuid4
 import asyncio
 import emoji
 from core.components.mode import ModeState
+from core.components.incoming import IncomingMessage
 from senko_protocol.enum import RuntimeMode
 
 
@@ -58,10 +59,17 @@ class Speaker:
     async def live(self) -> None:
         print("Senko-San is ready")
         while True:
-            text: str = await Queues.text_analiz.get()
+            text: str | IncomingMessage = await Queues.text_analiz.get()
             try:
                 await self.accept_input(text)
                 await self.respond()
+            except asyncio.CancelledError:
+                if isinstance(text, IncomingMessage):
+                    # Resume the interrupted turn after a mode transition, using
+                    # its already stored input instead of appending it twice.
+                    Queues.text_analiz.put_nowait(text)
+                    ModeState.background_pending += 1
+                raise
             finally:
                 Queues.text_analiz.task_done()
 
@@ -87,22 +95,45 @@ class Speaker:
             if not has_tools:
                 return
 
-    async def accept_input(self, text: str) -> None:
+    async def accept_input(self, text: str | IncomingMessage) -> None:
+        if isinstance(text, IncomingMessage):
+            accepting: asyncio.Task[None] = asyncio.create_task(self.accept_incoming(text))
+            try:
+                await asyncio.shield(accepting)
+            except asyncio.CancelledError:
+                # Finish the history transaction before the supervisor starts
+                # another worker or the Telegram inbox is closed.
+                await accepting
+                raise
+            return
+        await self.update_content("user", text)
         if text.startswith("[Background Codex Task"):
             ModeState.background_pending = max(0, ModeState.background_pending - 1)
-        await self.update_content("user", text)
+
+    async def accept_incoming(self, message: IncomingMessage) -> None:
+        if not message.stored:
+            await self.update_content("user", message.text)
+            if message.acknowledge is not None:
+                message.acknowledge()
+            message.stored = True
+        ModeState.background_pending = max(0, ModeState.background_pending - 1)
 
     async def accept_pending_inputs(self) -> bool:
         """Append queued input after saved tool outputs, before the next LLM call."""
         received: bool = False
         while True:
             try:
-                text: str = Queues.text_analiz.get_nowait()
+                text: str | IncomingMessage = Queues.text_analiz.get_nowait()
             except asyncio.QueueEmpty:
                 return received
             try:
                 await self.accept_input(text)
                 received = True
+            except asyncio.CancelledError:
+                if isinstance(text, IncomingMessage):
+                    Queues.text_analiz.put_nowait(text)
+                    ModeState.background_pending += 1
+                raise
             finally:
                 # The original queue item stays unfinished for the entire
                 # combined response, so join() still waits for the LLM/tools.

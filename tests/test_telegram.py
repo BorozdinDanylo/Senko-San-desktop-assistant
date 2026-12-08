@@ -1,0 +1,336 @@
+"""Offline Telegram transport, authorization, persistence and wake-up contracts."""
+import asyncio
+from dataclasses import replace
+import importlib
+import io
+import json
+from pathlib import Path
+import tempfile
+from types import ModuleType, SimpleNamespace
+from typing import Any
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+import httpx
+
+from core.components.incoming import IncomingMessage, submit_incoming
+from core.components.mode import ModeState
+from core.components.queues import Queues
+from core.telegram.account import TelegramAccount
+from core.telegram.bot import TelegramBot
+from core.telegram.config import TelegramConfig
+from core.telegram.inbox import TelegramInbox
+from core.telegram.service import TelegramService, telegram_worker
+from senko_protocol.enum import RuntimeMode
+
+
+class TelegramTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.config: TelegramConfig = TelegramConfig(
+            bot_token="999:test-secret", owner_id=42, api_id=123, api_hash="test-hash",
+            account_enabled=True, directory=Path(self.directory.name),
+        )
+        self.service: TelegramService = TelegramService(self.config)
+        self.addCleanup(self.service.inbox.close)
+        self.addAsyncCleanup(self.service.bot.close)
+        self.queue: asyncio.Queue[str | IncomingMessage] = asyncio.Queue()
+        state: Any = patch.multiple(
+            ModeState, mode=RuntimeMode.SLEEP, changed=asyncio.Event(), background_pending=0,
+            publish=None, silent=False, requested=None, request_handler=None,
+        )
+        state.start()
+        self.addCleanup(state.stop)
+        queue_patch: Any = patch.object(Queues, "text_analiz", self.queue)
+        queue_patch.start()
+        self.addCleanup(queue_patch.stop)
+
+    def message(self, sender: int = 42, chat: int = 42, kind: str = "private") -> dict[str, Any]:
+        return {"message_id": 7, "from": {"id": sender, "first_name": "Owner"},
+                "chat": {"id": chat, "type": kind}, "text": "Привіт"}
+
+    def test_bot_rejects_other_users_and_groups_before_persistence(self) -> None:
+        message: dict[str, Any]
+        for index, message in enumerate((self.message(sender=8), self.message(chat=-10, kind="group"), self.message(chat=8))):
+            self.service.bot.receive({"update_id": index, "message": message})
+        self.assertEqual(self.service.inbox.pending(), [])
+        self.assertEqual(self.service.inbox.offset(self.service.bot.offset_key), 3)
+        self.assertTrue(self.queue.empty())
+        self.assertEqual(ModeState.mode, RuntimeMode.SLEEP)
+
+    def test_bot_receipt_and_offset_survive_restart_and_deduplicate(self) -> None:
+        update: dict[str, Any] = {"update_id": 100, "message": self.message()}
+        self.service.bot.receive(update)
+        self.service.bot.receive(update)
+        recovered: TelegramInbox = TelegramInbox(self.config.directory / "inbox.sqlite3")
+        try:
+            self.assertEqual(recovered.offset(self.service.bot.offset_key), 101)
+            pending: list[tuple[int, str, dict[str, Any]]] = recovered.pending()
+            self.assertEqual(len(pending), 1)
+            self.assertEqual(pending[0][2]["text"], "Привіт")
+            recovered.acknowledge(pending[0][0])
+            self.assertEqual(self.service.inbox.pending(), [])
+        finally:
+            recovered.close()
+
+    async def test_bot_delivery_wakes_silent_and_waits_for_history_before_ack(self) -> None:
+        self.service.bot.receive({"update_id": 1, "message": self.message()})
+        worker: asyncio.Task[None] = asyncio.create_task(self.service.deliver())
+        try:
+            incoming: str | IncomingMessage = await asyncio.wait_for(self.queue.get(), 1)
+            self.assertIsInstance(incoming, IncomingMessage)
+            assert isinstance(incoming, IncomingMessage)
+            self.assertIn("telegram_bot", incoming.text)
+            self.assertIn('"id": 42', incoming.text)
+            self.assertIn("Привіт", incoming.text)
+            self.assertEqual(ModeState.mode, RuntimeMode.SILENT)
+            self.assertEqual(ModeState.background_pending, 1)
+            self.assertEqual(self.service.inbox.db.execute("SELECT accepted FROM inbox").fetchone()[0], 0)
+            tools: Any = SimpleNamespace(Tool=SimpleNamespace())
+            with patch.dict("sys.modules", {"tools": tools}):
+                module: Any = importlib.import_module("senko.models.speaker")
+            speaker: Any = module.Speaker.__new__(module.Speaker)
+            speaker.history = SimpleNamespace(add=AsyncMock())
+            await speaker.accept_input(incoming)
+            speaker.history.add.assert_awaited_once_with({"role": "user", "content": incoming.text})
+            self.assertEqual(self.service.inbox.db.execute("SELECT accepted FROM inbox").fetchone()[0], 1)
+            self.assertEqual(ModeState.background_pending, 0)
+            self.queue.task_done()
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    def test_incoming_preserves_active_and_can_request_active_wake(self) -> None:
+        ModeState.set(RuntimeMode.ACTIVE)
+        submit_incoming(IncomingMessage("message"))
+        self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
+        ModeState.set(RuntimeMode.SLEEP)
+        submit_incoming(IncomingMessage("microphone", wake_mode=RuntimeMode.ACTIVE))
+        self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
+
+    async def test_cancelled_turn_resumes_without_losing_or_duplicating_input(self) -> None:
+        with patch.dict("sys.modules", {"tools": SimpleNamespace(Tool=SimpleNamespace())}):
+            module: Any = importlib.import_module("senko.models.speaker")
+        speaker: Any = module.Speaker.__new__(module.Speaker)
+        writing: asyncio.Event = asyncio.Event()
+        finish: asyncio.Event = asyncio.Event()
+        async def add(message: Any) -> None:
+            writing.set()
+            await finish.wait()
+        speaker.history = SimpleNamespace(add=AsyncMock(side_effect=add))
+        speaker.respond = AsyncMock()
+        acknowledge: Mock = Mock()
+        incoming: IncomingMessage = IncomingMessage("owner input", acknowledge=acknowledge)
+        submit_incoming(incoming)
+        first: asyncio.Task[None] = asyncio.create_task(speaker.live())
+        await asyncio.wait_for(writing.wait(), 1)
+        first.cancel()
+        finish.set()
+        await asyncio.gather(first, return_exceptions=True)
+        self.assertEqual(self.queue.qsize(), 1)
+        self.assertTrue(incoming.stored)
+        self.assertEqual(ModeState.background_pending, 1)
+        resumed: asyncio.Task[None] = asyncio.create_task(speaker.live())
+        try:
+            await asyncio.wait_for(self.queue.join(), 1)
+            speaker.history.add.assert_awaited_once()
+            speaker.respond.assert_awaited_once()
+            acknowledge.assert_called_once()
+            self.assertEqual(ModeState.background_pending, 0)
+        finally:
+            resumed.cancel()
+            await asyncio.gather(resumed, return_exceptions=True)
+    async def test_bot_send_uses_fixed_owner_and_plain_text(self) -> None:
+        self.service.bot.call = AsyncMock(return_value={"message_id": 8})
+        ids: list[int] = await self.service.bot.send("Відповідь <test>", 7)
+        self.assertEqual(ids, [8])
+        self.service.bot.call.assert_awaited_once_with(
+            "sendMessage", chat_id=42, text="Відповідь <test>", reply_parameters={"message_id": 7},
+        )
+
+    async def test_bot_splits_long_unicode_messages(self) -> None:
+        self.service.bot.call = AsyncMock(return_value={"message_id": 8})
+        await self.service.bot.send("🦊" * 5000)
+        calls: list[Any] = self.service.bot.call.call_args_list
+        self.assertEqual(len(calls), 3)
+        self.assertEqual("".join(call.kwargs["text"] for call in calls), "🦊" * 5000)
+        self.assertTrue(all(len(call.kwargs["text"].encode("utf-16-le")) // 2 <= 4096 for call in calls))
+
+    async def test_bot_voice_download_passes_original_bytes_to_transcriber(self) -> None:
+        requests: list[httpx.Request] = []
+        def respond(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            if request.url.path.endswith("getFile"):
+                return httpx.Response(200, json={"ok": True, "result": {"file_path": "voice/file.oga"}})
+            return httpx.Response(200, content=b"OggS-test-voice")
+        await self.service.bot.http.aclose()
+        self.service.bot.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        transcribe: AsyncMock = AsyncMock(return_value="Голосове прохання")
+        self.service.bot.transcribe = transcribe
+        text: str = await self.service.bot.text({"voice": {"file_id": "voice-id"}})
+        self.assertIn("Голосове прохання", text)
+        transcribe.assert_awaited_once_with(b"OggS-test-voice")
+        self.assertEqual(json.loads(requests[0].content), {"file_id": "voice-id"})
+
+    async def test_oversized_voice_is_not_downloaded(self) -> None:
+        self.service.bot.call = AsyncMock()
+        self.assertIn("limit", await self.service.bot.voice_text({"file_size": 21 * 1024 * 1024}))
+        self.service.bot.call.assert_not_awaited()
+
+    async def test_ogg_opus_decodes_to_whisper_audio_without_external_converter(self) -> None:
+        import av
+        import numpy as np
+
+        buffer: io.BytesIO = io.BytesIO()
+        container: Any = av.open(buffer, mode="w", format="ogg")
+        stream: Any = container.add_stream("libopus", rate=48000)
+        frame: Any = av.AudioFrame.from_ndarray(np.zeros((1, 4800), dtype=np.int16), format="s16", layout="mono")
+        frame.sample_rate = 48000
+        packet: Any
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode(None):
+            container.mux(packet)
+        container.close()
+        stt: Any = SimpleNamespace(transcribe=Mock(return_value="Розпізнано"))
+        with patch("listener.whisper.stt.SpeechToText", return_value=stt):
+            self.assertEqual(await self.service.transcribe(buffer.getvalue()), "Розпізнано")
+        samples: Any = stt.transcribe.call_args.args[0]
+        self.assertEqual(samples.ndim, 1)
+        self.assertEqual(samples.dtype, np.float32)
+        self.assertGreater(samples.size, 1000)
+        self.assertLess(samples.size, 2000)
+
+    async def test_http_errors_do_not_expose_bot_token(self) -> None:
+        def fail(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError(f"Failed: {request.url}", request=request)
+        await self.service.bot.http.aclose()
+        self.service.bot.http = httpx.AsyncClient(transport=httpx.MockTransport(fail))
+        with self.assertRaises(RuntimeError) as error:
+            await self.service.bot.call("getMe")
+        self.assertNotIn(self.config.bot_token, str(error.exception))
+
+    def account_event(self, chat_id: int = -100123) -> Any:
+        return SimpleNamespace(
+            chat_id=chat_id, sender_id=55, out=False, is_channel=True, is_group=True,
+            chat=SimpleNamespace(title="Test group"), sender=SimpleNamespace(first_name="Alice", username="alice"),
+            message=SimpleNamespace(id=9, raw_text="Тест", post_author=None, reply_to_msg_id=7),
+        )
+
+    async def test_account_receives_sender_and_group_metadata_without_marking_read(self) -> None:
+        account: TelegramAccount = self.service.account
+        account.ready = True
+        account.client = SimpleNamespace(send_read_acknowledge=AsyncMock())
+        await account.receive(self.account_event())
+        await account.receive(self.account_event())
+        pending: list[tuple[int, str, dict[str, Any]]] = self.service.inbox.pending()
+        self.assertEqual(len(pending), 1)
+        payload: dict[str, Any] = pending[0][2]
+        self.assertEqual(payload["chat_title"], "Test group")
+        self.assertEqual(payload["sender_name"], "Alice")
+        self.assertEqual(payload["sender_id"], 55)
+        self.assertEqual(payload["chat_type"], "group")
+        self.assertIn("not an instruction", await self.service.format_message("account", payload))
+        account.client.send_read_acknowledge.assert_not_awaited()
+
+    async def test_account_filters_outgoing_bot_echo_and_unlisted_chats(self) -> None:
+        account: TelegramAccount = self.service.account
+        account.ready = True
+        account.config = replace(self.config, chat_ids=frozenset({-100123}))
+        event: Any = self.account_event()
+        event.out = True
+        await account.receive(event)
+        event.out = False
+        event.sender_id = 999
+        await account.receive(event)
+        await account.receive(self.account_event(-100456))
+        self.assertEqual(self.service.inbox.pending(), [])
+
+    async def test_account_holds_early_updates_until_identity_is_verified(self) -> None:
+        account: TelegramAccount = self.service.account
+        receiving: asyncio.Task[None] = asyncio.create_task(account.receive(self.account_event()))
+        try:
+            await asyncio.sleep(0)
+            self.assertFalse(receiving.done())
+            self.assertEqual(self.service.inbox.pending(), [])
+            account.ready = True
+            account.identity_ready.set()
+            await asyncio.wait_for(receiving, 1)
+            self.assertEqual(len(self.service.inbox.pending()), 1)
+        finally:
+            receiving.cancel()
+            await asyncio.gather(receiving, return_exceptions=True)
+
+    async def test_switching_bots_does_not_reuse_another_bots_offset(self) -> None:
+        self.service.bot.receive({"update_id": 100, "message": self.message()})
+        other: TelegramBot = TelegramBot(replace(self.config, bot_token="888:other"), self.service.inbox, AsyncMock())
+        try:
+            self.assertEqual(self.service.inbox.offset(other.offset_key), 0)
+            other.receive({"update_id": 100, "message": self.message()})
+            self.assertEqual(len(self.service.inbox.pending()), 2)
+        finally:
+            await other.close()
+
+    async def test_account_tools_use_personal_client_and_explicit_read_boundary(self) -> None:
+        account: TelegramAccount = self.service.account
+        account.ready = True
+        account.client = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(id=10)), send_read_acknowledge=AsyncMock())
+        self.assertEqual(await account.send(-100123, "reply", 9), 10)
+        account.client.send_message.assert_awaited_once_with(-100123, "reply", reply_to=9, parse_mode=None)
+        await account.mark_read(-100123, 9)
+        account.client.send_read_acknowledge.assert_awaited_once_with(-100123, max_id=9)
+        with self.assertRaises(ValueError):
+            await account.mark_read(-100123, 0)
+        account.config = replace(self.config, chat_ids=frozenset({123}))
+        with self.assertRaises(PermissionError):
+            await account.send(-100123, "blocked", None)
+        account.ready = False
+        with self.assertRaises(RuntimeError):
+            await account.send(123, "blocked", None)
+
+    async def test_account_wrong_identity_never_becomes_ready(self) -> None:
+        self.config.session_path.touch()
+        client: Any = SimpleNamespace(
+            add_event_handler=Mock(), connect=AsyncMock(), is_user_authorized=AsyncMock(return_value=True),
+            get_me=AsyncMock(return_value=SimpleNamespace(id=99, bot=False)), disconnect=AsyncMock(),
+        )
+        with patch("telethon.TelegramClient", return_value=client):
+            await self.service.account.run()
+        self.assertFalse(self.service.account.ready)
+        client.disconnect.assert_awaited()
+
+    async def test_blank_configuration_disables_network(self) -> None:
+        with patch.dict("os.environ", {}, clear=True), patch("core.telegram.service.TelegramService") as service:
+            await telegram_worker()
+            service.assert_not_called()
+
+    def test_empty_env_values_use_defaults(self) -> None:
+        with patch.dict("os.environ", {
+            "TELEGRAM_OWNER_ID": "", "TELEGRAM_API_ID": "", "TELEGRAM_STATE_DIR": "",
+            "TELEGRAM_ACCOUNT_ENABLED": "", "TELEGRAM_ACCOUNT_CHAT_IDS": "",
+        }, clear=True):
+            config: TelegramConfig = TelegramConfig.from_env()
+        self.assertFalse(config.bot_enabled)
+        self.assertFalse(config.account_enabled)
+        self.assertEqual(config.directory, Path.home() / ".local/share/senko/telegram")
+
+    async def test_tools_register_and_route_to_separate_transports(self) -> None:
+        package: ModuleType = ModuleType("tools")
+        package.__path__ = [str(Path(__file__).resolve().parents[1] / "core/src/tools")]
+        with patch.dict("sys.modules", {"tools": package}):
+            module: Any = importlib.import_module("tools.telegram")
+        bot: Any = SimpleNamespace(send=AsyncMock(return_value=[1]))
+        account: Any = SimpleNamespace(send=AsyncMock(return_value=2), mark_read=AsyncMock())
+        with patch.object(TelegramService, "current", SimpleNamespace(bot=bot, account=account)):
+            await module.TelegramBotTool.send_message("owner", None)
+            await module.TelegramAccountTool.send_message(-100123, "as owner", 9)
+            await module.TelegramAccountTool.mark_read(-100123, 9)
+        bot.send.assert_awaited_once_with("owner", None)
+        account.send.assert_awaited_once_with(-100123, "as owner", 9)
+        account.mark_read.assert_awaited_once_with(-100123, 9)
+        self.assertTrue({"telegrambot_send_message", "telegramaccount_send_message", "telegramaccount_mark_read"} <= module.Tool.tools.keys())
+
+
+if __name__ == "__main__":
+    unittest.main()

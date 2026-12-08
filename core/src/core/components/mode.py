@@ -23,8 +23,13 @@ class ModeState:
     @classmethod
     def wake_for_background(cls) -> None:
         cls.background_pending += 1
+        cls.wake_for_event()
+
+    @classmethod
+    def wake_for_event(cls, mode: RuntimeMode = RuntimeMode.SILENT) -> None:
+        """Wake from standby; preserve the mode of an already running assistant."""
         if cls.mode == RuntimeMode.SLEEP:
-            cls.set(RuntimeMode.SILENT)
+            cls.set(mode)
 
     @classmethod
     def set(cls, mode: RuntimeMode) -> None:

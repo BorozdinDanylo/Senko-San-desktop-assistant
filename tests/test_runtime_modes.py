@@ -16,6 +16,7 @@ from typer.testing import CliRunner, Result
 from core.components.mode import ModeState
 from core.components import modes
 from core.components.queues import Queues
+from core.components.incoming import IncomingMessage, submit_incoming
 from senko_client.ipc import DesktopIPC, DesktopService
 from senko_client.senko_cli import app
 from senko_client.tray import mode_pixmaps, microphone_pixmaps
@@ -252,6 +253,31 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(supervisor, return_exceptions=True)
             self.assertEqual(running, set())
             runtime.senko.history.load.assert_awaited_once()
+
+    async def test_supervisor_retains_telegram_during_sleep_wake_transition(self) -> None:
+        async def idle() -> None:
+            await asyncio.Event().wait()
+        runtime: Any = SimpleNamespace(
+            senko=SimpleNamespace(history=SimpleNamespace(load=AsyncMock()), update_content=AsyncMock(), live=idle),
+            voice=SimpleNamespace(stop_talking=AsyncMock()), stt=None,
+        )
+        with patch.object(modes, "silent_tasks", idle):
+            supervisor: asyncio.Task[None] = asyncio.create_task(modes.supervise_modes(runtime))
+            try:
+                await until(lambda: runtime.senko.update_content.await_count == 1)
+                incoming: IncomingMessage = IncomingMessage("Telegram wake-up")
+                submit_incoming(incoming)
+                await until(lambda: runtime.senko.update_content.await_count == 2)
+                ModeState.set(RuntimeMode.SLEEP)
+                await until(lambda: runtime.senko.update_content.await_count == 3)
+                ModeState.wake_for_event()
+                await until(lambda: runtime.senko.update_content.await_count == 4)
+                self.assertEqual(ModeState.mode, RuntimeMode.SILENT)
+                self.assertIs(Queues.text_analiz.get_nowait(), incoming)
+                Queues.text_analiz.task_done()
+            finally:
+                supervisor.cancel()
+                await asyncio.gather(supervisor, return_exceptions=True)
 
     async def test_silent_initializes_store_waits_for_idle_and_does_not_repeat_unchanged_work(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

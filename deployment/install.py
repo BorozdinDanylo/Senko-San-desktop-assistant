@@ -24,6 +24,10 @@ PAYLOAD: tuple[str, ...] = (
     'deployment', 'skills', 'scripts', 'senko_prompt.md',
 )
 KEYS: tuple[str, ...] = ('OPENAI_API_KEY', 'SENKO_SAN_API_KEY', 'SENKO_SAN_VOICE_ID')
+TELEGRAM_KEYS: tuple[str, ...] = (
+    'TELEGRAM_BOT_TOKEN', 'TELEGRAM_OWNER_ID', 'TELEGRAM_API_ID', 'TELEGRAM_API_HASH',
+    'TELEGRAM_ACCOUNT_ENABLED', 'TELEGRAM_ACCOUNT_CHAT_IDS', 'TELEGRAM_STATE_DIR',
+)
 SYSTEM_UNITS: tuple[str, ...] = ('senko-bus.service', 'senka-core.service')
 CLIENT_UNIT: str = 'senka-client.service'
 
@@ -92,7 +96,7 @@ def collect_credentials(layout: Layout) -> str:
     values: dict[str, str] = {}
     # Installed protected configuration wins over legacy and checkout defaults.
     for source in (layout.source / '.env', layout.target / '.env'):
-        values.update({key: value for key, value in environment_values(source).items() if key in KEYS})
+        values.update({key: value for key, value in environment_values(source).items() if key in (*KEYS, *TELEGRAM_KEYS)})
     values.update(environment_values(layout.path('/etc/senka/core.env')))
     for key in KEYS:
         suffix: str = ' (key detected in existing environment; press Enter to keep): ' if values.get(key) else ': '

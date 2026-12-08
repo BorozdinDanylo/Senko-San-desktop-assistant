@@ -97,6 +97,62 @@ To install the CLI launcher for your source checkout, see
 [the CLI instructions](client/README.md). `senko status` invokes Core's registered
 procedure. Microphone commands invoke Desktop directly and work without Core.
 
+## Telegram
+
+Two independent integrations are optional. Empty Telegram fields in `.env` leave
+both disabled. Restart Core after editing configuration. The installer imports
+these fields into `/etc/senka/core.env`; existing protected values take precedence.
+
+For the private bot, fill `TELEGRAM_BOT_TOKEN` (from BotFather) and
+`TELEGRAM_OWNER_ID` (your positive numeric user ID). Start a conversation with the
+bot from that account. Only private messages from that exact user are accepted;
+messages from groups and other users are ignored before transcription or LLM use.
+Senko receives text and voice transcriptions and replies with
+`telegrambot_send_message`. The same tool can send you proactive updates when you
+ask for them; its recipient cannot be changed by the model.
+
+Voice files are downloaded with a 20 MiB limit and decoded from OGG/Opus using
+Faster Whisper's PyAV decoder. Recognition uses the existing local Ukrainian
+Whisper model and requires the same model cache and CUDA setup as microphone
+input. Other attachment types are reported without decoding their contents.
+
+For your personal account, also fill `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`
+from [Telegram API development tools](https://my.telegram.org). Stop Core and run
+the one-time interactive login as the same Linux user, with the same environment
+and state directory as Core:
+
+```bash
+uv run python -m core.telegram.authorize
+```
+
+Enter your phone number, login code and 2FA password in that terminal when asked.
+The command verifies that the logged-in user matches `TELEGRAM_OWNER_ID`.
+Then set `TELEGRAM_ACCOUNT_ENABLED=true` and restart Core. Runtime startup never
+prompts for login. The bot works independently without this account login.
+
+`TELEGRAM_ACCOUNT_CHAT_IDS` optionally limits personal-account receiving, sending
+and marking read to comma-separated numeric chat IDs. Blank allows incoming
+messages from all accessible chats. Incoming notifications include sender, chat,
+message and reply IDs. Hidden authors remain unidentified. Correspondence is
+treated as third-party data; sending as you requires your authorization.
+`telegramaccount_send_message` sends plain text from your account;
+`telegramaccount_mark_read` marks messages read through an explicit message ID.
+Receiving notifications does not automatically mark them read. Messages from
+your separate bot are excluded from account notifications to avoid duplicates.
+
+Both receivers stay available during sleep and wake Senko in silent mode.
+An already active assistant keeps its current mode. Incoming messages are stored
+in a local SQLite inbox before delivery, deduplicated and retained across mode
+changes until added to conversation history. The Bot API offset is saved with
+the received message. A crash between history storage and inbox acknowledgement
+can replay a message; sending messages is not an exactly-once operation. Updates
+that Telegram no longer retains cannot be recovered by the local inbox.
+
+`TELEGRAM_STATE_DIR` defaults to `~/.local/share/senko/telegram`. It contains
+the private `account.session` and `inbox.sqlite3` files. Keep this directory private:
+the session grants account access and the inbox contains correspondence. It is
+separate from `.env` and must belong to the Linux user running Core.
+
 ## Project layout
 
 | Directory | Responsibility |
