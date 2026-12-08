@@ -104,8 +104,9 @@ class DesktopIPC:
         self.service = DesktopService(self.microphone, self.connection)
         bus.export(DESKTOP_PATH, self.service)
         # Static public introspection lets Desktop subscribe before Core exists.
-        node: str = f'''<node><interface name="{CORE_INTERFACE}"><signal name="ModeChanged"><arg type="s"/></signal><signal name="AudioOutput"><arg type="s"/><arg type="ay"/></signal><signal name="ResponseStarted"><arg type="s"/></signal></interface></node>'''
+        node: str = f'''<node><interface name="{CORE_INTERFACE}"><signal name="VoicePhase"><arg type="s"/><arg type="s"/></signal><signal name="ModeChanged"><arg type="s"/></signal><signal name="AudioOutput"><arg type="s"/><arg type="ay"/></signal><signal name="ResponseStarted"><arg type="s"/></signal></interface></node>'''
         interface: Any = bus.get_proxy_object(CORE_NAME, CORE_PATH, node).get_interface(CORE_INTERFACE)
+        interface.on_voice_phase(self.voice_phase)
         interface.on_mode_changed(self.mode_notified)
         interface.on_audio_output(self.receive_audio)
         interface.on_response_started(self.player.response_started)
@@ -164,6 +165,10 @@ class DesktopIPC:
                 await self.apply_mode(RuntimeMode.SLEEP)
             await self.mode_wakeup.wait()
 
+    def voice_phase(self, response_id: str, phase: str) -> None:
+        if response_id not in self.player.interrupted_ids:
+            asyncio.create_task(Events.on_voice_phase.emit(response_id, phase))
+
     def receive_audio(self, response_id: str, data: bytes) -> None:
         if self.mode == RuntimeMode.ACTIVE and len(data) <= MAX_PAYLOAD_SIZE:
             self.player.receive_audio(response_id, data)
@@ -178,12 +183,14 @@ class DesktopIPC:
         if audio.nbytes > MAX_AUDIO_SIZE:
             logging.getLogger(__name__).warning("Audio exceeds the 10 MiB input limit")
             return
+        await Events.on_voice_phase.emit("", "processing")
         try:
             await self.connection.call(
                 CORE_NAME, CORE_PATH, CORE_INTERFACE, "SubmitAudio", "ay",
                 [audio.astype("<f4", copy=False).tobytes()], cancellable=True,
             )
         except (DBusError, OSError, EOFError, TimeoutError) as error:
+            await Events.on_voice_phase.emit("", "idle")
             logging.getLogger(__name__).warning("Audio submission failed: %s", error)
 
     async def start(self) -> None:

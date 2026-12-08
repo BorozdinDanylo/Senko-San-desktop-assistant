@@ -80,3 +80,20 @@ The client retries a missing session bus and re-registers after a Waybar/watcher
 restart. An unavailable tray does not prevent microphone or private IPC use.
 
 Protocol reference: [StatusNotifierItem specification](https://specifications.freedesktop.org/status-notifier-item/latest-single/).
+
+### Tray voice feedback and volume
+
+The hourglass marks submitted microphone audio waiting for the first speech
+sentence. An amber speaker marks speech preparation; a green speaker marks
+desktop playback. Playback completion or interruption restores the current
+microphone/mode icon. The tooltip retains the latest input-to-first-sentence
+and sentence-to-playback timings until the next microphone submission. The
+second interval includes TTS queueing, Fish Audio conversion, transfer, and
+local playback startup; it does not measure physical speaker latency. Core
+logs `Fish Audio conversion response=… duration=…s` separately for each conversion.
+
+Scroll vertically over the tray icon to change Senko's voice volume by 5% per
+event, from 0% to 200% (100% is the original level). A number replaces the icon
+until one second after the last scroll, then the current state returns. Volume
+changes apply during playback and affect only Senko; gain above 100% is clipped
+to the valid sample range. The setting lasts for the desktop process lifetime.

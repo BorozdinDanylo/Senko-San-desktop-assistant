@@ -1,4 +1,4 @@
-from core.components import Queues
+from core.components import Queues, Events
 from faster_whisper import WhisperModel
 from senko_protocol.typing import AudioArray
 import asyncio
@@ -33,5 +33,7 @@ class SpeechToText:
                 if text:
                     print(text)
                     await Queues.text_analiz.put(text)
+                else:
+                    await Events.on_voice_phase.emit("", "idle")
             finally:
                 Queues.audio_queue.task_done()

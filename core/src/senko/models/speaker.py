@@ -151,6 +151,7 @@ class Speaker:
         output_items: list[ResponseInputItemParam] = []
         pending_text: str = ""
         buffer: str = ""
+        speech_started: bool = False
         try:
             stream: AsyncStream[ResponseStreamEvent] = await self.client.responses.create(
                 model=SENKO_MODEL_NAME,
@@ -169,6 +170,9 @@ class Speaker:
                             pending_text += delta_event.delta
                             buffer += emoji.replace_emoji(delta_event.delta)
                             if any(char in buffer for char in ".!?…"):
+                                if not speech_started and not ModeState.silent:
+                                    await Events.on_voice_phase.emit(response_id, "synthesizing")
+                                    speech_started = True
                                 await self.speech_chunk(response_id, buffer)
                                 buffer = ""
 
@@ -194,7 +198,11 @@ class Speaker:
                 await closer()
 
             if buffer:
+                if not speech_started and not ModeState.silent:
+                    await Events.on_voice_phase.emit(response_id, "synthesizing")
                 await self.speech_chunk(response_id, buffer)
+            elif not speech_started and not ModeState.silent:
+                await Events.on_voice_phase.emit(response_id, "idle")
             if pending_text:
                 output_items.append(EasyInputMessageParam(role="assistant", content=pending_text))
 
