@@ -24,6 +24,13 @@ PAYLOAD: tuple[str, ...] = (
     'deployment', 'skills', 'scripts', 'senko_prompt.md',
 )
 KEYS: tuple[str, ...] = ('OPENAI_API_KEY', 'SENKO_SAN_API_KEY', 'SENKO_SAN_VOICE_ID')
+TELEGRAM_CREDENTIAL_KEYS: tuple[str, ...] = (
+    'TELEGRAM_BOT_TOKEN', 'TELEGRAM_OWNER_ID', 'TELEGRAM_API_ID', 'TELEGRAM_API_HASH',
+)
+TELEGRAM_KEYS: tuple[str, ...] = (
+    *TELEGRAM_CREDENTIAL_KEYS,
+    'TELEGRAM_ACCOUNT_ENABLED', 'TELEGRAM_ACCOUNT_CHAT_IDS', 'TELEGRAM_STATE_DIR',
+)
 SYSTEM_UNITS: tuple[str, ...] = ('senko-bus.service', 'senka-core.service')
 CLIENT_UNIT: str = 'senka-client.service'
 
@@ -74,7 +81,24 @@ def environment_values(source: Path) -> dict[str, str]:
     return values
 
 
+def telegram_account_configured(values: dict[str, str]) -> bool:
+    owner: str = values.get('TELEGRAM_OWNER_ID', '').strip()
+    api_id: str = values.get('TELEGRAM_API_ID', '').strip()
+    api_hash: str = values.get('TELEGRAM_API_HASH', '').strip()
+    if values.get('TELEGRAM_BOT_TOKEN', '').strip() and not owner:
+        raise ValueError('TELEGRAM_BOT_TOKEN requires TELEGRAM_OWNER_ID')
+    enabled: bool = values.get('TELEGRAM_ACCOUNT_ENABLED', '').strip().lower() in {'1', 'true', 'yes'}
+    if (api_id or api_hash or enabled) and not (owner and api_id and api_hash):
+        raise ValueError('Telegram account requires TELEGRAM_OWNER_ID, TELEGRAM_API_ID and TELEGRAM_API_HASH')
+    for key in ('TELEGRAM_OWNER_ID', 'TELEGRAM_API_ID'):
+        value: str = values.get(key, '').strip()
+        if value and (not value.isascii() or not value.isdecimal() or int(value) <= 0):
+            raise ValueError(f'{key} must be a positive numeric ID; value hidden')
+    return bool(owner and api_id and api_hash)
+
+
 def credential_text(values: dict[str, str]) -> str:
+    telegram_account_configured(values)
     lines: list[str] = []
     for key, value in values.items():
         if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key):
@@ -92,13 +116,16 @@ def collect_credentials(layout: Layout) -> str:
     values: dict[str, str] = {}
     # Installed protected configuration wins over legacy and checkout defaults.
     for source in (layout.source / '.env', layout.target / '.env'):
-        values.update({key: value for key, value in environment_values(source).items() if key in KEYS})
+        values.update({key: value for key, value in environment_values(source).items() if key in (*KEYS, *TELEGRAM_KEYS)})
     values.update(environment_values(layout.path('/etc/senka/core.env')))
-    for key in KEYS:
+    print('Telegram settings are optional; leave their fields empty to skip an unconfigured integration.')
+    for key in (*KEYS, *TELEGRAM_CREDENTIAL_KEYS):
         suffix: str = ' (key detected in existing environment; press Enter to keep): ' if values.get(key) else ': '
         replacement: str = getpass.getpass(key + suffix)
         if replacement:
             values[key] = replacement
+    if telegram_account_configured(values):
+        values['TELEGRAM_ACCOUNT_ENABLED'] = 'true'
     return credential_text(values)
 
 
@@ -228,6 +255,34 @@ def desktop_uids(layout: Layout, desktop_uid: int) -> list[int]:
     return sorted(uids)
 
 
+def configure_telegram(layout: Layout, core: pwd.struct_passwd) -> None:
+    values: dict[str, str] = environment_values(layout.path('/etc/senka/core.env'))
+    if not telegram_account_configured(values):
+        return
+    home: Path = layout.path('/home/Senka')
+    configured: str = values.get('TELEGRAM_STATE_DIR', '').strip()
+    directory: Path
+    if not configured:
+        directory = home / '.local/share/senko/telegram'
+    elif configured == '~' or configured.startswith('~/'):
+        directory = home / configured[2:]
+    elif configured.startswith('~'):
+        raise ValueError('TELEGRAM_STATE_DIR must use an absolute path, a relative path, or ~/')
+    else:
+        path: Path = Path(configured)
+        directory = layout.path(str(path)) if path.is_absolute() else layout.target / path
+    owned_directory(directory, core.pw_uid, core.pw_gid, 0o700)
+    environment: dict[str, str] = {
+        **os.environ,
+        **{key: values.get(key, '') for key in TELEGRAM_KEYS},
+        'HOME': str(home),
+        'TELEGRAM_STATE_DIR': str(directory),
+    }
+    print('Checking Telegram account authorization as Senka; a QR code appears only if login is needed.')
+    run(['runuser', '-u', 'Senka', '--', str(layout.target / '.venv/bin/python'),
+         '-m', 'core.telegram.authorize', '--qr'], env=environment, cwd=layout.target)
+
+
 def install(desktop_user: str, credentials: str, layout: Layout) -> None:
     preflight(desktop_user, layout)
     desktop: pwd.struct_passwd = pwd.getpwnam(desktop_user)
@@ -292,6 +347,7 @@ def install(desktop_user: str, credentials: str, layout: Layout) -> None:
     write_config(layout.path('/etc/senko-bus/core.env'),
                  f'SENKO_DESKTOP_UID={desktop.pw_uid}\nSENKO_SOCKET_PATH=/run/senko/senko.sock\n', core.pw_gid, backup)
     write_config(layout.path('/etc/senka/core.env'), credentials, 0, backup)
+    configure_telegram(layout, core)
     for directory in ('/etc/systemd/system', '/etc/systemd/user'):
         layout.path(directory).mkdir(parents=True, exist_ok=True)
     for unit in SYSTEM_UNITS:

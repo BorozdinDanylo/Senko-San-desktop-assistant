@@ -1,6 +1,7 @@
 from senko_protocol.meta import SingletonMeta
 from senko_protocol.typing import AudioArray
-from senko_client.components import Queues
+from senko_client.components import Queues, Events
+import numpy as np
 import soundfile as sf
 import sounddevice as sd
 import asyncio
@@ -14,6 +15,8 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 class Player(metaclass=SingletonMeta):
     def __init__(self) -> None:
+        self.volume: int = 100
+        self.stream: sd.OutputStream | None = None
         self.response_ids: set[str] = set()
         self.interrupted_ids: set[str] = set()
         self.playing: asyncio.Task[None] | None = None
@@ -41,9 +44,25 @@ class Player(metaclass=SingletonMeta):
 
                 async with _lock:
                     if response_id not in self.interrupted_ids:
-                        sd.play(audio, samplerate)
-                        stream: sd.OutputStream = sd.get_stream()
+                        position: int = 0
+                        samples: AudioArray = audio.reshape(-1, 1) if audio.ndim == 1 else audio
+
+                        def render(outdata: AudioArray, frames: int, timing: object, status: object) -> None:
+                            nonlocal position
+                            count: int = min(frames, len(samples) - position)
+                            outdata.fill(0)
+                            outdata[:count] = np.clip(samples[position:position + count] * (self.volume / 100), -1, 1)
+                            position += count
+                            if count < frames:
+                                raise sd.CallbackStop
+
+                        stream: sd.OutputStream = sd.OutputStream(
+                            samplerate=samplerate, channels=samples.shape[1], dtype="float32", callback=render,
+                        )
+                        self.stream = stream
                         try:
+                            stream.start()
+                            await Events.on_voice_phase.emit(response_id, "playing")
                             # sd.wait() closes the stream. Running it in a thread
                             # races sd.stop() during interruption and can deadlock
                             # PortAudio. All stream operations stay on this loop.
@@ -51,11 +70,15 @@ class Player(metaclass=SingletonMeta):
                                 await asyncio.sleep(0.01)
                         finally:
                             if not stream.closed:
-                                sd.stop()
+                                stream.stop()
+                                stream.close()
+                            self.stream = None
             except (sd.PortAudioError, sf.LibsndfileError, OSError, ValueError):
                 logger.exception("Cannot play audio for response %s", response_id)
             finally:
                 Queues.audio_queue.task_done()
+                if Queues.audio_queue.empty() and response_id not in self.interrupted_ids:
+                    await Events.on_voice_phase.emit(response_id, "idle")
 
     async def interrupt(self) -> None:
         self.interrupted_ids.update(self.response_ids)
@@ -66,6 +89,8 @@ class Player(metaclass=SingletonMeta):
         except asyncio.QueueEmpty:
             pass
         finally:
+            if self.stream is not None:
+                self.stream.abort()
             sd.stop()
 
     def start(self) -> None:
@@ -73,6 +98,8 @@ class Player(metaclass=SingletonMeta):
             self.playing = asyncio.create_task(self.play_audio())
 
     async def stop(self) -> None:
+        if self.stream is not None:
+            self.stream.abort()
         sd.stop()
 
         if self.playing is None:

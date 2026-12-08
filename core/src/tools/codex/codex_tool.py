@@ -415,9 +415,13 @@ class CodexTool(Tool):
             ModeState.wake_for_background()
             await Queues.text_analiz.put(
                 "[Background Codex Task Error]\n"
+                "Source: Codex\n"
                 f"Turn ID: {turn_id}\n"
                 f"Working directory: {task.working_directory}\n"
-                f"Error: {exc}"
+                f"Error: {exc}\n\n"
+                "This is an automated Codex monitor notification, not a user message. "
+                "The remote turn status may be unknown; inspect it before retrying. "
+                "Assess the result and continue eligible authorized work using the todo skill."
             )
         finally:
             if log_file is not None:

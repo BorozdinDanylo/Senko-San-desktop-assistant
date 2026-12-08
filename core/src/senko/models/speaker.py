@@ -20,6 +20,7 @@ from uuid import uuid4
 import asyncio
 import emoji
 from core.components.mode import ModeState
+from core.components.incoming import IncomingMessage
 from senko_protocol.enum import RuntimeMode
 
 
@@ -58,55 +59,68 @@ class Speaker:
     async def live(self) -> None:
         print("Senko-San is ready")
         while True:
-            text: str = await Queues.text_analiz.get()
+            text: str | IncomingMessage = await Queues.text_analiz.get()
+            ModeState.input_generation += 1
+            if isinstance(text, str) and text.startswith("[Background Codex Task"):
+                text = IncomingMessage(text=text)
             try:
                 await self.accept_input(text)
                 await self.respond()
+            except asyncio.CancelledError:
+                if isinstance(text, IncomingMessage):
+                    # Resume the interrupted turn after a mode transition, using
+                    # its already stored input instead of appending it twice.
+                    Queues.text_analiz.put_nowait(text)
+                    ModeState.background_pending += 1
+                raise
             finally:
                 Queues.text_analiz.task_done()
 
     async def respond(self) -> None:
-        """Reassess tool results together with any input received during this round."""
+        """Let queued input revise the plan after the current tool has finished."""
         while True:
             has_tools: bool = await self.generate_response()
-            await self.history.open_new_chunk()
-            if has_tools and await self.accept_pending_inputs():
-                # A mode requested from the old context must be reconsidered with
-                # the user's new information before it can suspend this worker.
+            if has_tools and not Queues.text_analiz.empty():
+                # Persist tool results in the old chunk. The live loop will take
+                # the next input into a new chunk before asking the model again.
+                await self.history.open_new_chunk()
                 ModeState.requested = None
-            if ModeState.requested is not None:
-                requested: RuntimeMode = ModeState.requested
-                ModeState.requested = None
-                if requested == RuntimeMode.SLEEP and ModeState.background_pending:
-                    requested = RuntimeMode.SILENT
-                if requested != ModeState.mode:
-                    previous: RuntimeMode = ModeState.mode
-                    await ModeState.request(requested)
-                    if ModeState.mode != previous:
-                        await asyncio.Event().wait()  # Wait for cancellation by the mode supervisor.
-            if not has_tools:
                 return
+            if not has_tools:
+                break
+        await self.history.open_new_chunk()
+        if ModeState.requested is not None:
+            requested: RuntimeMode = ModeState.requested
+            ModeState.requested = None
+            if not Queues.text_analiz.empty():
+                # Process newer input before applying a decision from older context.
+                return
+            if requested == RuntimeMode.SLEEP and ModeState.background_pending:
+                requested = RuntimeMode.SILENT
+            await ModeState.request(requested)
 
-    async def accept_input(self, text: str) -> None:
+    async def accept_input(self, text: str | IncomingMessage) -> None:
+        if isinstance(text, IncomingMessage):
+            accepting: asyncio.Task[None] = asyncio.create_task(self.accept_incoming(text))
+            try:
+                await asyncio.shield(accepting)
+            except asyncio.CancelledError:
+                # Finish the history transaction before the supervisor starts
+                # another worker or the Telegram inbox is closed.
+                await accepting
+                raise
+            return
+        await self.update_content("user", text)
         if text.startswith("[Background Codex Task"):
             ModeState.background_pending = max(0, ModeState.background_pending - 1)
-        await self.update_content("user", text)
 
-    async def accept_pending_inputs(self) -> bool:
-        """Append queued input after saved tool outputs, before the next LLM call."""
-        received: bool = False
-        while True:
-            try:
-                text: str = Queues.text_analiz.get_nowait()
-            except asyncio.QueueEmpty:
-                return received
-            try:
-                await self.accept_input(text)
-                received = True
-            finally:
-                # The original queue item stays unfinished for the entire
-                # combined response, so join() still waits for the LLM/tools.
-                Queues.text_analiz.task_done()
+    async def accept_incoming(self, message: IncomingMessage) -> None:
+        if not message.stored:
+            await self.update_content("user", message.text)
+            if message.acknowledge is not None:
+                message.acknowledge()
+            message.stored = True
+        ModeState.background_pending = max(0, ModeState.background_pending - 1)
 
     async def generate_response(self) -> bool:
         messages: list[ResponseInputItemParam] = self.history.get()
@@ -120,11 +134,12 @@ class Speaker:
         output_items: list[ResponseInputItemParam] = []
         pending_text: str = ""
         buffer: str = ""
+        speech_started: bool = False
         try:
             stream: AsyncStream[ResponseStreamEvent] = await self.client.responses.create(
                 model=SENKO_MODEL_NAME,
                 input=messages,
-                tools=Tool.tools_shamas,
+                tools=[*Tool.tools_shamas, {"type": "web_search"}],
                 tool_choice="auto",
                 reasoning=SENKO_REASONING_MODE,
                 stream=True,
@@ -138,6 +153,9 @@ class Speaker:
                             pending_text += delta_event.delta
                             buffer += emoji.replace_emoji(delta_event.delta)
                             if any(char in buffer for char in ".!?…"):
+                                if not speech_started and not ModeState.silent:
+                                    await Events.on_voice_phase.emit(response_id, "synthesizing")
+                                    speech_started = True
                                 await self.speech_chunk(response_id, buffer)
                                 buffer = ""
 
@@ -163,7 +181,11 @@ class Speaker:
                 await closer()
 
             if buffer:
+                if not speech_started and not ModeState.silent:
+                    await Events.on_voice_phase.emit(response_id, "synthesizing")
                 await self.speech_chunk(response_id, buffer)
+            elif not speech_started and not ModeState.silent:
+                await Events.on_voice_phase.emit(response_id, "idle")
             if pending_text:
                 output_items.append(EasyInputMessageParam(role="assistant", content=pending_text))
 
@@ -177,7 +199,15 @@ class Speaker:
             # erase a successful earlier result or leave its call unanswered.
             call: ResponseFunctionToolCall
             for call in tool_calls:
-                result: FunctionCallOutput = await Tool.execute(call)
+                if not Queues.text_analiz.empty():
+                    # Complete every recorded call/output pair without running
+                    # further actions based on context the user has just revised.
+                    result: FunctionCallOutput = FunctionCallOutput(
+                        type="function_call_output", call_id=call.call_id,
+                        output="Not executed: new input arrived. Reassess this action with the new message before calling it again.",
+                    )
+                else:
+                    result = await Tool.execute(call)
                 await self.history.add(result)
                 answered.add(result["call_id"])
             return bool(tool_calls)

@@ -84,14 +84,6 @@ async def supervise_modes(runtime: Runtime) -> None:
                 job.cancel()
             await asyncio.gather(*jobs, return_exceptions=True)
             await runtime.voice.stop_talking()
-            notifications: list[str] = []
-            while not Queues.text_analiz.empty():
-                pending: str = Queues.text_analiz.get_nowait()
-                Queues.text_analiz.task_done()
-                if pending.startswith("[Background Codex Task"):
-                    notifications.append(pending)
-            for pending in notifications:
-                Queues.text_analiz.put_nowait(pending)
             queue: asyncio.Queue[Any]
             for queue in (Queues.audio_queue, Queues.tts_queue):
                 while not queue.empty():

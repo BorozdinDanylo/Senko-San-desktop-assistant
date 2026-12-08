@@ -6,10 +6,11 @@ import grp
 import subprocess
 import tempfile
 import unittest
+from typing import Any
 from unittest.mock import patch
 
 from deployment.install import (
-    CLIENT_UNIT, KEYS, Layout, collect_credentials, credential_text,
+    CLIENT_UNIT, KEYS, TELEGRAM_CREDENTIAL_KEYS, Layout, collect_credentials, configure_telegram, credential_text,
     environment_values, install, main, preflight,
 )
 
@@ -31,25 +32,80 @@ class InstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             layout: Layout = Layout(Path(directory), Path(directory) / 'source')
             for path, text in (
-                (layout.source / '.env', 'OPENAI_API_KEY=checkout\nSENKO_SAN_API_KEY=fish\nSENKO_SAN_VOICE_ID=voice\nLOG_DIR=logs\nSENKO_SOCKET_PATH=/tmp/dev.sock\n'),
+                (layout.source / '.env', 'OPENAI_API_KEY=checkout\nSENKO_SAN_API_KEY=fish\nSENKO_SAN_VOICE_ID=voice\nTELEGRAM_BOT_TOKEN=checkout-bot\nTELEGRAM_OWNER_ID=42\nLOG_DIR=logs\nSENKO_SOCKET_PATH=/tmp/dev.sock\n'),
                 (layout.target / '.env', 'OPENAI_API_KEY=installed-dotenv\n'),
-                (layout.path('/etc/senka/core.env'), 'OPENAI_API_KEY="protected"\nEXTRA="keep$literal"\n'),
+                (layout.path('/etc/senka/core.env'), 'OPENAI_API_KEY="protected"\nTELEGRAM_BOT_TOKEN="protected-bot"\nEXTRA="keep$literal"\n'),
             ):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
-            with patch('deployment.install.getpass.getpass', side_effect=['', 'new-fish', '']) as prompt:
+            with patch('deployment.install.getpass.getpass', side_effect=['', 'new-fish', '', '', '', '', '']) as prompt:
                 result: str = collect_credentials(layout)
             output: Path = Path(directory) / 'result'
             output.write_text(result)
             self.assertEqual(environment_values(output), {
                 'OPENAI_API_KEY': 'protected', 'SENKO_SAN_API_KEY': 'new-fish',
                 'SENKO_SAN_VOICE_ID': 'voice', 'EXTRA': 'keep$literal',
+                'TELEGRAM_BOT_TOKEN': 'protected-bot', 'TELEGRAM_OWNER_ID': '42',
             })
             prompts: str = str(prompt.call_args_list)
             self.assertIn('press Enter to keep', prompts)
             for secret in ('protected', 'installed-dotenv', 'checkout', 'new-fish'):
                 self.assertNotIn(secret, prompts)
             self.assertIn('installed-dotenv', (layout.target / '.env').read_text())
+
+    def test_telegram_prompts_keep_existing_values_and_enable_personal_account(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            layout: Layout = Layout(Path(directory), Path(directory) / 'source')
+            config: Path = layout.path('/etc/senka/core.env')
+            config.parent.mkdir(parents=True)
+            values: dict[str, str] = {
+                **dict.fromkeys(KEYS, 'existing-core'),
+                'TELEGRAM_BOT_TOKEN': 'existing-bot-secret', 'TELEGRAM_OWNER_ID': '42',
+                'TELEGRAM_API_ID': '123', 'TELEGRAM_API_HASH': 'existing-app-secret',
+                'TELEGRAM_ACCOUNT_ENABLED': 'false', 'TELEGRAM_ACCOUNT_CHAT_IDS': '-100,42',
+                'TELEGRAM_STATE_DIR': '/home/Senka/private-telegram',
+            }
+            config.write_text(credential_text(values))
+            with patch('deployment.install.getpass.getpass', side_effect=[
+                '', '', '', '', '', '', 'replacement-app-secret',
+            ]) as prompts:
+                result: str = collect_credentials(layout)
+            output: Path = Path(directory) / 'result'
+            output.write_text(result)
+            self.assertEqual(environment_values(output), {
+                **values, 'TELEGRAM_API_HASH': 'replacement-app-secret', 'TELEGRAM_ACCOUNT_ENABLED': 'true',
+            })
+            for key in (*KEYS, *TELEGRAM_CREDENTIAL_KEYS):
+                self.assertTrue(any(call.args[0].startswith(key + ' ') for call in prompts.call_args_list))
+            for secret in ('existing-core', 'existing-bot-secret', 'existing-app-secret', 'replacement-app-secret'):
+                self.assertNotIn(secret, str(prompts.call_args_list))
+            self.assertEqual(environment_values(config), values)
+
+    def test_empty_telegram_fields_keep_both_integrations_optional(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            layout: Layout = Layout(Path(directory), Path(directory) / 'source')
+            with patch('deployment.install.getpass.getpass', side_effect=[
+                'openai', 'fish', 'voice', '', '', '', '',
+            ]):
+                result: str = collect_credentials(layout)
+            output: Path = Path(directory) / 'result'
+            output.write_text(result)
+            self.assertEqual(environment_values(output), dict(zip(KEYS, ('openai', 'fish', 'voice'))))
+
+    def test_partial_or_invalid_telegram_configuration_is_rejected_without_values(self) -> None:
+        invalid: dict[str, str]
+        for invalid in (
+            {'TELEGRAM_BOT_TOKEN': 'secret-bot'},
+            {'TELEGRAM_API_ID': '123', 'TELEGRAM_OWNER_ID': '42'},
+            {'TELEGRAM_API_HASH': 'secret-hash', 'TELEGRAM_OWNER_ID': '42'},
+            {'TELEGRAM_OWNER_ID': 'secret-invalid'},
+            {'TELEGRAM_API_ID': '-123', 'TELEGRAM_API_HASH': 'secret-hash', 'TELEGRAM_OWNER_ID': '42'},
+            {'TELEGRAM_ACCOUNT_ENABLED': 'true'},
+        ):
+            with self.subTest(keys=list(invalid)):
+                with self.assertRaises(ValueError) as caught:
+                    credential_text({**dict.fromkeys(KEYS, 'example'), **invalid})
+                self.assertNotIn('secret', str(caught.exception))
 
     def test_env_parser_does_not_execute_or_expand_values(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -185,6 +241,90 @@ class SimulatedInstallTests(unittest.TestCase):
         self.assertLess(stops, sync)
         self.assertNotIn('private-example', self.output.getvalue())
         self.assertNotIn('replacement', self.output.getvalue())
+
+    def test_telegram_login_uses_core_environment_and_preserves_session_before_starting_core(self) -> None:
+        values: dict[str, str] = {
+            **dict.fromkeys(KEYS, 'private-core-secret'),
+            'TELEGRAM_BOT_TOKEN': 'private-bot-secret', 'TELEGRAM_OWNER_ID': '42',
+            'TELEGRAM_API_ID': '123', 'TELEGRAM_API_HASH': 'private-app-secret',
+            'TELEGRAM_ACCOUNT_ENABLED': 'true',
+        }
+        state: Path = self.layout.path('/home/Senka/.local/share/senko/telegram')
+        state.mkdir(parents=True)
+        session: Path = state / 'account.session'
+        session.write_bytes(b'preserved existing authorization')
+        with patch('deployment.install.run', side_effect=self.command) as runner:
+            install('desktop', credential_text(values), self.layout)
+        authorization: list[str] = [
+            'runuser', '-u', 'Senka', '--', str(self.layout.target / '.venv/bin/python'),
+            '-m', 'core.telegram.authorize', '--qr',
+        ]
+        login: Any = next(call for call in runner.call_args_list if call.args[0] == authorization)
+        self.assertEqual(login.kwargs['cwd'], self.layout.target)
+        environment: dict[str, str] = login.kwargs['env']
+        self.assertEqual(environment['HOME'], str(self.layout.path('/home/Senka')))
+        self.assertEqual(environment['TELEGRAM_STATE_DIR'], str(state))
+        for key in TELEGRAM_CREDENTIAL_KEYS:
+            self.assertEqual(environment[key], values[key])
+        self.assertEqual(session.read_bytes(), b'preserved existing authorization')
+        self.assertLess(self.commands.index(authorization), self.commands.index([
+            'systemctl', 'enable', '--now', 'senko-bus.service', 'senka-core.service',
+        ]))
+        for secret in ('private-core-secret', 'private-bot-secret', 'private-app-secret'):
+            self.assertNotIn(secret, str(self.commands))
+            self.assertNotIn(secret, self.output.getvalue())
+
+    def test_account_login_uses_configured_state_directory_in_core_working_directory(self) -> None:
+        core: pwd.struct_passwd = pwd.struct_passwd(('Senka', 'x', 801, 801, '', '/home/Senka', '/usr/sbin/nologin'))
+        configured: str
+        expected: Path
+        for configured, expected in (
+            ('~/telegram-data', self.layout.path('/home/Senka/telegram-data')),
+            ('relative-telegram', self.layout.target / 'relative-telegram'),
+            ('/var/lib/senko/telegram', self.layout.path('/var/lib/senko/telegram')),
+        ):
+            with self.subTest(path=configured):
+                values: dict[str, str] = {
+                    **dict.fromkeys(KEYS, 'private-example'),
+                    'TELEGRAM_OWNER_ID': '42', 'TELEGRAM_API_ID': '123', 'TELEGRAM_API_HASH': 'private-app-secret',
+                    'TELEGRAM_ACCOUNT_ENABLED': 'true', 'TELEGRAM_STATE_DIR': configured,
+                }
+                config: Path = self.layout.path('/etc/senka/core.env')
+                config.parent.mkdir(parents=True, exist_ok=True)
+                config.write_text(credential_text(values))
+                with patch('deployment.install.run') as runner:
+                    configure_telegram(self.layout, core)
+                runner.assert_called_once()
+                self.assertEqual(runner.call_args.kwargs['env']['TELEGRAM_STATE_DIR'], str(expected))
+                self.assertEqual(runner.call_args.kwargs['cwd'], self.layout.target)
+                self.assertTrue(expected.is_dir())
+                self.assertEqual(expected.stat().st_mode & 0o777, 0o700)
+
+    def test_bot_only_install_does_not_request_account_login(self) -> None:
+        values: dict[str, str] = {
+            **dict.fromkeys(KEYS, 'private-example'),
+            'TELEGRAM_BOT_TOKEN': 'private-bot-secret', 'TELEGRAM_OWNER_ID': '42',
+        }
+        install('desktop', credential_text(values), self.layout)
+        self.assertFalse(any('core.telegram.authorize' in command for command in self.commands))
+        self.assertEqual(environment_values(self.layout.path('/etc/senka/core.env')), values)
+
+    def test_failed_telegram_login_does_not_start_services(self) -> None:
+        def fail_login(arguments: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if 'core.telegram.authorize' in arguments:
+                raise subprocess.CalledProcessError(1, arguments)
+            return self.command(arguments, **kwargs)
+
+        values: dict[str, str] = {
+            **dict.fromkeys(KEYS, 'private-example'),
+            'TELEGRAM_OWNER_ID': '42', 'TELEGRAM_API_ID': '123', 'TELEGRAM_API_HASH': 'private-app-secret',
+            'TELEGRAM_ACCOUNT_ENABLED': 'true',
+        }
+        with patch('deployment.install.run', side_effect=fail_login):
+            with self.assertRaises(subprocess.CalledProcessError):
+                install('desktop', credential_text(values), self.layout)
+        self.assertFalse(any('enable' in command or 'restart' in command for command in self.commands))
+        self.assertTrue(self.layout.path('/etc/senka/core.env').exists())
 
     def test_offline_desktop_is_enabled_for_next_login(self) -> None:
         install('desktop', self.credentials, self.layout)

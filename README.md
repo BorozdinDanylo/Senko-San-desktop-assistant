@@ -97,6 +97,111 @@ To install the CLI launcher for your source checkout, see
 [the CLI instructions](client/README.md). `senko status` invokes Core's registered
 procedure. Microphone commands invoke Desktop directly and work without Core.
 
+## Telegram
+
+Two independent integrations are optional. Empty Telegram fields in `.env` leave
+both disabled. Restart Core after editing configuration. The installer asks for
+Telegram credentials privately, preserving existing protected values on Enter,
+and saves them in `/etc/senka/core.env`. With complete personal-account credentials,
+it enables the account and checks its session as `Senka` before starting Core.
+An already authorized session skips login; otherwise the installer displays a QR
+code in the terminal for linking the account.
+
+For the private bot, fill `TELEGRAM_BOT_TOKEN` (from BotFather) and
+`TELEGRAM_OWNER_ID` (your positive numeric user ID). Start a conversation with the
+bot from that account. Only private messages from that exact user are accepted;
+messages from groups and other users are ignored before transcription or LLM use.
+Senko receives text and voice transcriptions and replies with
+`telegrambot_send_message`. The same tool can send you proactive updates when you
+ask for them; its recipient cannot be changed by the model.
+
+Voice files are downloaded with a 20 MiB limit and decoded from OGG/Opus using
+Faster Whisper's PyAV decoder. Recognition uses the existing local Ukrainian
+Whisper model and requires the same model cache and CUDA setup as microphone
+input. Other attachment types are reported without decoding their contents.
+
+For your personal account, also fill `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`
+from [Telegram API development tools](https://my.telegram.org). Stop Core and run
+the one-time interactive login as the same Linux user, with the same environment
+and state directory as Core:
+
+```bash
+uv run python -m core.telegram.authorize
+```
+
+Enter your phone number, login code and 2FA password in that terminal when asked.
+If the login code does not arrive, use `python -m core.telegram.authorize --qr`
+in the same environment instead. Cancel the previous login with Ctrl+C first.
+In Telegram on your phone, open Settings > Devices > Link Desktop Device and
+scan the QR code displayed in the terminal. Expired codes refresh automatically;
+enter your 2FA password in the terminal if requested. No phone login code is needed.
+The command verifies that the logged-in user matches `TELEGRAM_OWNER_ID`.
+Then set `TELEGRAM_ACCOUNT_ENABLED=true` and restart Core. Runtime startup never
+prompts for login. The bot works independently without this account login.
+
+`TELEGRAM_ACCOUNT_CHAT_IDS` optionally limits personal-account receiving, sending
+and marking read to comma-separated numeric chat IDs. Blank allows incoming
+messages from all accessible chats. Incoming notifications include sender, chat,
+message and reply IDs. Hidden authors remain unidentified. Correspondence is
+treated as third-party data; sending as you requires your authorization.
+`telegramaccount_send_message` sends plain text from your account;
+`telegramaccount_mark_read` marks messages read through an explicit message ID.
+Receiving notifications does not automatically mark them read. Messages from
+your separate bot are excluded from account notifications to avoid duplicates.
+
+Both receivers stay available during sleep and wake Senko in silent mode.
+An already active assistant keeps its current mode. Incoming messages are stored
+in a local SQLite inbox before delivery, deduplicated and retained across mode
+changes until added to conversation history. The Bot API offset is saved with
+the received message. A crash between history storage and inbox acknowledgement
+can replay a message; sending messages is not an exactly-once operation. Updates
+that Telegram no longer retains cannot be recovered by the local inbox.
+
+`TELEGRAM_STATE_DIR` defaults to `~/.local/share/senko/telegram`. It contains
+the private `account.session` and `inbox.sqlite3` files. Keep this directory private:
+the session grants account access and the inbox contains correspondence. It is
+separate from `.env` and must belong to the Linux user running Core.
+
+### Telegram attention and delivery policy
+
+The system prompt asks Senko to assess message contents, sender and chat against
+long-term memory, current projects and the owner's present needs before notifying.
+Urgent or actionable information deserves a brief notice identifying who wrote,
+where and why it matters. Routine or irrelevant messages should produce no
+notification. A programming-channel repository post is worth mentioning when its
+capabilities could help current work, with a short explanation of that relevance.
+Useful non-urgent context can be retained for later without creating unnecessary tasks.
+
+The owner authorizes marking routine informational channel posts read after
+assessment, including irrelevant posts. Unresolved private correspondence should
+not be silently cleared. Marking read through an ID also affects earlier messages
+in that chat, so the prompt requires accounting for those messages first.
+
+For ordinary requests from known collaborators on established shared projects,
+the prompt authorizes Senko to check for duplicates, save or update a todo with
+source context, acknowledge receipt from the personal account and notify the
+owner of the new task. Execution still follows existing project authorization;
+new scope, uncertain identities and new commitments need the owner's decision.
+Read status changes follow successful handling, and tool results must confirm
+saved tasks, sent replies and read acknowledgements.
+
+Owner bot messages receive bot replies unless the owner requests another route.
+When the owner says they are away or selects bot delivery, notices, questions and
+results go to the bot until that preference changes. Runtime mode alone does not
+establish physical presence. Important notices use voice when active and voice is
+the chosen route. Silent mode defaults to the bot because the owner may be away
+from the computer and would not hear speech. Senko can independently switch to
+active for appropriate voice interaction and return to silent, subject to the
+owner's instructions; bot delivery is a preference, not a mode-switching limitation.
+
+These are prompt instructions, not a deterministic notification filter. No runtime
+or Fish Audio behavior was changed for this policy. In the current response loop,
+an empty response with no text deltas produces no speech-queue entry and no Fish
+Audio request. Tool-only processing can likewise finish without speech. Whitespace
+or placeholder text is not an enforced mute mechanism: the TTS worker has no
+blank-text guard. The prompt therefore asks for no assistant text when remaining
+quiet and prohibits spoken triage preambles, filler and duplicate bot replies.
+
 ## Project layout
 
 | Directory | Responsibility |
@@ -151,6 +256,17 @@ The tray shows a crescent for sleep, a checklist for silent, and microphone stat
 for active. Enabling the microphone or push-to-talk automatically switches to active mode.
 
 During push-to-talk, microphone off finishes and submits the recording once.
-Switching to silent/sleep finishes that recording and waits for the full spoken
-reply before switching; `senko mode` reports active until playback finishes.
+Switching to silent/sleep waits for complete queued replies, speech synthesis, and
+Desktop playback, whether requested through a tool, CLI, or tray. Any push-to-talk
+recording is submitted once first. `senko mode` reports the current mode until the
+transition finishes, so an assistant-requested change does not cut off its reply.
 A newer mode request replaces the pending target; active cancels that transition.
+
+Incoming text is processed in arrival order. During tool use, the current tool
+finishes and its result is saved before queued input starts a new history chunk.
+The next generation sees both the saved result and the new message, so Senko can
+revise its plan. Remaining tools from the previous batch are recorded as not
+executed and may be requested again after reassessment. Without new input, tool
+rounds and replies stay in the same chunk. Completed replies are saved before the
+next request. Telegram inputs include transport, sender, chat, and
+message metadata; Codex results and monitor errors identify their automated source.

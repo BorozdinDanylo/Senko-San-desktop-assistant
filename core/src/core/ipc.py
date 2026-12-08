@@ -84,6 +84,10 @@ class CoreService(OperationService):
         return [response_id, data]
 
     @signal()
+    def VoicePhase(self, response_id: str, phase: str) -> 'ss':
+        return [response_id, phase]
+
+    @signal()
     def ResponseStarted(self, response_id: str) -> 's':
         return response_id
 
@@ -97,6 +101,7 @@ class CoreIPC:
         self.preparing_transition: bool = False
         self.service: CoreService | None = None
         self.connection: BusClient = BusClient(self.setup, self.cleanup)
+        Events.on_voice_phase.subscribe(self.send_voice_phase)
         Events.on_response_started.subscribe(self.send_response_started)
         Events.on_give_audio.subscribe(self.send_audio_answer)
 
@@ -127,35 +132,49 @@ class CoreIPC:
             self.pending_mode = mode
             self.preparing_transition = True
             try:
-                result: list[bool] = await self.connection.call(
+                await self.connection.call(
                     desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "FinishPushToTalk", timeout=3,
                 )
             except (OSError, EOFError, DBusError, TimeoutError):
-                result = [False]
+                pass
             finally:
                 self.preparing_transition = False
             if self.pending_mode is None:
                 return
             mode = self.pending_mode
-            if result[0]:
-                self.transition = asyncio.create_task(self.finish_then_switch(uid))
-                return
+        if mode != RuntimeMode.ACTIVE and ModeState.mode != RuntimeMode.SLEEP and mode != ModeState.mode:
+            self.pending_mode = mode
+            self.transition = asyncio.create_task(self.finish_then_switch())
+            return
         self.pending_mode = None
         ModeState.set(mode)
 
-    async def finish_then_switch(self, uid: int) -> None:
+    async def finish_then_switch(self) -> None:
         try:
-            if self.drain_response is not None:
-                await self.drain_response()
-            await self.connection.call(
-                desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "WaitPlayback",
-                timeout=300, cancellable=True,
-            )
+            while True:
+                generation: int = ModeState.input_generation
+                if self.drain_response is not None:
+                    await self.drain_response()
+                if ModeState.mode == RuntimeMode.ACTIVE:
+                    uid: int = int(os.environ.get("SENKO_DESKTOP_UID", str(os.getuid())))
+                    await self.connection.call(
+                        desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "WaitPlayback",
+                        timeout=300, cancellable=True,
+                    )
+                # Input may arrive while Desktop is playing the previous reply.
+                # Drain its complete response too before suspending any workers.
+                if self.drain_response is None or (
+                    generation == ModeState.input_generation
+                    and Queues.text_analiz.empty() and Queues.audio_queue.empty()
+                ):
+                    break
         except (OSError, EOFError, DBusError, TimeoutError) as error:
             logging.getLogger(__name__).warning("Cannot finish playback before mode change: %s", error)
         if self.pending_mode is not None:
             target: RuntimeMode = self.pending_mode
             self.pending_mode = None
+            if target == RuntimeMode.SLEEP and ModeState.background_pending:
+                target = RuntimeMode.SILENT
             ModeState.set(target)
 
     def publish_mode(self, mode: RuntimeMode) -> None:
@@ -178,6 +197,7 @@ class CoreIPC:
         self.connection.start()
 
     async def close(self) -> None:
+        Events.on_voice_phase.unsubscribe(self.send_voice_phase)
         Events.on_response_started.unsubscribe(self.send_response_started)
         Events.on_give_audio.unsubscribe(self.send_audio_answer)
         await self.connection.stop()
@@ -189,6 +209,10 @@ class CoreIPC:
             "s", [action.name.lower()], cancellable=True,
         )
         return dict(zip(("enabled", "active"), result))
+
+    async def send_voice_phase(self, response_id: str, phase: str) -> None:
+        if self.service is not None and ModeState.mode == RuntimeMode.ACTIVE:
+            self.service.VoicePhase(response_id, phase)
 
     async def send_response_started(self, response_id: str) -> None:
         if ModeState.mode == RuntimeMode.ACTIVE and self.connection.ready.is_set() and self.service is not None:

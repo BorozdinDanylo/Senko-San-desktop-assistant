@@ -1,6 +1,6 @@
 [project]
 name = "core"
-version = "0.2.0"
+version = "0.3.0"
 description = "Senko assistant runtime, speech pipeline, memory, and tools"
 readme = "README.md"
 authors = [

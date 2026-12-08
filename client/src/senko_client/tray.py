@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from time import monotonic
 from typing import Any
 
 from dbus_fast import BusType, PropertyAccess
@@ -10,6 +11,7 @@ from dbus_fast.errors import DBusError, InvalidAddressError
 from dbus_fast.service import ServiceInterface, dbus_property, method, signal
 
 from audio import Microphone
+from audio.output import Player
 from senko_protocol.enum import RuntimeMode
 from senko_client.components import Events
 from senko_client.tray_menu import TrayMenu, MENU_PATH
@@ -66,11 +68,53 @@ def mode_pixmaps(mode: RuntimeMode) -> Pixmaps:
     return result
 
 
+_DIGITS: tuple[str, ...] = (
+    "111101101101111", "010110010010111", "111001111100111",
+    "111001111001111", "101101111001001", "111100111001111",
+    "111100111101111", "111001001001001", "111101111101111", "111101111001111",
+)
+
+
+def voice_pixmaps(phase: str, volume: int | None = None) -> Pixmaps:
+    result: Pixmaps = []
+    size: int
+    for size in (22, 32, 48):
+        pixels: bytearray = bytearray()
+        text: str = str(volume) if volume is not None else ""
+        x: int
+        y: int
+        for y in range(size):
+            for x in range(size):
+                px: float = (x + .5) * 32 / size
+                py: float = (y + .5) * 32 / size
+                color: tuple[int, int, int] = (94, 210, 130) if phase == "playing" else (245, 190, 65)
+                filled: bool
+                if text:
+                    column: int = int((px - (32 - (len(text) * 8 - 2)) / 2) // 2)
+                    row: int = int((py - 11) // 2)
+                    digit: int = column // 4
+                    filled = 0 <= digit < len(text) and 0 <= row < 5 and column % 4 < 3 and _DIGITS[int(text[digit])][row * 3 + column % 4] == "1"
+                elif phase == "processing":
+                    filled = (7 <= px <= 25 and (5 <= py <= 7 or 25 <= py <= 27)) or (7 <= py <= 25 and abs(abs(px - 16) - abs(py - 16) * .8) <= 1.5)
+                else:
+                    filled = (5 <= px <= 11 and 12 <= py <= 20) or (11 <= px <= 19 and abs(py - 16) <= px - 8) or (21 <= px <= 28 and 45 <= (px - 19) ** 2 + (py - 16) ** 2 <= 70)
+                pixels.extend((255, *color) if filled else (0, 0, 0, 0))
+        result.append([size, size, bytes(pixels)])
+    return result
+
+
 class TrayItem(ServiceInterface):
     def __init__(self, microphone: Microphone) -> None:
         super().__init__("org.kde.StatusNotifierItem")
         self.microphone: Microphone = microphone
         self.mode: RuntimeMode = RuntimeMode.ACTIVE
+        self.phase: str = "idle"
+        self.volume_visible: bool = False
+        self.volume_timer: asyncio.TimerHandle | None = None
+        self.started_at: float = 0
+        self.tts_at: float = 0
+        self.timing: str = ""
+        self.player: Player = Player()
         self.pixmaps: Pixmaps = []
         self.description: str = ""
         self.update()
@@ -81,6 +125,14 @@ class TrayItem(ServiceInterface):
         if self.mode != RuntimeMode.ACTIVE:
             self.pixmaps = mode_pixmaps(self.mode)
             self.description = "Sleep — waiting for a mode command" if self.mode == RuntimeMode.SLEEP else "Silent — working on todo.md"
+        if self.mode == RuntimeMode.ACTIVE and self.phase != "idle":
+            self.pixmaps = voice_pixmaps(self.phase)
+            self.description = {"processing": "Processing audio / waiting for first sentence", "synthesizing": "Preparing speech", "playing": "Playing speech"}[self.phase]
+        if self.timing:
+            self.description += " | " + self.timing
+        if self.volume_visible:
+            self.pixmaps = voice_pixmaps(self.phase, self.player.volume)
+            self.description = f"Senko volume: {self.player.volume}%"
         self.emit_properties_changed({"IconPixmap": self.pixmaps, "ToolTip": self.ToolTip})
         self.NewIcon()
         self.NewToolTip()
@@ -139,7 +191,19 @@ class TrayItem(ServiceInterface):
 
     @method()
     def Scroll(self, delta: 'i', orientation: 's') -> None:
-        pass
+        if orientation != "vertical" or delta == 0:
+            return
+        self.player.volume = max(0, min(200, self.player.volume + (5 if delta > 0 else -5)))
+        self.volume_visible = True
+        if self.volume_timer is not None:
+            self.volume_timer.cancel()
+        self.volume_timer = asyncio.get_running_loop().call_later(1, self.hide_volume)
+        self.update()
+
+    def hide_volume(self) -> None:
+        self.volume_timer = None
+        self.volume_visible = False
+        self.update()
 
     @signal()
     def NewIcon(self) -> None:
@@ -165,8 +229,28 @@ class DesktopTray:
         except (OSError, EOFError, RuntimeError, DBusError, TimeoutError) as error:
             logger.warning("Cannot apply tray action: %s", error)
 
+    async def voice_phase(self, response_id: str, phase: str) -> None:
+        now: float = monotonic()
+        if phase == "processing":
+            self.item.started_at = now
+            self.item.tts_at = 0
+            self.item.timing = ""
+        elif phase == "synthesizing" and self.item.phase == "processing":
+            self.item.tts_at = now
+            self.item.timing = f"Input → first sentence: {now - self.item.started_at:.2f}s"
+        elif phase == "playing" and self.item.tts_at:
+            self.item.timing += f"; TTS → playback: {now - self.item.tts_at:.2f}s"
+            self.item.tts_at = 0
+        self.item.phase = phase
+        self.item.update()
+
+    async def interrupted(self) -> None:
+        await self.voice_phase("", "idle")
+
     async def mode_changed(self, mode: RuntimeMode) -> None:
         self.item.mode = mode
+        if mode != RuntimeMode.ACTIVE:
+            self.item.phase = "idle"
         self.item.update()
 
     async def changed(self, enabled: bool) -> None:
@@ -174,6 +258,8 @@ class DesktopTray:
 
     def start(self) -> None:
         if self.worker is None:
+            Events.on_voice_phase.subscribe(self.voice_phase)
+            Events.on_interrupt.subscribe(self.interrupted)
             Events.on_mode_changed.subscribe(self.mode_changed)
             Events.on_microphone_changed.subscribe(self.changed)
             self.item.update()
@@ -218,6 +304,10 @@ class DesktopTray:
 
     async def stop(self) -> None:
         if self.worker is not None:
+            if self.item.volume_timer is not None:
+                self.item.volume_timer.cancel()
+            Events.on_voice_phase.unsubscribe(self.voice_phase)
+            Events.on_interrupt.unsubscribe(self.interrupted)
             Events.on_mode_changed.unsubscribe(self.mode_changed)
             Events.on_microphone_changed.unsubscribe(self.changed)
             self.worker.cancel()
