@@ -34,7 +34,7 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.state: Any = patch.multiple(
             ModeState, mode=RuntimeMode.SLEEP, changed=asyncio.Event(),
-            silent=False, requested=None, background_pending=0, publish=None, request_handler=None,
+            silent=False, requested=None, background_pending=0, input_generation=0, publish=None, request_handler=None,
         )
         self.state.start()
         self.addCleanup(self.state.stop)
@@ -137,6 +137,43 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     await core.cleanup()
                     from core.components.events import Events as CoreEvents
+                    CoreEvents.on_voice_phase.unsubscribe(core.send_voice_phase)
+                    CoreEvents.on_response_started.unsubscribe(core.send_response_started)
+                    CoreEvents.on_give_audio.unsubscribe(core.send_audio_answer)
+
+    async def test_mode_change_without_recording_waits_for_response_and_playback(self) -> None:
+        from core.ipc import CoreIPC
+        target: RuntimeMode
+        for target in (RuntimeMode.SILENT, RuntimeMode.SLEEP):
+            with self.subTest(target=target):
+                ModeState.mode = RuntimeMode.ACTIVE
+                generated: asyncio.Event = asyncio.Event()
+                playback: asyncio.Event = asyncio.Event()
+                drain: AsyncMock = AsyncMock(side_effect=generated.wait)
+                core: CoreIPC = CoreIPC(drain)
+                async def call(*args: Any, **kwargs: Any) -> list[bool]:
+                    if args[3] == "FinishPushToTalk":
+                        return [False]
+                    self.assertEqual(args[3], "WaitPlayback")
+                    await playback.wait()
+                    return []
+                core.connection = SimpleNamespace(call=AsyncMock(side_effect=call))
+                try:
+                    await core.request_mode(target)
+                    self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
+                    await until(lambda: drain.await_count == 1)
+                    self.assertEqual(core.connection.call.await_count, 1)
+                    generated.set()
+                    await until(lambda: core.connection.call.await_count == 2)
+                    self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
+                    playback.set()
+                    assert core.transition is not None
+                    await asyncio.wait_for(core.transition, 1)
+                    self.assertEqual(ModeState.mode, target)
+                finally:
+                    await core.cleanup()
+                    from core.components.events import Events as CoreEvents
+                    CoreEvents.on_voice_phase.unsubscribe(core.send_voice_phase)
                     CoreEvents.on_response_started.unsubscribe(core.send_response_started)
                     CoreEvents.on_give_audio.unsubscribe(core.send_audio_answer)
 
@@ -172,6 +209,7 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
             request.cancel()
             await asyncio.gather(request, return_exceptions=True)
             await core.cleanup()
+            CoreEvents.on_voice_phase.unsubscribe(core.send_voice_phase)
             CoreEvents.on_response_started.unsubscribe(core.send_response_started)
             CoreEvents.on_give_audio.unsubscribe(core.send_audio_answer)
 
@@ -195,6 +233,97 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
         finally:
             await core.cleanup()
+            CoreEvents.on_voice_phase.unsubscribe(core.send_voice_phase)
+            CoreEvents.on_response_started.unsubscribe(core.send_response_started)
+            CoreEvents.on_give_audio.unsubscribe(core.send_audio_answer)
+
+    async def test_silent_to_sleep_waits_for_current_response(self) -> None:
+        from core.ipc import CoreIPC
+        from core.components.events import Events as CoreEvents
+
+        ModeState.mode = RuntimeMode.SILENT
+        finished: asyncio.Event = asyncio.Event()
+        core: CoreIPC = CoreIPC(finished.wait)
+        core.connection = SimpleNamespace(call=AsyncMock())
+        try:
+            await core.request_mode(RuntimeMode.SLEEP)
+            self.assertEqual(ModeState.mode, RuntimeMode.SILENT)
+            await asyncio.sleep(.01)
+            self.assertEqual(ModeState.mode, RuntimeMode.SILENT)
+            finished.set()
+            assert core.transition is not None
+            await asyncio.wait_for(core.transition, 1)
+            self.assertEqual(ModeState.mode, RuntimeMode.SLEEP)
+            core.connection.call.assert_not_awaited()
+        finally:
+            await core.cleanup()
+            CoreEvents.on_voice_phase.unsubscribe(core.send_voice_phase)
+            CoreEvents.on_response_started.unsubscribe(core.send_response_started)
+            CoreEvents.on_give_audio.unsubscribe(core.send_audio_answer)
+
+    async def test_new_input_during_playback_is_drained_before_sleep(self) -> None:
+        from core.ipc import CoreIPC
+        from core.components.events import Events as CoreEvents
+
+        ModeState.mode = RuntimeMode.ACTIVE
+        playing: asyncio.Event = asyncio.Event()
+        played: asyncio.Event = asyncio.Event()
+        next_response: asyncio.Event = asyncio.Event()
+        drain_count: int = 0
+
+        async def drain() -> None:
+            nonlocal drain_count
+            drain_count += 1
+            if drain_count > 1:
+                await next_response.wait()
+
+        async def call(*args: Any, **kwargs: Any) -> list[bool]:
+            if args[3] == "WaitPlayback":
+                playing.set()
+                await played.wait()
+            return [False]
+
+        core: CoreIPC = CoreIPC(drain)
+        core.connection = SimpleNamespace(call=AsyncMock(side_effect=call))
+        try:
+            await core.request_mode(RuntimeMode.SLEEP)
+            await asyncio.wait_for(playing.wait(), 1)
+            ModeState.input_generation += 1
+            played.set()
+            await until(lambda: drain_count == 2)
+            self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
+            next_response.set()
+            assert core.transition is not None
+            await asyncio.wait_for(core.transition, 1)
+            self.assertEqual(ModeState.mode, RuntimeMode.SLEEP)
+            self.assertEqual(core.connection.call.await_count, 3)
+        finally:
+            await core.cleanup()
+            CoreEvents.on_voice_phase.unsubscribe(core.send_voice_phase)
+            CoreEvents.on_response_started.unsubscribe(core.send_response_started)
+            CoreEvents.on_give_audio.unsubscribe(core.send_audio_answer)
+
+    async def test_codex_arrival_at_sleep_commit_keeps_dialogue_awake(self) -> None:
+        from core.ipc import CoreIPC
+        from core.components.events import Events as CoreEvents
+
+        ModeState.mode = RuntimeMode.ACTIVE
+        async def call(*args: Any, **kwargs: Any) -> list[bool]:
+            if args[3] == "WaitPlayback":
+                ModeState.wake_for_background()
+            return [False]
+
+        core: CoreIPC = CoreIPC(AsyncMock())
+        core.connection = SimpleNamespace(call=AsyncMock(side_effect=call))
+        try:
+            await core.request_mode(RuntimeMode.SLEEP)
+            assert core.transition is not None
+            await asyncio.wait_for(core.transition, 1)
+            self.assertEqual(ModeState.mode, RuntimeMode.SILENT)
+            self.assertEqual(ModeState.background_pending, 1)
+        finally:
+            await core.cleanup()
+            CoreEvents.on_voice_phase.unsubscribe(core.send_voice_phase)
             CoreEvents.on_response_started.unsubscribe(core.send_response_started)
             CoreEvents.on_give_audio.unsubscribe(core.send_audio_answer)
 

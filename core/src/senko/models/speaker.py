@@ -60,6 +60,9 @@ class Speaker:
         print("Senko-San is ready")
         while True:
             text: str | IncomingMessage = await Queues.text_analiz.get()
+            ModeState.input_generation += 1
+            if isinstance(text, str) and text.startswith("[Background Codex Task"):
+                text = IncomingMessage(text=text)
             try:
                 await self.accept_input(text)
                 await self.respond()
@@ -74,26 +77,19 @@ class Speaker:
                 Queues.text_analiz.task_done()
 
     async def respond(self) -> None:
-        """Reassess tool results together with any input received during this round."""
-        while True:
-            has_tools: bool = await self.generate_response()
-            await self.history.open_new_chunk()
-            if has_tools and await self.accept_pending_inputs():
-                # A mode requested from the old context must be reconsidered with
-                # the user's new information before it can suspend this worker.
-                ModeState.requested = None
-            if ModeState.requested is not None:
-                requested: RuntimeMode = ModeState.requested
-                ModeState.requested = None
-                if requested == RuntimeMode.SLEEP and ModeState.background_pending:
-                    requested = RuntimeMode.SILENT
-                if requested != ModeState.mode:
-                    previous: RuntimeMode = ModeState.mode
-                    await ModeState.request(requested)
-                    if ModeState.mode != previous:
-                        await asyncio.Event().wait()  # Wait for cancellation by the mode supervisor.
-            if not has_tools:
+        """Finish one input, including every tool round, before taking the next."""
+        while await self.generate_response():
+            pass
+        await self.history.open_new_chunk()
+        if ModeState.requested is not None:
+            requested: RuntimeMode = ModeState.requested
+            ModeState.requested = None
+            if not Queues.text_analiz.empty():
+                # Process newer input before applying a decision from older context.
                 return
+            if requested == RuntimeMode.SLEEP and ModeState.background_pending:
+                requested = RuntimeMode.SILENT
+            await ModeState.request(requested)
 
     async def accept_input(self, text: str | IncomingMessage) -> None:
         if isinstance(text, IncomingMessage):
@@ -117,27 +113,6 @@ class Speaker:
                 message.acknowledge()
             message.stored = True
         ModeState.background_pending = max(0, ModeState.background_pending - 1)
-
-    async def accept_pending_inputs(self) -> bool:
-        """Append queued input after saved tool outputs, before the next LLM call."""
-        received: bool = False
-        while True:
-            try:
-                text: str | IncomingMessage = Queues.text_analiz.get_nowait()
-            except asyncio.QueueEmpty:
-                return received
-            try:
-                await self.accept_input(text)
-                received = True
-            except asyncio.CancelledError:
-                if isinstance(text, IncomingMessage):
-                    Queues.text_analiz.put_nowait(text)
-                    ModeState.background_pending += 1
-                raise
-            finally:
-                # The original queue item stays unfinished for the entire
-                # combined response, so join() still waits for the LLM/tools.
-                Queues.text_analiz.task_done()
 
     async def generate_response(self) -> bool:
         messages: list[ResponseInputItemParam] = self.history.get()

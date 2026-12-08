@@ -132,35 +132,49 @@ class CoreIPC:
             self.pending_mode = mode
             self.preparing_transition = True
             try:
-                result: list[bool] = await self.connection.call(
+                await self.connection.call(
                     desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "FinishPushToTalk", timeout=3,
                 )
             except (OSError, EOFError, DBusError, TimeoutError):
-                result = [False]
+                pass
             finally:
                 self.preparing_transition = False
             if self.pending_mode is None:
                 return
             mode = self.pending_mode
-            if result[0]:
-                self.transition = asyncio.create_task(self.finish_then_switch(uid))
-                return
+        if mode != RuntimeMode.ACTIVE and ModeState.mode != RuntimeMode.SLEEP and mode != ModeState.mode:
+            self.pending_mode = mode
+            self.transition = asyncio.create_task(self.finish_then_switch())
+            return
         self.pending_mode = None
         ModeState.set(mode)
 
-    async def finish_then_switch(self, uid: int) -> None:
+    async def finish_then_switch(self) -> None:
         try:
-            if self.drain_response is not None:
-                await self.drain_response()
-            await self.connection.call(
-                desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "WaitPlayback",
-                timeout=300, cancellable=True,
-            )
+            while True:
+                generation: int = ModeState.input_generation
+                if self.drain_response is not None:
+                    await self.drain_response()
+                if ModeState.mode == RuntimeMode.ACTIVE:
+                    uid: int = int(os.environ.get("SENKO_DESKTOP_UID", str(os.getuid())))
+                    await self.connection.call(
+                        desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "WaitPlayback",
+                        timeout=300, cancellable=True,
+                    )
+                # Input may arrive while Desktop is playing the previous reply.
+                # Drain its complete response too before suspending any workers.
+                if self.drain_response is None or (
+                    generation == ModeState.input_generation
+                    and Queues.text_analiz.empty() and Queues.audio_queue.empty()
+                ):
+                    break
         except (OSError, EOFError, DBusError, TimeoutError) as error:
             logging.getLogger(__name__).warning("Cannot finish playback before mode change: %s", error)
         if self.pending_mode is not None:
             target: RuntimeMode = self.pending_mode
             self.pending_mode = None
+            if target == RuntimeMode.SLEEP and ModeState.background_pending:
+                target = RuntimeMode.SILENT
             ModeState.set(target)
 
     def publish_mode(self, mode: RuntimeMode) -> None:

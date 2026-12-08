@@ -252,6 +252,13 @@ The tray shows a crescent for sleep, a checklist for silent, and microphone stat
 for active. Enabling the microphone or push-to-talk automatically switches to active mode.
 
 During push-to-talk, microphone off finishes and submits the recording once.
-Switching to silent/sleep finishes that recording and waits for the full spoken
-reply before switching; `senko mode` reports active until playback finishes.
+Switching to silent/sleep waits for complete queued replies, speech synthesis, and
+Desktop playback, whether requested through a tool, CLI, or tray. Any push-to-talk
+recording is submitted once first. `senko mode` reports the current mode until the
+transition finishes, so an assistant-requested change does not cut off its reply.
 A newer mode request replaces the pending target; active cancels that transition.
+
+Incoming text is processed in arrival order. Each request and all of its tool
+rounds and replies share one persisted history chunk; the next request sees the
+complete preceding answer. Telegram inputs include transport, sender, chat, and
+message metadata; Codex results and monitor errors identify their automated source.
