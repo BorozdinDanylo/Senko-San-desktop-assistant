@@ -91,6 +91,50 @@ class QRLoginTests(unittest.IsolatedAsyncioTestCase):
             client.log_out.assert_awaited_once()
             client.disconnect.assert_awaited_once()
 
+    async def test_authorized_owner_session_skips_qr_and_keeps_existing_session(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config: TelegramConfig = TelegramConfig(api_id=123, api_hash="hash", owner_id=42, directory=Path(directory))
+            config.session_path.write_bytes(b"existing session")
+            client: Any = SimpleNamespace(
+                connect=AsyncMock(), is_user_authorized=AsyncMock(return_value=True),
+                get_me=AsyncMock(return_value=SimpleNamespace(bot=False, id=42)),
+                log_out=AsyncMock(), disconnect=AsyncMock(), start=AsyncMock(),
+            )
+            with patch("core.telegram.authorize.load_dotenv"), patch.object(
+                TelegramConfig, "from_env", return_value=config,
+            ), patch("telethon.TelegramClient", return_value=client) as factory, patch(
+                "core.telegram.authorize.login_with_qr", new_callable=AsyncMock,
+            ) as login, redirect_stdout(io.StringIO()):
+                await authorize(qr=True)
+            login.assert_not_awaited()
+            client.connect.assert_awaited_once()
+            client.is_user_authorized.assert_awaited_once()
+            client.get_me.assert_awaited_once()
+            client.log_out.assert_not_awaited()
+            client.disconnect.assert_awaited_once()
+            factory.assert_called_once_with(str(config.session_path), 123, "hash")
+            self.assertEqual(config.session_path.read_bytes(), b"existing session")
+
+    async def test_missing_authorization_runs_qr_and_verifies_owner(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config: TelegramConfig = TelegramConfig(api_id=123, api_hash="hash", owner_id=42, directory=Path(directory))
+            client: Any = SimpleNamespace(
+                connect=AsyncMock(), is_user_authorized=AsyncMock(return_value=False),
+                get_me=AsyncMock(return_value=SimpleNamespace(bot=False, id=42)),
+                log_out=AsyncMock(), disconnect=AsyncMock(), start=AsyncMock(),
+            )
+            with patch("core.telegram.authorize.load_dotenv"), patch.object(
+                TelegramConfig, "from_env", return_value=config,
+            ), patch("telethon.TelegramClient", return_value=client), patch(
+                "core.telegram.authorize.login_with_qr", new_callable=AsyncMock,
+            ) as login, redirect_stdout(io.StringIO()):
+                await authorize(qr=True)
+            login.assert_awaited_once_with(client)
+            client.get_me.assert_awaited_once()
+            client.start.assert_not_awaited()
+            client.log_out.assert_not_awaited()
+            client.disconnect.assert_awaited_once()
+
 
 if __name__ == "__main__":
     unittest.main()

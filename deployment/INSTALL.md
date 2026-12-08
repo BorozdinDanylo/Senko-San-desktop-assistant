@@ -25,7 +25,8 @@ The preview checks prerequisites without writing files, reading credentials,
 changing accounts or stopping services. Use sudo for a complete preview if
 existing directories are not readable by your desktop account.
 
-During installation each credential is requested separately and privately:
+During installation each Core credential and the optional Telegram bot token,
+owner ID, API ID and API hash are requested separately and privately:
 
 ```text
 OPENAI_API_KEY (key detected in existing environment; press Enter to keep):
@@ -37,12 +38,30 @@ checkout's `.env`, in that priority order. Files support single-line quoted or
 unquoted values and comments; variables and shell commands are never expanded.
 Unsupported syntax stops installation without displaying values.
 
-The three API/voice settings are imported from dotenv files. Other options in
-an existing protected `/etc/senka/core.env` are preserved. Checkout development
+The three API/voice settings and Telegram configuration are imported from dotenv
+files. Other options in an existing protected `/etc/senka/core.env` are preserved. Checkout development
 options such as `LOG_DIR=logs` are not imported into the system service. The
 result is written atomically to `/etc/senka/core.env` with mode `0600`; source
 `.env` files remain unchanged. Core's service environment takes precedence over
 its checkout `.env` for those keys.
+
+## Telegram setup
+
+Leave unconfigured Telegram fields blank to skip that integration. The bot needs
+`TELEGRAM_BOT_TOKEN` and `TELEGRAM_OWNER_ID`. For a personal account, also provide
+`TELEGRAM_API_ID` and `TELEGRAM_API_HASH`; the installer enables
+`TELEGRAM_ACCOUNT_ENABLED=true` when these account credentials are complete.
+Existing keys are kept on Enter, including on repeat upgrades. Incomplete account
+credentials or invalid numeric IDs stop installation before services are changed.
+
+After dependencies are installed and Core is stopped, the installer checks the
+personal-account session as `Senka`, using Core's configured state directory.
+An authorized session belonging to `TELEGRAM_OWNER_ID` is reused without a QR
+prompt. Otherwise a QR code appears in the current terminal: scan it from
+Telegram's Settings > Devices > Link Desktop Device. Enter a Telegram 2FA password
+in that terminal if requested. Core starts only after authorization succeeds.
+A bot-only installation skips account login entirely. No account session is
+copied from your desktop user's home.
 
 ## What the installer does
 
@@ -57,6 +76,8 @@ its checkout `.env` for those keys.
   go under `/opt/senko/python`, accessible to service accounts.
 - Preserves `/home/Senka/memory`, other existing home data, model caches and real
   skill directories. Creates a skills link only when none exists.
+- Checks or authorizes a configured Telegram personal account before starting
+  Core; reuses existing sessions and shows a QR code only when needed.
 - Regenerates bus policy while retaining previously authorized desktop UIDs.
   The selected user becomes Core's default microphone-control target.
 - Backs up replaced configuration and units below a private timestamped
@@ -137,6 +158,8 @@ this installer does not stop or disable a legacy router.
 
 Installer tests run in a temporary filesystem with simulated users/groups and
 recorded system commands. They exercise fresh installation, repeat upgrades,
-credential defaults/replacement, backups, preserved data and offline desktop
-activation. They neither install host services nor download dependencies. This
-is not a booted VM test; live systemd/audio/GPU acceptance remains a host check.
+credential defaults/replacement, Telegram login environment and startup ordering,
+backups, preserved data and offline desktop activation. Telegram authorization tests
+cover existing sessions, QR login, expiry and 2FA without contacting Telegram.
+They neither install host services nor download dependencies. This is not a
+booted VM test; live systemd/audio/GPU acceptance remains a host check.

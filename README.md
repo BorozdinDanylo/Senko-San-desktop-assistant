@@ -100,8 +100,12 @@ procedure. Microphone commands invoke Desktop directly and work without Core.
 ## Telegram
 
 Two independent integrations are optional. Empty Telegram fields in `.env` leave
-both disabled. Restart Core after editing configuration. The installer imports
-these fields into `/etc/senka/core.env`; existing protected values take precedence.
+both disabled. Restart Core after editing configuration. The installer asks for
+Telegram credentials privately, preserving existing protected values on Enter,
+and saves them in `/etc/senka/core.env`. With complete personal-account credentials,
+it enables the account and checks its session as `Senka` before starting Core.
+An already authorized session skips login; otherwise the installer displays a QR
+code in the terminal for linking the account.
 
 For the private bot, fill `TELEGRAM_BOT_TOKEN` (from BotFather) and
 `TELEGRAM_OWNER_ID` (your positive numeric user ID). Start a conversation with the
