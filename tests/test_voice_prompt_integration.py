@@ -98,7 +98,9 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         async def add(item: dict[str, Any]) -> None:
             history.append(item)
         speaker.history = types.SimpleNamespace(add=add, get=lambda: list(history), open_new_chunk=AsyncMock())
-        create: AsyncMock = AsyncMock(return_value=stream())
+        async def final() -> Any:
+            yield types.SimpleNamespace(type="response.output_text.delta", delta="Роботу збережено.")
+        create: AsyncMock = AsyncMock(side_effect=[stream(), final()])
         speaker.client = types.SimpleNamespace(responses=types.SimpleNamespace(create=create))
         text_queue: asyncio.Queue[str] = asyncio.Queue()
         tts_queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
@@ -116,7 +118,8 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(any(item.get("content") == "Завдання передано Codex." for item in history))
                 self.assertTrue(tts_queue.empty())
                 started.assert_not_awaited()
-                create.assert_awaited_once()
+                self.assertEqual(create.await_count, 2)
+                self.assertEqual(history[-1]["content"], "Роботу збережено.")
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)

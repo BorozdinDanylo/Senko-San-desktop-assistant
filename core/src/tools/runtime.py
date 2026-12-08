@@ -1,4 +1,4 @@
-"""Assistant-controlled runtime transitions, applied after persisting tool output."""
+"""Assistant-controlled transitions queued after the full reply and playback."""
 from typing import Annotated
 from pydantic import Field
 from core.components.mode import ModeState
@@ -15,7 +15,7 @@ class RuntimeTool(Tool):
         """Change your work mode. Sleep is standby: incoming Telegram or Codex results wake you in silent mode."""
         requested: RuntimeMode = RuntimeMode(mode)
         ModeState.requested = requested
-        return f"Runtime mode transition to {requested.value} requested; applies after this tool response is saved."
+        return f"Runtime mode transition to {requested.value} requested; queued until this reply, speech synthesis, and playback finish."
 
     @staticmethod
     @Tool.tool

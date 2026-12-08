@@ -12,6 +12,7 @@ import sys
 import tempfile
 from types import ModuleType, SimpleNamespace as NS
 import unittest
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from openai_codex.generated.v2_all import Turn, TurnCompletedNotification
@@ -40,7 +41,16 @@ def load_module():
 
 
 class CodexToolTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
+    def setUp(self) -> None:
+        from core.components.mode import ModeState
+        from senko_protocol.enum import RuntimeMode
+
+        state: Any = patch.multiple(
+            ModeState, mode=RuntimeMode.SLEEP, changed=asyncio.Event(), background_pending=0, input_generation=0,
+            publish=None, requested=None, request_handler=None,
+        )
+        state.start()
+        self.addCleanup(state.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         with patch.dict(os.environ, {'LOG_DIR': self.temp.name}):
@@ -132,6 +142,7 @@ class CodexToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('quota exhausted', notice)
         self.assertIn('Status: failed', notice)
         self.assertIn('[Background Codex Task Outcome]', notice)
+        self.assertIn('Source: Codex', notice)
         self.assertFalse(task.working_thread.busy)
         self.assertNotIn('turn-1', self.tool.tasks)
 
@@ -152,6 +163,8 @@ class CodexToolTests(unittest.IsolatedAsyncioTestCase):
         await self.tool.checking_task(task, 'turn-1')
         notice = self.module.Queues.text_analiz.get_nowait()
         self.assertIn('remote turn status is unknown', notice)
+        self.assertIn('Source: Codex', notice)
+        self.assertIn('not a user message', notice)
         self.assertIs(self.tool.tasks['turn-1'], task)
         self.assertTrue(task.working_thread.busy)
         self.assertIs(self.tool.threads['thread-1'], task.working_thread)
@@ -226,6 +239,7 @@ class CodexToolTests(unittest.IsolatedAsyncioTestCase):
         notice = self.module.Queues.text_analiz.get_nowait()
         self.assertIn('Status: interrupted', notice)
         self.assertIn('[Background Codex Task Outcome]', notice)
+        self.assertIn('Source: Codex', notice)
         self.assertIn('<no agent message available>', notice)
         self.assertNotIn('turn-1', self.tool.tasks)
         self.assertIn('No running', await self.tool.cancel_task('turn-1'))

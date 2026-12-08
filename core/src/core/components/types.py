@@ -121,7 +121,7 @@ class History:
 
         return first_chunk
 
-    async def add(self, message: ResponseInputItemParam):
+    async def add(self, message: ResponseInputItemParam) -> None:
         message = redact_history(message)
         self._history[-1].append(message)
 
@@ -142,11 +142,12 @@ class History:
         await self._db.commit()
         self._position += 1
 
-    async def open_new_chunk(self):
+    async def open_new_chunk(self) -> None:
         if self.size() > MAX_TOKEN_SIZE:
             await self.compressing()
 
         self._history.append([])
+        self._chunk_id += 1
 
     @overload
     def size(self) -> int: ...

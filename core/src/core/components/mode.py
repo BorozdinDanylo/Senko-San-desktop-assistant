@@ -11,6 +11,7 @@ class ModeState:
     requested: RuntimeMode | None = None
     publish: Callable[[RuntimeMode], None] | None = None
     background_pending: int = 0
+    input_generation: int = 0
     request_handler: Callable[[RuntimeMode], Awaitable[None]] | None = None
 
     @classmethod
