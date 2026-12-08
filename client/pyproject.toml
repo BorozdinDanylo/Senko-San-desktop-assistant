@@ -1,6 +1,6 @@
 [project]
 name = "senko-client"
-version = "0.2.0"
+version = "0.3.0"
 description = "Senko desktop microphone and audio playback client"
 readme = "README.md"
 authors = [
