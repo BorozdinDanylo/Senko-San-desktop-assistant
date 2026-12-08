@@ -77,9 +77,17 @@ class Speaker:
                 Queues.text_analiz.task_done()
 
     async def respond(self) -> None:
-        """Finish one input, including every tool round, before taking the next."""
-        while await self.generate_response():
-            pass
+        """Let queued input revise the plan after the current tool has finished."""
+        while True:
+            has_tools: bool = await self.generate_response()
+            if has_tools and not Queues.text_analiz.empty():
+                # Persist tool results in the old chunk. The live loop will take
+                # the next input into a new chunk before asking the model again.
+                await self.history.open_new_chunk()
+                ModeState.requested = None
+                return
+            if not has_tools:
+                break
         await self.history.open_new_chunk()
         if ModeState.requested is not None:
             requested: RuntimeMode = ModeState.requested
@@ -191,7 +199,15 @@ class Speaker:
             # erase a successful earlier result or leave its call unanswered.
             call: ResponseFunctionToolCall
             for call in tool_calls:
-                result: FunctionCallOutput = await Tool.execute(call)
+                if not Queues.text_analiz.empty():
+                    # Complete every recorded call/output pair without running
+                    # further actions based on context the user has just revised.
+                    result: FunctionCallOutput = FunctionCallOutput(
+                        type="function_call_output", call_id=call.call_id,
+                        output="Not executed: new input arrived. Reassess this action with the new message before calling it again.",
+                    )
+                else:
+                    result = await Tool.execute(call)
                 await self.history.add(result)
                 answered.add(result["call_id"])
             return bool(tool_calls)

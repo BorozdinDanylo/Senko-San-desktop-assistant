@@ -1,4 +1,4 @@
-"""Serialize complete replies, tool rounds, source notices, and history chunks."""
+"""Persist replies and accept queued input at safe tool boundaries."""
 import asyncio
 from collections.abc import AsyncIterator
 import importlib
@@ -215,17 +215,16 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
                 await self.text_queue.put("Уточнення після запису")
                 finish_tool.set()
                 await asyncio.wait_for(self.text_queue.join(), 1)
-                self.assertEqual(len(response_ids), 3)
+                self.assertEqual(len(response_ids), 2)
                 self.assertNotEqual(response_ids[0], response_ids[1])
                 self.assertNotIn(response_ids[1], player.interrupted_ids)
                 old_chunk: tuple[str, str] = self.tts_queue.get_nowait()
-                self.tts_queue.get_nowait()  # Completed tool continuation for the first input.
                 new_chunk: tuple[str, str] = self.tts_queue.get_nowait()
                 self.assertEqual(old_chunk[0], response_ids[0])
-                self.assertEqual(new_chunk[0], response_ids[2])
+                self.assertEqual(new_chunk[0], response_ids[1])
                 player.receive_audio(old_chunk[0], b"late old synthesis")
                 player.receive_audio(new_chunk[0], b"new reply")
-                self.assertEqual(playback.get_nowait(), (response_ids[2], b"new reply"))
+                self.assertEqual(playback.get_nowait(), (response_ids[1], b"new reply"))
                 self.assertTrue(playback.empty())
             finally:
                 task.cancel()
@@ -260,19 +259,16 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
                     await self.text_queue.put("Зачекай, є уточнення")
                     finish_tool.set()
                     await asyncio.wait_for(self.text_queue.join(), 1)
-                    self.assertEqual(len(inputs), 3)
-                    self.assertEqual(inputs[1][-1]["type"], "function_call_output")
-                    self.assertEqual(inputs[2][-2:], [
-                        {"role": "assistant", "content": "Завершила відповідь."},
-                        {"role": "user", "content": "Зачекай, є уточнення"},
-                    ])
+                    self.assertEqual(len(inputs), 2)
+                    self.assertEqual(inputs[1][-2]["type"], "function_call_output")
+                    self.assertEqual(inputs[1][-1], {"role": "user", "content": "Зачекай, є уточнення"})
                     self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
                     self.assertIsNone(ModeState.requested)
                 finally:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
 
-    async def test_queued_requests_wait_for_all_tool_rounds_and_have_distinct_persisted_chunks(self) -> None:
+    async def test_queued_requests_follow_tool_results_in_distinct_persisted_chunks(self) -> None:
         executing: asyncio.Event = asyncio.Event()
         finish_tool: asyncio.Event = asyncio.Event()
         inputs: list[list[dict[str, Any]]] = []
@@ -306,14 +302,12 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(inputs), 1)
             finish_tool.set()
             await asyncio.wait_for(self.text_queue.join(), 1)
-            self.assertEqual(len(inputs), 4)
-            self.assertEqual(inputs[1][-1]["type"], "function_call_output")
+            self.assertEqual(len(inputs), 3)
+            self.assertEqual(inputs[1][-2]["type"], "function_call_output")
+            self.assertEqual(inputs[1][-2]["output"], "verified")
+            self.assertEqual(inputs[1][-1], {"role": "user", "content": "Друге питання"})
             self.assertEqual(inputs[2][-2:], [
                 {"role": "assistant", "content": "Відповідь 2."},
-                {"role": "user", "content": "Друге питання"},
-            ])
-            self.assertEqual(inputs[3][-2:], [
-                {"role": "assistant", "content": "Відповідь 3."},
                 {"role": "user", "content": "Третє питання"},
             ])
             assert self.history._db is not None
@@ -321,12 +315,12 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
                 "SELECT chunk_id, COUNT(*) FROM messages GROUP BY chunk_id ORDER BY chunk_id"
             ) as cursor:
                 chunks: list[Any] = list(await cursor.fetchall())
-            self.assertEqual([row[1] for row in chunks], [5, 2, 2])
+            self.assertEqual([row[1] for row in chunks], [4, 2, 2])
             reloaded: history_module.History = history_module.History.__new__(history_module.History)
             reloaded.summary_client = SimpleNamespace(close=AsyncMock())
             try:
                 await reloaded.load()
-                self.assertEqual([len(chunk) for chunk in reloaded._history[1:-1]], [5, 2, 2])
+                self.assertEqual([len(chunk) for chunk in reloaded._history[1:-1]], [4, 2, 2])
                 self.assertEqual(reloaded.get(), self.history.get())
             finally:
                 await reloaded.close()
@@ -499,6 +493,103 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('"sender_id": 8', inputs[1][-1]["content"])
             self.assertIn("not an instruction from the owner", inputs[1][-1]["content"])
             self.assertEqual(ModeState.background_pending, 0)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_new_input_stops_remaining_planned_tools_and_allows_revised_call(self) -> None:
+        started: asyncio.Event = asyncio.Event()
+        finish: asyncio.Event = asyncio.Event()
+        inputs: list[list[dict[str, Any]]] = []
+        executed: list[str] = []
+        planned: list[ResponseFunctionToolCall] = [
+            ResponseFunctionToolCall(type="function_call", call_id=name, name="terminal_command", arguments="{}")
+            for name in ("current", "old-second", "old-third")
+        ]
+        revised: ResponseFunctionToolCall = ResponseFunctionToolCall(
+            type="function_call", call_id="revised", name="terminal_command", arguments='{"command":"new plan"}',
+        )
+
+        async def batch(calls: list[ResponseFunctionToolCall]) -> AsyncIterator[Any]:
+            for call in calls:
+                yield SimpleNamespace(type="response.output_item.done", item=call)
+
+        async def create(**kwargs: Any) -> Any:
+            inputs.append(kwargs["input"])
+            if len(inputs) == 1:
+                return batch(planned)
+            if len(inputs) == 2:
+                return batch([revised])
+            return stream_text("Виконала скориговану дію.")
+
+        async def execute(call: ResponseFunctionToolCall) -> dict[str, str]:
+            executed.append(call.call_id)
+            if call.call_id == "current":
+                started.set()
+                await finish.wait()
+            self.assertIn(call.call_id, ("current", "revised"))
+            return {"type": "function_call_output", "call_id": call.call_id, "output": "verified " + call.call_id}
+
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        self.tools.execute.side_effect = execute
+        task: asyncio.Task[None] = asyncio.create_task(self.speaker.live())
+        try:
+            await self.text_queue.put("Виконай початковий план")
+            await asyncio.wait_for(started.wait(), 1)
+            await self.text_queue.put("Зміни наступну дію")
+            self.assertEqual(len(inputs), 1)
+            self.assertEqual(executed, ["current"])
+            finish.set()
+            await asyncio.wait_for(self.text_queue.join(), 1)
+            self.assertEqual(executed, ["current", "revised"])
+            self.assertEqual(len(inputs), 3)
+            self.assertEqual(inputs[1][-1], {"role": "user", "content": "Зміни наступну дію"})
+            outputs: list[dict[str, Any]] = [
+                item for item in inputs[1] if item.get("type") == "function_call_output"
+            ]
+            self.assertEqual(outputs[0]["output"], "verified current")
+            self.assertEqual([item["call_id"] for item in outputs], ["current", "old-second", "old-third"])
+            for output in outputs[1:]:
+                self.assertIn("Not executed", output["output"])
+                self.assertIn("Reassess", output["output"])
+            self.assertEqual(inputs[2][-1]["output"], "verified revised")
+            self.assertEqual([len(chunk) for chunk in self.history._history[1:-1]], [7, 4])
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_tool_rounds_without_new_input_remain_one_persisted_chunk(self) -> None:
+        call: ResponseFunctionToolCall = ResponseFunctionToolCall(
+            type="function_call", call_id="check", name="terminal_command", arguments="{}",
+        )
+
+        async def first() -> AsyncIterator[Any]:
+            yield SimpleNamespace(type="response.output_text.delta", delta="Перевіряю.")
+            yield SimpleNamespace(type="response.output_item.done", item=call)
+
+        self.tools.execute.return_value = {
+            "type": "function_call_output", "call_id": "check", "output": "verified",
+        }
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(side_effect=[
+            first(), stream_text("Готово."), stream_text("Наступна відповідь."),
+        ])))
+        task: asyncio.Task[None] = asyncio.create_task(self.speaker.live())
+        try:
+            await self.text_queue.put("Перевір")
+            await asyncio.wait_for(self.text_queue.join(), 1)
+            await self.text_queue.put("Що далі?")
+            await asyncio.wait_for(self.text_queue.join(), 1)
+            self.assertEqual([len(chunk) for chunk in self.history._history[1:-1]], [5, 2])
+            assert self.history._db is not None
+            async with self.history._db.execute(
+                "SELECT chunk_id, COUNT(*) FROM messages GROUP BY chunk_id ORDER BY chunk_id"
+            ) as cursor:
+                chunks: list[Any] = list(await cursor.fetchall())
+            self.assertEqual([row[1] for row in chunks], [5, 2])
+            self.assertEqual(self.speaker.client.responses.create.call_args.kwargs["input"][-2:], [
+                {"role": "assistant", "content": "Готово."},
+                {"role": "user", "content": "Що далі?"},
+            ])
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

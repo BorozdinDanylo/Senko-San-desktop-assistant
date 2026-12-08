@@ -258,7 +258,11 @@ recording is submitted once first. `senko mode` reports the current mode until t
 transition finishes, so an assistant-requested change does not cut off its reply.
 A newer mode request replaces the pending target; active cancels that transition.
 
-Incoming text is processed in arrival order. Each request and all of its tool
-rounds and replies share one persisted history chunk; the next request sees the
-complete preceding answer. Telegram inputs include transport, sender, chat, and
+Incoming text is processed in arrival order. During tool use, the current tool
+finishes and its result is saved before queued input starts a new history chunk.
+The next generation sees both the saved result and the new message, so Senko can
+revise its plan. Remaining tools from the previous batch are recorded as not
+executed and may be requested again after reassessment. Without new input, tool
+rounds and replies stay in the same chunk. Completed replies are saved before the
+next request. Telegram inputs include transport, sender, chat, and
 message metadata; Codex results and monitor errors identify their automated source.
