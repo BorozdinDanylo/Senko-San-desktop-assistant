@@ -158,6 +158,43 @@ the private `account.session` and `inbox.sqlite3` files. Keep this directory pri
 the session grants account access and the inbox contains correspondence. It is
 separate from `.env` and must belong to the Linux user running Core.
 
+### Telegram attention and delivery policy
+
+The system prompt asks Senko to assess message contents, sender and chat against
+long-term memory, current projects and the owner's present needs before notifying.
+Urgent or actionable information deserves a brief notice identifying who wrote,
+where and why it matters. Routine or irrelevant messages should produce no
+notification. A programming-channel repository post is worth mentioning when its
+capabilities could help current work, with a short explanation of that relevance.
+Useful non-urgent context can be retained for later without creating unnecessary tasks.
+
+The owner authorizes marking routine informational channel posts read after
+assessment, including irrelevant posts. Unresolved private correspondence should
+not be silently cleared. Marking read through an ID also affects earlier messages
+in that chat, so the prompt requires accounting for those messages first.
+
+For ordinary requests from known collaborators on established shared projects,
+the prompt authorizes Senko to check for duplicates, save or update a todo with
+source context, acknowledge receipt from the personal account and notify the
+owner of the new task. Execution still follows existing project authorization;
+new scope, uncertain identities and new commitments need the owner's decision.
+Read status changes follow successful handling, and tool results must confirm
+saved tasks, sent replies and read acknowledgements.
+
+Owner bot messages receive bot replies unless the owner requests another route.
+When the owner says they are away or selects bot delivery, notices, questions and
+results go to the bot until that preference changes. Runtime mode alone does not
+establish physical presence. Important notices use voice when active and voice is
+the chosen route; silent mode uses the bot because audio workers are disabled.
+
+These are prompt instructions, not a deterministic notification filter. No runtime
+or Fish Audio behavior was changed for this policy. In the current response loop,
+an empty response with no text deltas produces no speech-queue entry and no Fish
+Audio request. Tool-only processing can likewise finish without speech. Whitespace
+or placeholder text is not an enforced mute mechanism: the TTS worker has no
+blank-text guard. The prompt therefore asks for no assistant text when remaining
+quiet and prohibits spoken triage preambles, filler and duplicate bot replies.
+
 ## Project layout
 
 | Directory | Responsibility |
