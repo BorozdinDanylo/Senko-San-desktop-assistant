@@ -25,6 +25,7 @@ dependencies = [
     "aiosqlite>=0.22.1",
     "httpx>=0.28.1",
     "telethon>=1.45.0,<2",
+    "qrcode>=8.2,<9",
     "core",
     "senko-client",
 ]

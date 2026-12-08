@@ -126,6 +126,11 @@ uv run python -m core.telegram.authorize
 ```
 
 Enter your phone number, login code and 2FA password in that terminal when asked.
+If the login code does not arrive, use `python -m core.telegram.authorize --qr`
+in the same environment instead. Cancel the previous login with Ctrl+C first.
+In Telegram on your phone, open Settings > Devices > Link Desktop Device and
+scan the QR code displayed in the terminal. Expired codes refresh automatically;
+enter your 2FA password in the terminal if requested. No phone login code is needed.
 The command verifies that the logged-in user matches `TELEGRAM_OWNER_ID`.
 Then set `TELEGRAM_ACCOUNT_ENABLED=true` and restart Core. Runtime startup never
 prompts for login. The bot works independently without this account login.

@@ -1,13 +1,60 @@
 """One-time interactive login; never prompts from the runtime service."""
 import asyncio
-from typing import Any
+import argparse
+import getpass
+from typing import Any, TYPE_CHECKING
 
 from dotenv import load_dotenv
 
 from core.telegram.config import TelegramConfig
 
+if TYPE_CHECKING:
+    from telethon import TelegramClient
 
-async def authorize() -> None:
+
+def display_qr(url: str) -> None:
+    import qrcode
+
+    code: qrcode.QRCode = qrcode.QRCode(border=4)
+    code.add_data(url)
+    print("Telegram on your phone: Settings > Devices > Link Desktop Device. Scan this QR code:", flush=True)
+    code.print_ascii(invert=True)
+    print("Waiting for confirmation on your phone; Ctrl+C cancels.", flush=True)
+
+
+async def login_with_qr(client: TelegramClient) -> None:
+    from telethon.errors import PasswordHashInvalidError, SessionPasswordNeededError
+    from telethon.tl.custom import QRLogin
+
+    login: QRLogin = await client.qr_login()
+    while True:
+        waiting: asyncio.Task[Any] = asyncio.create_task(login.wait())
+        try:
+            # Register the login listener before presenting the code for scanning.
+            await asyncio.sleep(0)
+            display_qr(login.url)
+            await waiting
+            return
+        except TimeoutError:
+            print("QR code expired; generating a new one.", flush=True)
+            await login.recreate()
+        except SessionPasswordNeededError:
+            while True:
+                password: str = await asyncio.to_thread(getpass.getpass, "Telegram 2FA password: ")
+                try:
+                    await client.sign_in(password=password)
+                    return
+                except PasswordHashInvalidError:
+                    print("Incorrect 2FA password; try again.", flush=True)
+                finally:
+                    del password
+        finally:
+            if not waiting.done():
+                waiting.cancel()
+                await asyncio.gather(waiting, return_exceptions=True)
+
+
+async def authorize(*, qr: bool = False) -> None:
     from telethon import TelegramClient
 
     load_dotenv()
@@ -19,7 +66,12 @@ async def authorize() -> None:
     config.session_path.chmod(0o600)
     client: TelegramClient = TelegramClient(str(config.session_path), config.api_id, config.api_hash)
     try:
-        await client.start()
+        if qr:
+            await client.connect()
+            if not await client.is_user_authorized():
+                await login_with_qr(client)
+        else:
+            await client.start()
         me: Any = await client.get_me()
         if me.bot or me.id != config.owner_id:
             await client.log_out()
@@ -30,4 +82,7 @@ async def authorize() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(authorize())
+    parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qr", action="store_true", help="Log in by scanning a terminal QR code instead of requesting a phone code")
+    arguments: argparse.Namespace = parser.parse_args()
+    asyncio.run(authorize(qr=arguments.qr))
