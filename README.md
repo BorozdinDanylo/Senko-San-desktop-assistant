@@ -185,7 +185,10 @@ Owner bot messages receive bot replies unless the owner requests another route.
 When the owner says they are away or selects bot delivery, notices, questions and
 results go to the bot until that preference changes. Runtime mode alone does not
 establish physical presence. Important notices use voice when active and voice is
-the chosen route; silent mode uses the bot because audio workers are disabled.
+the chosen route. Silent mode defaults to the bot because the owner may be away
+from the computer and would not hear speech. Senko can independently switch to
+active for appropriate voice interaction and return to silent, subject to the
+owner's instructions; bot delivery is a preference, not a mode-switching limitation.
 
 These are prompt instructions, not a deterministic notification filter. No runtime
 or Fish Audio behavior was changed for this policy. In the current response loop,
