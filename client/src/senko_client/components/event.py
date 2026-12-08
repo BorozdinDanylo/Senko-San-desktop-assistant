@@ -4,6 +4,7 @@ from senko_protocol.typing import AudioArray
 
 
 class Events:
+    on_voice_phase: AsyncEvent[[str, str]] = AsyncEvent()
     on_mode_changed: AsyncEvent[[RuntimeMode]] = AsyncEvent()
     on_interrupt: AsyncEvent[[]] = AsyncEvent()
     on_microphone_changed: AsyncEvent[[bool]] = AsyncEvent()

@@ -5,6 +5,11 @@ from ..model import AudioDict
 from senko import NewMessage
 from fishaudio.client import AsyncFishAudio
 import asyncio
+import logging
+from time import monotonic
+
+
+logger: logging.Logger = logging.getLogger(__name__)
 
 
 class SenkoVoice:
@@ -23,12 +28,15 @@ class SenkoVoice:
                 print(f"text on stt {text}")
 
                 generation: int = NewMessage.generation
+                started_at: float = monotonic()
                 audio: bytes = await self.client.tts.convert(
                     text=text,
                     reference_id=SENKO_SAN_VOICE_ID,
                     model="s2.1-pro-free",  # type: ignore[arg-type]
                     format="wav",
                 )
+
+                logger.info("Fish Audio conversion response=%s duration=%.3fs", response_id, monotonic() - started_at)
 
                 if generation != NewMessage.generation:
                     continue

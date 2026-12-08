@@ -84,6 +84,10 @@ class CoreService(OperationService):
         return [response_id, data]
 
     @signal()
+    def VoicePhase(self, response_id: str, phase: str) -> 'ss':
+        return [response_id, phase]
+
+    @signal()
     def ResponseStarted(self, response_id: str) -> 's':
         return response_id
 
@@ -97,6 +101,7 @@ class CoreIPC:
         self.preparing_transition: bool = False
         self.service: CoreService | None = None
         self.connection: BusClient = BusClient(self.setup, self.cleanup)
+        Events.on_voice_phase.subscribe(self.send_voice_phase)
         Events.on_response_started.subscribe(self.send_response_started)
         Events.on_give_audio.subscribe(self.send_audio_answer)
 
@@ -178,6 +183,7 @@ class CoreIPC:
         self.connection.start()
 
     async def close(self) -> None:
+        Events.on_voice_phase.unsubscribe(self.send_voice_phase)
         Events.on_response_started.unsubscribe(self.send_response_started)
         Events.on_give_audio.unsubscribe(self.send_audio_answer)
         await self.connection.stop()
@@ -189,6 +195,10 @@ class CoreIPC:
             "s", [action.name.lower()], cancellable=True,
         )
         return dict(zip(("enabled", "active"), result))
+
+    async def send_voice_phase(self, response_id: str, phase: str) -> None:
+        if self.service is not None and ModeState.mode == RuntimeMode.ACTIVE:
+            self.service.VoicePhase(response_id, phase)
 
     async def send_response_started(self, response_id: str) -> None:
         if ModeState.mode == RuntimeMode.ACTIVE and self.connection.ready.is_set() and self.service is not None:

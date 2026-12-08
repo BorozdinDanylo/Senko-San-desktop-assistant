@@ -1,5 +1,7 @@
 import asyncio
 import unittest
+from typing import Any
+import sounddevice as sd
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
@@ -36,7 +38,7 @@ class DesktopInterruptionTests(unittest.IsolatedAsyncioTestCase):
         started: asyncio.Event = asyncio.Event()
         stream: MagicMock = MagicMock(closed=False, active=True)
 
-        def play_audio(*args: object) -> None:
+        def play_audio() -> None:
             stream.closed = False
             stream.active = not started.is_set()
             started.set()
@@ -47,9 +49,11 @@ class DesktopInterruptionTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(Queues, 'audio_queue', queue), patch(
             'audio.output.sf.read', return_value=(np.zeros(1), SAMPLE_RATE),
-        ), patch('audio.output.sd.play', side_effect=play_audio) as play, patch(
-            'audio.output.sd.get_stream', return_value=stream,
-        ), patch('audio.output.sd.wait', side_effect=AssertionError('Concurrent stream close')), patch(
+        ), patch('audio.output.sd.OutputStream', return_value=stream), patch.object(
+            stream, 'start', side_effect=play_audio,
+        ) as play, patch.object(stream, 'abort', side_effect=stop_audio), patch.object(
+            stream, 'stop', side_effect=stop_audio,
+        ), patch(
             'audio.output.sd.stop', side_effect=stop_audio,
         ):
             worker: asyncio.Task[None] = asyncio.create_task(player.play_audio())
@@ -73,9 +77,9 @@ class DesktopInterruptionTests(unittest.IsolatedAsyncioTestCase):
         stream: MagicMock = MagicMock(closed=False, active=False)
         with patch.object(Queues, 'audio_queue', queue), patch(
             'audio.output.sf.read', side_effect=[ValueError('bad audio'), (np.zeros(1), SAMPLE_RATE)],
-        ), patch('audio.output.sd.play') as play, patch(
-            'audio.output.sd.get_stream', return_value=stream,
-        ), patch('audio.output.sd.stop'), self.assertLogs('audio.output', level='ERROR'):
+        ), patch('audio.output.sd.OutputStream', return_value=stream) as play, patch(
+            'audio.output.sd.stop',
+        ), self.assertLogs('audio.output', level='ERROR'):
             worker: asyncio.Task[None] = asyncio.create_task(player.play_audio())
             try:
                 player.receive_audio('bad', b'bad')
@@ -133,3 +137,32 @@ class MicrophoneInterruptionTests(unittest.IsolatedAsyncioTestCase):
             self.microphone.sound_buffer_control(np.zeros_like(chunk))
         await self.settle()
         self.interrupt.assert_not_awaited()
+
+
+class VolumeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_callback_applies_live_gain_clips_and_pads(self) -> None:
+        player: Player = Player.__new__(Player)
+        Player.__init__(player)
+        queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
+        stream: MagicMock = MagicMock(closed=False, active=False)
+        with patch.object(Queues, 'audio_queue', queue), patch(
+            'audio.output.sf.read', return_value=(np.array([.25, -.25, .75], dtype=np.float32), SAMPLE_RATE),
+        ), patch('audio.output.sd.OutputStream', return_value=stream) as output:
+            worker: asyncio.Task[None] = asyncio.create_task(player.play_audio())
+            try:
+                player.receive_audio('reply', b'audio')
+                await asyncio.wait_for(queue.join(), 1)
+                callback: Any = output.call_args.kwargs['callback']
+                data: np.ndarray = np.empty((1, 1), dtype=np.float32)
+                callback(data, 1, None, None)
+                self.assertEqual(data[0, 0], .25)
+                player.volume = 200
+                callback(data, 1, None, None)
+                self.assertEqual(data[0, 0], -.5)
+                data = np.empty((2, 1), dtype=np.float32)
+                with self.assertRaises(sd.CallbackStop):
+                    callback(data, 2, None, None)
+                np.testing.assert_array_equal(data[:, 0], [1., 0.])
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)

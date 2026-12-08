@@ -67,6 +67,13 @@ class TrayTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(errors, [99])
                     action.assert_awaited_with("SetMode", "silent")
                     self.assertEqual(await menu.call_about_to_show_group([1, 4, 99]), [[], [99]])
+                await proxy.get_interface(interface).call_scroll(-120, "vertical")
+                self.assertEqual(tray.item.player.volume, 95)
+                self.assertIn("95%", (await properties.call_get(interface, "ToolTip")).value[3])
+                tray.item.player.volume = 100
+                assert tray.item.volume_timer is not None
+                tray.item.volume_timer.cancel()
+                tray.item.hide_volume()
                 off: Any = await properties.call_get(interface, "IconPixmap")
                 self.assertEqual((await properties.call_get(interface, "ToolTip")).value[3], "Microphone off")
                 changed: asyncio.Event = asyncio.Event()
@@ -94,7 +101,10 @@ class TrayTests(unittest.IsolatedAsyncioTestCase):
             await process.wait()
 
     def test_icon_pixel_format_and_distinct_states(self) -> None:
-        states: list[Any] = [microphone_pixmaps(False, False), microphone_pixmaps(True, False), microphone_pixmaps(True, True)]
+        from senko_client.tray import voice_pixmaps
+
+        states: list[Any] = [microphone_pixmaps(False, False), microphone_pixmaps(True, False), microphone_pixmaps(True, True), voice_pixmaps("processing"), voice_pixmaps("synthesizing"), voice_pixmaps("playing"), voice_pixmaps("idle", 200)]
+        self.assertEqual(len({state[0][2] for state in states}), len(states))
         self.assertNotEqual(states[0], states[1])
         self.assertNotEqual(states[1], states[2])
         state: Any
@@ -106,3 +116,44 @@ class TrayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(pixels), width * height * 4)
                 self.assertIn(255, pixels[::4])
                 self.assertIn(0, pixels[::4])
+
+
+class VoiceTrayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_phases_timings_interrupt_and_volume_overlay(self) -> None:
+        from senko_client.tray import voice_pixmaps
+        from senko_protocol.enum import RuntimeMode
+
+        tray: DesktopTray = DesktopTray(SimpleNamespace(status=True, active=True))
+        with patch('senko_client.tray.monotonic', side_effect=[10., 12., 15., 16.]):
+            await tray.voice_phase('', 'processing')
+            self.assertEqual(tray.item.pixmaps, voice_pixmaps('processing'))
+            await tray.voice_phase('reply', 'synthesizing')
+            self.assertIn('2.00s', tray.item.description)
+            await tray.voice_phase('reply', 'playing')
+            self.assertIn('3.00s', tray.item.description)
+            # Invoke the exported D-Bus method's underlying implementation.
+            tray.item.Scroll.__wrapped__(tray.item, -120, 'vertical')
+            self.assertEqual(tray.item.player.volume, 95)
+            self.assertEqual(tray.item.pixmaps, voice_pixmaps('playing', 95))
+            await tray.interrupted()
+            await asyncio.sleep(1.05)
+            self.assertEqual(tray.item.pixmaps, microphone_pixmaps(True, True))
+        await tray.mode_changed(RuntimeMode.SLEEP)
+        self.assertIn('Sleep', tray.item.description)
+
+    async def test_volume_bounds_and_horizontal_scroll(self) -> None:
+        from senko_client.tray import TrayItem
+
+        item: TrayItem = TrayItem(SimpleNamespace(status=False, active=False))
+        item.player.volume = 100
+        item.Scroll.__wrapped__(item, 120, 'horizontal')
+        self.assertEqual(item.player.volume, 100)
+        delta: int
+        for delta in [120] * 30 + [-120] * 50:
+            item.Scroll.__wrapped__(item, delta, 'vertical')
+            self.assertGreaterEqual(item.player.volume, 0)
+            self.assertLessEqual(item.player.volume, 200)
+        self.assertEqual(item.player.volume, 0)
+        assert item.volume_timer is not None
+        item.volume_timer.cancel()
+        item.player.volume = 100
