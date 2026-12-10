@@ -28,6 +28,7 @@ class Speaker:
     def __init__(self) -> None:
         self.history: History = History()
         self.context: str = ""
+        self.vision_outputs: dict[str, FunctionCallOutput] = {}
 
         self.client: AsyncOpenAI = AsyncOpenAI()
 
@@ -123,7 +124,11 @@ class Speaker:
         ModeState.background_pending = max(0, ModeState.background_pending - 1)
 
     async def generate_response(self) -> bool:
-        messages: list[ResponseInputItemParam] = self.history.get()
+        messages: list[ResponseInputItemParam] = [
+            self.vision_outputs.get(item["call_id"], item)
+            if item.get("type") == "function_call_output" else item
+            for item in self.history.get()
+        ]
         response_id: str = uuid4().hex
         if not ModeState.silent:
             await Events.on_response_started.emit(response_id)
@@ -189,6 +194,8 @@ class Speaker:
             if pending_text:
                 output_items.append(EasyInputMessageParam(role="assistant", content=pending_text))
 
+            self.vision_outputs.clear()
+
             item: ResponseInputItemParam
             for item in output_items:
                 await self.history.add(item)
@@ -208,7 +215,16 @@ class Speaker:
                     )
                 else:
                     result = await Tool.execute(call)
-                await self.history.add(result)
+                if isinstance(result["output"], list):
+                    # Keep image bytes only until the next model response. SQLite
+                    # receives a text marker, never the screenshot payload.
+                    self.vision_outputs[result["call_id"]] = result
+                    await self.history.add(FunctionCallOutput(
+                        type="function_call_output", call_id=result["call_id"],
+                        output="Screenshot captured and supplied for visual analysis; image is not retained.",
+                    ))
+                else:
+                    await self.history.add(result)
                 answered.add(result["call_id"])
             return bool(tool_calls)
         except asyncio.CancelledError:

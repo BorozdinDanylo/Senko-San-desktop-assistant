@@ -35,6 +35,12 @@ class DesktopService(OperationService):
         await connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SetMode", "s", ["active"])
 
     @method()
+    async def CaptureScreen(self, operation: 's', deadline_ms: 'u') -> 'ay':
+        from senko_client.vision import capture_screen
+
+        return await self.perform(operation, deadline_ms, capture_screen)
+
+    @method()
     def GetMicrophone(self) -> 'bb':
         return [self.microphone.status, self.microphone.active]
 

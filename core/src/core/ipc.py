@@ -202,6 +202,17 @@ class CoreIPC:
         Events.on_give_audio.unsubscribe(self.send_audio_answer)
         await self.connection.stop()
 
+    async def capture_screen(self) -> bytes:
+        uid: int = int(os.environ.get("SENKO_DESKTOP_UID", str(os.getuid())))
+        result: list[bytes] = await self.connection.call(
+            desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "CaptureScreen",
+            timeout=30, cancellable=True,
+        )
+        data: bytes = bytes(result[0])
+        if len(data) > MAX_PAYLOAD_SIZE or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("Desktop returned an invalid or oversized screenshot")
+        return data
+
     async def set_microphone(self, action: MicrophoneActions) -> dict[str, bool]:
         uid: int = int(os.environ.get("SENKO_DESKTOP_UID", str(os.getuid())))
         result: list[bool] = await self.connection.call(
