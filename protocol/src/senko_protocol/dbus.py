@@ -69,7 +69,17 @@ class SenkoBus(MessageBus):
             completed: asyncio.Future[None] = asyncio.get_running_loop().create_future()
             completed.set_result(None)
             return completed
-        return super().send(message)
+        sent: asyncio.Future[None] = super().send(message)
+        # dbus-fast may abandon its send future when a pending call is cancelled
+        # during daemon restart. Retrieve failures even if its caller is gone;
+        # awaiting this future still raises the original exception.
+        sent.add_done_callback(self.finish_send)
+        return sent
+
+    @staticmethod
+    def finish_send(sent: asyncio.Future[None]) -> None:
+        if not sent.cancelled():
+            sent.exception()
 
 
 class OperationService(ServiceInterface):

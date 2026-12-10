@@ -108,6 +108,8 @@ class TrayItem(ServiceInterface):
         super().__init__("org.kde.StatusNotifierItem")
         self.microphone: Microphone = microphone
         self.mode: RuntimeMode = RuntimeMode.ACTIVE
+        self.activity: str = "idle"
+        self.work_goal: str = ""
         self.phase: str = "idle"
         self.volume_visible: bool = False
         self.volume_timer: asyncio.TimerHandle | None = None
@@ -124,11 +126,16 @@ class TrayItem(ServiceInterface):
         self.description = "Microphone on" if self.microphone.active else "Microphone enabled; waiting for audio device" if self.microphone.status else "Microphone off"
         if self.mode != RuntimeMode.ACTIVE:
             self.pixmaps = mode_pixmaps(self.mode)
-            self.description = "Sleep — waiting for a mode command" if self.mode == RuntimeMode.SLEEP else "Silent — working on todo.md"
+            self.description = "Sleep — waiting for a mode command" if self.mode == RuntimeMode.SLEEP else "Silent — " + (
+                "Executing tool: " + self.activity.removeprefix("tool:") if self.activity.startswith("tool:")
+                else {"generating": "Generating text / reasoning", "codex": "Waiting for Codex", "idle": "Idle / checking tasks"}.get(self.activity, self.activity)
+            )
+            if self.mode == RuntimeMode.SILENT and self.work_goal:
+                self.description += "\nGoal: " + self.work_goal
         if self.mode == RuntimeMode.ACTIVE and self.phase != "idle":
             self.pixmaps = voice_pixmaps(self.phase)
             self.description = {"processing": "Processing audio / waiting for first sentence", "synthesizing": "Preparing speech", "playing": "Playing speech"}[self.phase]
-        if self.timing:
+        if self.mode == RuntimeMode.ACTIVE and self.timing:
             self.description += " | " + self.timing
         if self.volume_visible:
             self.pixmaps = voice_pixmaps(self.phase, self.player.volume)
@@ -253,11 +260,17 @@ class DesktopTray:
             self.item.phase = "idle"
         self.item.update()
 
+    async def work_status(self, activity: str, goal: str) -> None:
+        self.item.activity = activity
+        self.item.work_goal = goal
+        self.item.update()
+
     async def changed(self, enabled: bool) -> None:
         self.item.update()
 
     def start(self) -> None:
         if self.worker is None:
+            Events.on_work_status.subscribe(self.work_status)
             Events.on_voice_phase.subscribe(self.voice_phase)
             Events.on_interrupt.subscribe(self.interrupted)
             Events.on_mode_changed.subscribe(self.mode_changed)
@@ -306,6 +319,7 @@ class DesktopTray:
         if self.worker is not None:
             if self.item.volume_timer is not None:
                 self.item.volume_timer.cancel()
+            Events.on_work_status.unsubscribe(self.work_status)
             Events.on_voice_phase.unsubscribe(self.voice_phase)
             Events.on_interrupt.unsubscribe(self.interrupted)
             Events.on_mode_changed.unsubscribe(self.mode_changed)

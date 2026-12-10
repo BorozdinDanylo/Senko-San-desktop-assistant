@@ -60,9 +60,31 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         tools.start()
         self.addCleanup(tools.stop)
         self.speaker: Any = self.module.Speaker.__new__(self.module.Speaker)
+        self.speaker.vision_outputs: dict[str, Any] = {}
         self.speaker.history = self.history
         NewMessage.clear()
         self.addCleanup(NewMessage.clear)
+
+    async def test_screenshot_is_sent_once_and_never_stored_in_database(self) -> None:
+        call: ResponseFunctionToolCall = ResponseFunctionToolCall(
+            type="function_call", call_id="vision", name="vision_screenshot", arguments="{}",
+        )
+        image: list[dict[str, str]] = [{"type": "input_image", "image_url": "data:image/png;base64,c2NyZWVu"}]
+
+        async def capture_stream() -> AsyncIterator[Any]:
+            yield SimpleNamespace(type="response.output_item.done", item=call)
+
+        create: AsyncMock = AsyncMock(side_effect=[capture_stream(), stream_text("I see the desktop.")])
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        self.tools.execute.return_value = {"type": "function_call_output", "call_id": "vision", "output": image}
+        await self.speaker.respond()
+        self.assertEqual(create.call_args_list[1].kwargs["input"][-1]["output"], image)
+        self.assertEqual(self.speaker.vision_outputs, {})
+        self.assertNotIn("data:image", str(self.history.get()))
+        assert self.history._db is not None
+        async with self.history._db.execute("SELECT data FROM messages") as cursor:
+            rows: Any = await cursor.fetchall()
+        self.assertNotIn("data:image", str(rows))
 
     async def test_hosted_web_search_answers_without_local_tool_execution(self) -> None:
         async def stream() -> AsyncIterator[Any]:

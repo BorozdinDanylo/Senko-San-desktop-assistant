@@ -8,7 +8,7 @@ endpoint, WebSocket, shared ticket or API credential is used for local IPC.
 | Service | Path | Interface | Members |
 | --- | --- | --- | --- |
 | `org.senko.Core` | `/org/senko/Core` | `org.senko.Core1` | `Status`, `GetMode`, `SetMode`, `SubmitAudio`, `SubmitText`, `Cancel`; `ModeChanged`, `ResponseStarted`, `AudioOutput` signals |
-| `org.senko.Desktop.u<uid>` | `/org/senko/Desktop` | `org.senko.Desktop1` | `GetMicrophone`, `SetMicrophone`, `TogglePushToTalk`, `FinishPushToTalk`, `WaitPlayback`, `Interrupt`, `Cancel`, `MicrophoneChanged` signal |
+| `org.senko.Desktop.u<uid>` | `/org/senko/Desktop` | `org.senko.Desktop1` | `CaptureScreen`, `GetMicrophone`, `SetMicrophone`, `TogglePushToTalk`, `FinishPushToTalk`, `WaitPlayback`, `Interrupt`, `Cancel`, `MicrophoneChanged` signal |
 
 CLI addresses its own UID's Desktop. The Core helper uses `SENKO_DESKTOP_UID`
 (defaulting to the current UID for development); the deployment generator writes
@@ -154,3 +154,15 @@ See [deployment](../deployment/README.md) for provisioning and rollback.
 starts it, and suppresses silence detection. The second submits the buffered
 recording and restores the previous microphone state. `SetMicrophone` leaves the
 state unchanged during manual recording. Desktop starts with its microphone off.
+
+### Desktop vision
+
+`CaptureScreen(operation: s, deadline_ms: u) -> ay` returns PNG bytes (up to
+16 MiB). The desktop runs `grim -t png -` on Wayland or ImageMagick
+`import -window root png:-` on X11. Install the matching command on the desktop;
+Wayland requires a compositor supported by grim. Capture failures are returned
+to the calling tool. Cancellation and deadlines terminate the capture process.
+
+Senko can invoke `vision_screenshot` without arguments. The image is passed as
+an image tool result to the next model response. Image payloads stay in memory;
+conversation storage contains only a capture marker and the model's analysis.

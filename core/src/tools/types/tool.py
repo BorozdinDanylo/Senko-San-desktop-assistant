@@ -3,12 +3,14 @@ from pydantic import TypeAdapter, Field
 from pydantic.fields import FieldInfo
 from openai.types.responses import ResponseFunctionToolCall, FunctionToolParam
 from openai.types.responses.response_input_param import FunctionCallOutput
+from openai.types.responses.response_function_call_output_item_list_param import ResponseFunctionCallOutputItemListParam
 from collections.abc import Callable, Awaitable
 from typing import get_type_hints, Annotated, Any, get_args, get_origin
 import inspect
 import json
 
-type F = Callable[..., Awaitable[str]]
+type ToolResult = str | ResponseFunctionCallOutputItemListParam
+type F = Callable[..., Awaitable[ToolResult]]
 type FDict = dict[str, F]
 
 FDictAdapter: TypeAdapter[FDict] = TypeAdapter(FDict)
@@ -99,7 +101,12 @@ class Tool:
             func: F = cls.tools[tool_call.name]
             args: Args = json.loads(tool_call.arguments)
 
-            result: str = await func(**args)
+            result: ToolResult = await func(**args)
+
+            if isinstance(result, list):
+                return FunctionCallOutput(
+                    call_id=tool_call.call_id, type="function_call_output", output=result,
+                )
 
             output: dict[str, Any] = {
                 "success": True,
