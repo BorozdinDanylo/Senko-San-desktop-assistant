@@ -88,6 +88,17 @@ class TrayTests(unittest.IsolatedAsyncioTestCase):
                 microphone.active = False
                 await Events.on_microphone_changed.emit(True)
                 self.assertIn("waiting", (await properties.call_get(interface, "ToolTip")).value[3])
+                from senko_protocol.enum import RuntimeMode
+                await Events.on_mode_changed.emit(RuntimeMode.SILENT)
+                await Events.on_work_status.emit("tool:terminal_execute", "T-123: Verify tray")
+                tooltip: str = (await properties.call_get(interface, "ToolTip")).value[3]
+                self.assertIn("Executing tool: terminal_execute", tooltip)
+                self.assertIn("Goal: T-123: Verify tray", tooltip)
+                await Events.on_work_status.emit("generating", "T-123: Verify tray")
+                self.assertIn("Generating text", (await properties.call_get(interface, "ToolTip")).value[3])
+                await Events.on_mode_changed.emit(RuntimeMode.SLEEP)
+                self.assertIn("Sleep", (await properties.call_get(interface, "ToolTip")).value[3])
+                self.assertNotIn("Goal:", (await properties.call_get(interface, "ToolTip")).value[3])
                 await bus.release_name(WATCHER)
                 await asyncio.sleep(3.2)
                 watcher.registered.clear()

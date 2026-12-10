@@ -39,6 +39,14 @@ class CoreService(OperationService):
         return ModeState.mode.value
 
     @method()
+    def GetWorkStatus(self) -> 'ss':
+        return [ModeState.activity, ModeState.work_goal]
+
+    @signal()
+    def WorkStatus(self, activity: str, goal: str) -> 'ss':
+        return [activity, goal]
+
+    @method()
     async def SetMode(self, mode: 's') -> 's':
         try:
             requested: RuntimeMode = RuntimeMode(mode)
@@ -108,6 +116,7 @@ class CoreIPC:
     async def setup(self, bus: MessageBus) -> None:
         self.service = CoreService()
         ModeState.publish = self.publish_mode
+        ModeState.publish_work = self.publish_work
         ModeState.request_handler = self.request_mode
         bus.export(CORE_PATH, self.service)
         await request_name(bus, CORE_NAME)
@@ -181,7 +190,12 @@ class CoreIPC:
         if self.service is not None:
             self.service.ModeChanged(mode.value)
 
+    def publish_work(self, activity: str, goal: str) -> None:
+        if self.service is not None:
+            self.service.WorkStatus(activity, goal)
+
     async def cleanup(self) -> None:
+        ModeState.publish_work = None
         ModeState.publish = None
         ModeState.request_handler = None
         if self.transition is not None:

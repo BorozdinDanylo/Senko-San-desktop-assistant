@@ -34,7 +34,7 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.state: Any = patch.multiple(
             ModeState, mode=RuntimeMode.SLEEP, changed=asyncio.Event(),
-            silent=False, requested=None, background_pending=0, input_generation=0, publish=None, request_handler=None,
+            activity="idle", work_goal="", publish_work=None, silent=False, requested=None, background_pending=0, input_generation=0, publish=None, request_handler=None,
         )
         self.state.start()
         self.addCleanup(self.state.stop)
@@ -408,33 +408,67 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
                 supervisor.cancel()
                 await asyncio.gather(supervisor, return_exceptions=True)
 
-    async def test_silent_initializes_store_waits_for_idle_and_does_not_repeat_unchanged_work(self) -> None:
+    async def test_silent_repeats_unchanged_work_then_discovers_once_and_sleeps(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path: Path = Path(directory) / "todo.md"
+            path.write_text("# Senko-San tasks\n\n## T-123456abcdef\n- description: Check result\n- status: pending\n- priority: normal\n- created: 2026-01-01T00:00:00+00:00\n- effort: unknown\n")
             tools: Any = SimpleNamespace(CodexTool=SimpleNamespace(tasks={}))
+            ModeState.mode = RuntimeMode.SILENT
             with patch.dict(sys.modules, {"tools": tools}):
                 worker: asyncio.Task[None] = asyncio.create_task(modes.silent_tasks(path, .005))
                 try:
-                    await until(path.exists)
-                    self.assertTrue(Queues.text_analiz.empty())
-                    # No duplicate model calls for empty/completed/blocked work.
-                    path.write_text("# Senko-San tasks\n\n## T-123456abcdef\n- description: Check result\n- status: completed\n- priority: normal\n- created: 2026-01-01T00:00:00+00:00\n- effort: unknown\n")
-                    await asyncio.sleep(.02)
-                    self.assertTrue(Queues.text_analiz.empty())
-                    await Queues.text_analiz.put("existing turn")
-                    path.write_text(path.read_text().replace("status: completed", "status: pending"))
-                    await asyncio.sleep(.02)
-                    self.assertEqual(Queues.text_analiz.qsize(), 1)
-                    self.assertEqual(Queues.text_analiz.get_nowait(), "existing turn")
-                    Queues.text_analiz.task_done()
                     message: str = await asyncio.wait_for(Queues.text_analiz.get(), 1)
                     self.assertIn(path.read_text(), message)
-                    Queues.text_analiz.task_done()
-                    await asyncio.sleep(.03)
+                    await asyncio.sleep(.02)
                     self.assertTrue(Queues.text_analiz.empty())
-                    path.write_text(path.read_text().replace("Check result", "Check another result"))
-                    self.assertIn("another result", await asyncio.wait_for(Queues.text_analiz.get(), 1))
                     Queues.text_analiz.task_done()
+                    self.assertEqual(await asyncio.wait_for(Queues.text_analiz.get(), 1), message)
+                    path.write_text(path.read_text().replace("status: pending", "status: completed"))
+                    Queues.text_analiz.task_done()
+                    message = await asyncio.wait_for(Queues.text_analiz.get(), 1)
+                    self.assertIn("Make one attempt", message)
+                    self.assertEqual(ModeState.mode, RuntimeMode.SILENT)
+                    Queues.text_analiz.task_done()
+                    await until(lambda: ModeState.mode == RuntimeMode.SLEEP)
+                    self.assertTrue(Queues.text_analiz.empty())
+                finally:
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_silent_initializes_and_continues_newly_discovered_work(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path: Path = Path(directory) / "todo.md"
+            tools: Any = SimpleNamespace(CodexTool=SimpleNamespace(tasks={}))
+            ModeState.mode = RuntimeMode.SILENT
+            with patch.dict(sys.modules, {"tools": tools}):
+                worker: asyncio.Task[None] = asyncio.create_task(modes.silent_tasks(path, .005))
+                try:
+                    message: str = await asyncio.wait_for(Queues.text_analiz.get(), 1)
+                    self.assertTrue(path.exists())
+                    self.assertIn("Make one attempt", message)
+                    path.write_text("# Senko-San tasks\n\n## T-123456abcdef\n- description: Useful follow-up\n- status: pending\n- priority: normal\n- created: 2026-01-01T00:00:00+00:00\n- effort: unknown\n")
+                    Queues.text_analiz.task_done()
+                    self.assertIn("Useful follow-up", await asyncio.wait_for(Queues.text_analiz.get(), 1))
+                    self.assertEqual(ModeState.mode, RuntimeMode.SILENT)
+                    Queues.text_analiz.task_done()
+                finally:
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_silent_waits_for_codex_and_sleeps_on_unreadable_store(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path: Path = Path(directory) / "todo.md"
+            tools: Any = SimpleNamespace(CodexTool=SimpleNamespace(tasks={"turn": object()}))
+            ModeState.mode = RuntimeMode.SILENT
+            with patch.dict(sys.modules, {"tools": tools}):
+                worker: asyncio.Task[None] = asyncio.create_task(modes.silent_tasks(path, .005))
+                try:
+                    await until(lambda: ModeState.activity == "codex")
+                    self.assertTrue(Queues.text_analiz.empty())
+                    self.assertEqual(ModeState.mode, RuntimeMode.SILENT)
+                    tools.CodexTool.tasks.clear()
+                    path.write_text("invalid store")
+                    await until(lambda: ModeState.mode == RuntimeMode.SLEEP)
                 finally:
                     worker.cancel()
                     await asyncio.gather(worker, return_exceptions=True)
@@ -480,6 +514,9 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
                 await module.RuntimeTool.set_mode("invalid")
             self.assertEqual(await module.RuntimeTool.get_mode(), "sleep")
             self.assertIn("runtime_set_mode", module.Tool.tools)
+            await module.RuntimeTool.set_work_goal("T-123: Verify tray")
+            self.assertEqual(ModeState.work_goal, "T-123: Verify tray")
+            self.assertIn("runtime_set_work_goal", module.Tool.tools)
 
     async def test_tray_menu_actions_and_nested_wire_layout(self) -> None:
         action: AsyncMock = AsyncMock()

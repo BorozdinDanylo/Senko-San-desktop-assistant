@@ -123,6 +123,7 @@ class Speaker:
         ModeState.background_pending = max(0, ModeState.background_pending - 1)
 
     async def generate_response(self) -> bool:
+        ModeState.set_work("generating")
         messages: list[ResponseInputItemParam] = self.history.get()
         response_id: str = uuid4().hex
         if not ModeState.silent:
@@ -147,6 +148,10 @@ class Speaker:
             try:
                 async for event in stream:
                     match event.type:
+                        case "response.web_search_call.in_progress" | "response.web_search_call.searching":
+                            ModeState.set_work("tool:web_search")
+                        case "response.web_search_call.completed":
+                            ModeState.set_work("generating")
                         case "response.output_text.delta":
                             delta_event: ResponseTextDeltaEvent = cast(ResponseTextDeltaEvent, event)
                             # Persist model text independently of asynchronous speech tracking.
@@ -207,6 +212,7 @@ class Speaker:
                         output="Not executed: new input arrived. Reassess this action with the new message before calling it again.",
                     )
                 else:
+                    ModeState.set_work(f"tool:{call.name}")
                     result = await Tool.execute(call)
                 await self.history.add(result)
                 answered.add(result["call_id"])
@@ -221,6 +227,7 @@ class Speaker:
                     ))
             raise
         finally:
+            ModeState.set_work("idle")
             NewMessage.clear()
 
     @staticmethod
