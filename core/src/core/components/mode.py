@@ -8,11 +8,23 @@ class ModeState:
     mode: RuntimeMode = RuntimeMode.SLEEP
     changed: asyncio.Event = asyncio.Event()
     silent: bool = False
+    activity: str = "idle"
+    work_goal: str = ""
+    publish_work: Callable[[str, str], None] | None = None
     requested: RuntimeMode | None = None
     publish: Callable[[RuntimeMode], None] | None = None
     background_pending: int = 0
     input_generation: int = 0
     request_handler: Callable[[RuntimeMode], Awaitable[None]] | None = None
+
+    @classmethod
+    def set_work(cls, activity: str | None = None, goal: str | None = None) -> None:
+        if activity is not None:
+            cls.activity = activity
+        if goal is not None:
+            cls.work_goal = goal
+        if cls.publish_work is not None:
+            cls.publish_work(cls.activity, cls.work_goal)
 
     @classmethod
     async def request(cls, mode: RuntimeMode) -> None:
@@ -36,6 +48,7 @@ class ModeState:
     def set(cls, mode: RuntimeMode) -> None:
         if cls.mode != mode:
             cls.mode = mode
+            cls.set_work("idle", "")
             cls.changed.set()
             if cls.publish is not None:
                 cls.publish(mode)

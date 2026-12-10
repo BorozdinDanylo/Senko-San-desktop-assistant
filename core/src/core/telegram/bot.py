@@ -88,6 +88,32 @@ class TelegramBot:
             raise RuntimeError("Telegram voice download connection failed") from None
         return await self.transcribe(audio.getvalue())
 
+    async def image(self, message: dict[str, Any]) -> bytes | None:
+        from core.telegram.media import MAX_IMAGE_BYTES
+
+        photos: list[dict[str, Any]] = message.get("photo", [])
+        sticker: dict[str, Any] = message.get("sticker", {})
+        attachment: dict[str, Any] = photos[-1] if photos else (
+            sticker.get("thumbnail", {}) if sticker.get("is_animated") or sticker.get("is_video") else sticker
+        )
+        if not attachment:
+            return None
+        if attachment.get("file_size", 0) > MAX_IMAGE_BYTES:
+            raise ValueError("Telegram image exceeds the 20 MiB limit")
+        file: dict[str, Any] = await self.call("getFile", file_id=attachment["file_id"])
+        data: bytearray = bytearray()
+        try:
+            async with self.http.stream("GET", f"https://api.telegram.org/file/bot{self.config.bot_token}/{file['file_path']}") as response:
+                if not response.is_success:
+                    raise RuntimeError("Telegram image download failed")
+                async for chunk in response.aiter_bytes():
+                    if len(data) + len(chunk) > MAX_IMAGE_BYTES:
+                        raise ValueError("Telegram image exceeds the 20 MiB limit")
+                    data.extend(chunk)
+        except httpx.HTTPError:
+            raise RuntimeError("Telegram image download connection failed") from None
+        return bytes(data)
+
     async def text(self, message: dict[str, Any]) -> str:
         content: str = message.get("text") or message.get("caption") or ""
         if "voice" in message:

@@ -151,6 +151,18 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         desktop.mode_worker = asyncio.create_task(desktop.watch_mode())
         client: BusClient = await self.connect()
         self.assertEqual(await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "GetMode"), ["sleep"])
+        statuses: list[tuple[str, str]] = []
+        from senko_client.components import Events as DesktopEvents
+        async def receive_status(activity: str, goal: str) -> None:
+            statuses.append((activity, goal))
+        DesktopEvents.on_work_status.subscribe(receive_status)
+        self.addCleanup(DesktopEvents.on_work_status.unsubscribe, receive_status)
+        ModeState.set_work("tool:terminal_execute", "T-123: Verify tray")
+        self.assertEqual(await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "GetWorkStatus"),
+                         ["tool:terminal_execute", "T-123: Verify tray"])
+        async with asyncio.timeout(2):
+            while ("tool:terminal_execute", "T-123: Verify tray") not in statuses:
+                await asyncio.sleep(.001)
         mode: str
         for mode in ("silent", "sleep"):
             await client.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SetMode", "s", [mode])

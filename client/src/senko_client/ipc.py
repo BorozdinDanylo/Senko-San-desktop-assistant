@@ -35,6 +35,12 @@ class DesktopService(OperationService):
         await connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SetMode", "s", ["active"])
 
     @method()
+    async def CaptureScreen(self, operation: 's', deadline_ms: 'u') -> 'ay':
+        from senko_client.vision import capture_screen
+
+        return await self.perform(operation, deadline_ms, capture_screen)
+
+    @method()
     def GetMicrophone(self) -> 'bb':
         return [self.microphone.status, self.microphone.active]
 
@@ -104,8 +110,9 @@ class DesktopIPC:
         self.service = DesktopService(self.microphone, self.connection)
         bus.export(DESKTOP_PATH, self.service)
         # Static public introspection lets Desktop subscribe before Core exists.
-        node: str = f'''<node><interface name="{CORE_INTERFACE}"><signal name="VoicePhase"><arg type="s"/><arg type="s"/></signal><signal name="ModeChanged"><arg type="s"/></signal><signal name="AudioOutput"><arg type="s"/><arg type="ay"/></signal><signal name="ResponseStarted"><arg type="s"/></signal></interface></node>'''
+        node: str = f'''<node><interface name="{CORE_INTERFACE}"><signal name="WorkStatus"><arg type="s"/><arg type="s"/></signal><signal name="VoicePhase"><arg type="s"/><arg type="s"/></signal><signal name="ModeChanged"><arg type="s"/></signal><signal name="AudioOutput"><arg type="s"/><arg type="ay"/></signal><signal name="ResponseStarted"><arg type="s"/></signal></interface></node>'''
         interface: Any = bus.get_proxy_object(CORE_NAME, CORE_PATH, node).get_interface(CORE_INTERFACE)
+        interface.on_work_status(self.work_status)
         interface.on_voice_phase(self.voice_phase)
         interface.on_mode_changed(self.mode_notified)
         interface.on_audio_output(self.receive_audio)
@@ -161,9 +168,14 @@ class DesktopIPC:
                 await self.connection.wait_ready()
                 result: list[Any] = await self.connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "GetMode")
                 await self.apply_mode(RuntimeMode(result[0]))
+                result = await self.connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "GetWorkStatus")
+                await Events.on_work_status.emit(result[0], result[1])
             except (ConnectionError, OSError, EOFError, DBusError, TimeoutError):
                 await self.apply_mode(RuntimeMode.SLEEP)
             await self.mode_wakeup.wait()
+
+    def work_status(self, activity: str, goal: str) -> None:
+        asyncio.create_task(Events.on_work_status.emit(activity, goal))
 
     def voice_phase(self, response_id: str, phase: str) -> None:
         if response_id not in self.player.interrupted_ids:

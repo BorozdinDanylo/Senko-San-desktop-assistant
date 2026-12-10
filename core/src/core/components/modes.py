@@ -19,13 +19,18 @@ if TYPE_CHECKING:
 async def silent_tasks(path: Path = Path("/home/Senka/todo.md"), interval: float = 30) -> None:
     from tools import CodexTool
     helper: dict[str, Any] = runpy.run_path(str(BASE_DIR / "skills/todo/scripts/tasks.py"))
-    previous: str | None = None
+    discovery_attempted: bool = False
     while True:
         try:
             await Queues.text_analiz.join()
+            generation: int = ModeState.input_generation
             content: str | None = await asyncio.to_thread(helper["read"], path)
             if content is None:
                 await asyncio.to_thread(helper["operate"], Namespace(file=path, action="init"))
+                content = await asyncio.to_thread(helper["read"], path)
+            await Queues.text_analiz.join()
+            if generation != ModeState.input_generation:
+                continue
             if content is not None:
                 tasks: dict[str, dict[str, str]] = helper["parse"](content)[1]
                 eligible: bool = any(
@@ -33,17 +38,33 @@ async def silent_tasks(path: Path = Path("/home/Senka/todo.md"), interval: float
                         tasks[dep]["status"] == "completed" for dep in helper["dependencies"](task)
                     ) for task in tasks.values()
                 )
-                if eligible and content != previous and not CodexTool.tasks:
-                    previous = content
+                if CodexTool.tasks:
+                    ModeState.set_work("codex")
+                elif eligible:
                     await Queues.text_analiz.put(
                         "Runtime mode: silent. Execute eligible authorized tasks from /home/Senka/todo.md. "
                         "Use the todo skill; mark verified work completed, preserve it for reporting. "
                         "Record blockers instead of repeatedly retrying. Current todo.md:\n" + content
                     )
                     await Queues.text_analiz.join()
-                    continue
+                elif not discovery_attempted:
+                    discovery_attempted = True
+                    await Queues.text_analiz.put(
+                        "Runtime mode: silent. No eligible TODO work remains. Make one attempt to identify "
+                        "concrete useful work within existing authorization and context. Use the todo skill "
+                        "to record it, set runtime_set_work_goal, and execute if eligible. Avoid duplicate "
+                        "or invented busywork. If nothing actionable is available, preserve blockers/results "
+                        "and finish; the runtime will sleep. Current todo.md:\n" + content
+                    )
+                    await Queues.text_analiz.join()
+                elif not ModeState.background_pending:
+                    await ModeState.request(RuntimeMode.SLEEP)
         except (OSError, ValueError) as error:
             logging.getLogger(__name__).warning("Cannot read todo store: %s", error)
+            if not CodexTool.tasks and not ModeState.background_pending:
+                await ModeState.request(RuntimeMode.SLEEP)
+        if CodexTool.tasks and ModeState.activity == "idle":
+            ModeState.set_work("codex")
         await asyncio.sleep(interval)
 
 

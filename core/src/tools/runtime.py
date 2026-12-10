@@ -19,6 +19,15 @@ class RuntimeTool(Tool):
 
     @staticmethod
     @Tool.tool
+    async def set_work_goal(
+        goal: Annotated[str, Field(description="Short concrete current objective for the tray tooltip; empty to clear")],
+    ) -> str:
+        """Set your current work objective before silent work and whenever your objective changes."""
+        ModeState.set_work(goal=goal.strip()[:500])
+        return "Work goal updated."
+
+    @staticmethod
+    @Tool.tool
     async def get_mode() -> str:
         """Inspect your current runtime mode."""
         return ModeState.mode.value
