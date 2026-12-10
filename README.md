@@ -150,6 +150,13 @@ Contact names may replace public profile names in Telegram's returned data.
 Photos and static stickers are described by the configured vision-capable OpenAI model;
 animated/video stickers use their available raster thumbnail. This sends image contents
 to OpenAI. Unsupported or unavailable images are reported without dropping the message.
+`telegramaccount_get_history` reads the latest N messages (`offset=0, limit=N`)
+or positions N–M from newest (`offset=N-1, limit=M-N+1`), up to 100 per call.
+Results are presented oldest first and include sender ID/name/username, `is_owner`,
+timestamps, reply targets, forwarding and attachment indicators. Use the returned
+`next_before_message_id` with offset zero for stable pagination to older messages.
+Offsets count available messages, not numeric message IDs, and can shift as new messages arrive.
+History retrieval does not mark read or download attachments automatically.
 `telegramaccount_view_image` inspects an account photo/sticker by chat and message ID.
 All account tools respect `TELEGRAM_ACCOUNT_CHAT_IDS` and inspection does not mark read.
 `telegramaccount_send_message` sends plain text from your account;

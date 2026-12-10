@@ -309,6 +309,77 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await account.list_chats("", 0, 101)
 
+    async def test_history_range_identifies_owner_and_group_authors_in_reading_order(self) -> None:
+        account: TelegramAccount = self.service.account
+        account.ready = True
+        async def messages(*args: Any, **kwargs: Any) -> Any:
+            message_id: int
+            sender_id: int
+            name: str
+            for message_id, sender_id, name in ((30, 55, "Alice"), (29, 42, "Owner"), (28, 66, "Bob")):
+                yield SimpleNamespace(
+                    id=message_id, sender_id=sender_id,
+                    sender=SimpleNamespace(first_name=name, username=name.lower()),
+                    out=sender_id == 42, raw_text=f"Message {message_id}",
+                    reply_to_msg_id=27, date=None,
+                )
+        account.client = SimpleNamespace(iter_messages=Mock(side_effect=messages), send_read_acknowledge=AsyncMock())
+        result: dict[str, Any] = await account.get_history(-100123, 4, 3, None)
+        account.client.iter_messages.assert_called_once_with(-100123, limit=3, add_offset=4, max_id=0)
+        self.assertEqual([message["message_id"] for message in result["messages"]], [28, 29, 30])
+        self.assertEqual([message["is_owner"] for message in result["messages"]], [False, True, False])
+        self.assertEqual([message["sender_name"] for message in result["messages"]], ["Bob", "Owner", "Alice"])
+        self.assertEqual(result["messages"][0]["sender_username"], "bob")
+        self.assertEqual(result["messages"][0]["reply_to_message_id"], 27)
+        self.assertEqual(result["next_before_message_id"], 28)
+        account.client.send_read_acknowledge.assert_not_awaited()
+        await account.get_history(-100123, 0, 3, 28)
+        account.client.iter_messages.assert_called_with(-100123, limit=3, add_offset=0, max_id=28)
+
+    async def test_history_handles_hidden_authors_media_and_empty_chats(self) -> None:
+        account: TelegramAccount = self.service.account
+        account.ready = True
+        message: Any = SimpleNamespace(
+            id=5, sender=None, sender_id=None, get_sender=AsyncMock(side_effect=ValueError("hidden")),
+            raw_text="", out=True, post_author="Channel signature", photo=True, media=True,
+            fwd_from=SimpleNamespace(),
+        )
+        async def messages(*args: Any, **kwargs: Any) -> Any:
+            yield message
+        account.client = SimpleNamespace(iter_messages=Mock(side_effect=messages))
+        result: dict[str, Any] = await account.get_history(-100123, 0, 10, None)
+        item: dict[str, Any] = result["messages"][0]
+        self.assertFalse(item["is_owner"])
+        self.assertTrue(item["outgoing"])
+        self.assertEqual(item["sender_name"], "Unknown or hidden sender")
+        self.assertEqual(item["author_signature"], "Channel signature")
+        self.assertTrue(item["has_image"])
+        self.assertTrue(item["is_forwarded"])
+        self.assertIsNone(result["next_before_message_id"])
+        async def empty(*args: Any, **kwargs: Any) -> Any:
+            if False:
+                yield None
+        account.client.iter_messages.side_effect = empty
+        self.assertEqual((await account.get_history(-100123, 0, 10, None))["messages"], [])
+
+    async def test_history_rejects_invalid_ranges_disallowed_chats_and_disconnection(self) -> None:
+        account: TelegramAccount = self.service.account
+        account.ready = True
+        account.client = SimpleNamespace(iter_messages=Mock())
+        offset: int
+        limit: int
+        before: int | None
+        for offset, limit, before in ((-1, 10, None), (0, 0, None), (0, 101, None), (0, 10, 0)):
+            with self.assertRaises(ValueError):
+                await account.get_history(42, offset, limit, before)
+        account.config = replace(self.config, chat_ids=frozenset({42}))
+        with self.assertRaises(PermissionError):
+            await account.get_history(55, 0, 10, None)
+        account.ready = False
+        with self.assertRaises(RuntimeError):
+            await account.get_history(42, 0, 10, None)
+        account.client.iter_messages.assert_not_called()
+
     async def test_account_sticker_uses_thumbnail_without_marking_read(self) -> None:
         account: TelegramAccount = self.service.account
         account.ready = True
@@ -396,19 +467,22 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             module: Any = importlib.import_module("tools.telegram")
         bot: Any = SimpleNamespace(send=AsyncMock(return_value=[1]))
         account: Any = SimpleNamespace(send=AsyncMock(return_value=2), mark_read=AsyncMock(),
-                                       list_chats=AsyncMock(return_value={"chats": []}), image=AsyncMock(return_value=None))
+                                       list_chats=AsyncMock(return_value={"chats": []}), image=AsyncMock(return_value=None),
+                                       get_history=AsyncMock(return_value={"messages": []}))
         with patch.object(TelegramService, "current", SimpleNamespace(bot=bot, account=account)):
             await module.TelegramBotTool.send_message("owner", None)
             await module.TelegramAccountTool.send_message(-100123, "as owner", 9)
             await module.TelegramAccountTool.mark_read(-100123, 9)
             await module.TelegramAccountTool.list_chats("alice", 0, 10)
             await module.TelegramAccountTool.view_image(-100123, 9)
+            await module.TelegramAccountTool.get_history(-100123, 4, 10, None)
         bot.send.assert_awaited_once_with("owner", None)
         account.send.assert_awaited_once_with(-100123, "as owner", 9)
         account.mark_read.assert_awaited_once_with(-100123, 9)
         account.list_chats.assert_awaited_once_with("alice", 0, 10)
         account.image.assert_awaited_once_with(-100123, 9)
-        self.assertTrue({"telegrambot_send_message", "telegramaccount_send_message", "telegramaccount_mark_read"} <= module.Tool.tools.keys())
+        account.get_history.assert_awaited_once_with(-100123, 4, 10, None)
+        self.assertTrue({"telegrambot_send_message", "telegramaccount_send_message", "telegramaccount_mark_read", "telegramaccount_get_history"} <= module.Tool.tools.keys())
 
 
 if __name__ == "__main__":
