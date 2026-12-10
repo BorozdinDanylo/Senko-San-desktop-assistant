@@ -289,6 +289,80 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await account.send(123, "blocked", None)
 
+    async def test_chat_search_paginates_and_filters_allowed_recipients(self) -> None:
+        account: TelegramAccount = self.service.account
+        account.ready = True
+        async def dialogs() -> Any:
+            chat_id: int
+            for chat_id in (1, 2, 3):
+                yield SimpleNamespace(id=chat_id, name="Alice", is_user=True, is_group=False,
+                                      entity=SimpleNamespace(first_name="Saved Alice", username="alice", contact=True))
+        account.client = SimpleNamespace(iter_dialogs=dialogs)
+        page: dict[str, Any] = await account.list_chats("@ALICE", 0, 1)
+        self.assertEqual(page["chats"][0]["chat_id"], 1)
+        self.assertEqual(page["chats"][0]["usernames"], ["alice"])
+        self.assertEqual(page["next_offset"], 1)
+        account.config = replace(self.config, chat_ids=frozenset({3}))
+        page = await account.list_chats("", 0, 10)
+        self.assertEqual([chat["chat_id"] for chat in page["chats"]], [3])
+        self.assertIsNone(page["next_offset"])
+        with self.assertRaises(ValueError):
+            await account.list_chats("", 0, 101)
+
+    async def test_account_sticker_uses_thumbnail_without_marking_read(self) -> None:
+        account: TelegramAccount = self.service.account
+        account.ready = True
+        message: Any = SimpleNamespace(sticker=True, photo=None,
+            file=SimpleNamespace(size=100, mime_type="application/x-tgsticker"),
+            download_media=AsyncMock(return_value=b"thumbnail"))
+        account.client = SimpleNamespace(get_messages=AsyncMock(return_value=message), send_read_acknowledge=AsyncMock())
+        self.assertEqual(await account.image(42, 9), b"thumbnail")
+        message.download_media.assert_awaited_once_with(file=bytes, thumb=-1)
+        account.client.send_read_acknowledge.assert_not_awaited()
+        account.config = replace(self.config, chat_ids=frozenset({1}))
+        with self.assertRaises(PermissionError):
+            await account.image(42, 9)
+
+    async def test_bot_photo_and_animated_sticker_download(self) -> None:
+        def respond(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=b"image")
+        await self.service.bot.http.aclose()
+        self.service.bot.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        self.service.bot.call = AsyncMock(return_value={"file_path": "image.webp"})
+        self.assertEqual(await self.service.bot.image({"photo": [{"file_id": "small"}, {"file_id": "large"}]}), b"image")
+        self.service.bot.call.assert_awaited_with("getFile", file_id="large")
+        await self.service.bot.image({"sticker": {"is_animated": True, "file_id": "tgs", "thumbnail": {"file_id": "preview"}}})
+        self.service.bot.call.assert_awaited_with("getFile", file_id="preview")
+        self.service.bot.call.reset_mock()
+        with self.assertRaises(ValueError):
+            await self.service.bot.image({"photo": [{"file_id": "large", "file_size": 21 * 1024 * 1024}]})
+        self.service.bot.call.assert_not_awaited()
+
+    async def test_image_description_normalizes_raster_and_calls_vision(self) -> None:
+        import av
+        from core.telegram.media import describe_image
+
+        encoder: Any = av.CodecContext.create("png", "w")
+        encoder.width = 2
+        encoder.height = 2
+        encoder.pix_fmt = "rgb24"
+        frame: Any = av.VideoFrame(2, 2, "rgb24")
+        data: bytes = b"".join(bytes(packet) for packet in encoder.encode(frame))
+        client: Any = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=SimpleNamespace(output_text="A sticker"))))
+        context: Any = AsyncMock()
+        context.__aenter__.return_value = client
+        with patch("openai.AsyncOpenAI", return_value=context):
+            self.assertEqual(await describe_image(data), "A sticker")
+        request: Any = client.responses.create.call_args.kwargs
+        self.assertTrue(request["input"][0]["content"][1]["image_url"].startswith("data:image/png;base64,"))
+
+    async def test_image_failure_preserves_caption(self) -> None:
+        self.service.bot.image = AsyncMock(side_effect=RuntimeError("unavailable"))
+        payload: dict[str, Any] = {**self.message(), "photo": [{"file_id": "photo"}]}
+        result: str = await self.service.format_message("bot", payload)
+        self.assertIn("Привіт", result)
+        self.assertIn("could not be viewed", result)
+
     async def test_account_wrong_identity_never_becomes_ready(self) -> None:
         self.config.session_path.touch()
         client: Any = SimpleNamespace(
@@ -321,14 +395,19 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict("sys.modules", {"tools": package}):
             module: Any = importlib.import_module("tools.telegram")
         bot: Any = SimpleNamespace(send=AsyncMock(return_value=[1]))
-        account: Any = SimpleNamespace(send=AsyncMock(return_value=2), mark_read=AsyncMock())
+        account: Any = SimpleNamespace(send=AsyncMock(return_value=2), mark_read=AsyncMock(),
+                                       list_chats=AsyncMock(return_value={"chats": []}), image=AsyncMock(return_value=None))
         with patch.object(TelegramService, "current", SimpleNamespace(bot=bot, account=account)):
             await module.TelegramBotTool.send_message("owner", None)
             await module.TelegramAccountTool.send_message(-100123, "as owner", 9)
             await module.TelegramAccountTool.mark_read(-100123, 9)
+            await module.TelegramAccountTool.list_chats("alice", 0, 10)
+            await module.TelegramAccountTool.view_image(-100123, 9)
         bot.send.assert_awaited_once_with("owner", None)
         account.send.assert_awaited_once_with(-100123, "as owner", 9)
         account.mark_read.assert_awaited_once_with(-100123, 9)
+        account.list_chats.assert_awaited_once_with("alice", 0, 10)
+        account.image.assert_awaited_once_with(-100123, 9)
         self.assertTrue({"telegrambot_send_message", "telegramaccount_send_message", "telegramaccount_mark_read"} <= module.Tool.tools.keys())
 
 

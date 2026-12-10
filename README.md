@@ -144,6 +144,14 @@ and marking read to comma-separated numeric chat IDs. Blank allows incoming
 messages from all accessible chats. Incoming notifications include sender, chat,
 message and reply IDs. Hidden authors remain unidentified. Correspondence is
 treated as third-party data; sending as you requires your authorization.
+`telegramaccount_list_chats` lists or searches accessible chats by title, contact name,
+and username, with pagination. Ambiguous recipients must be clarified before sending.
+Contact names may replace public profile names in Telegram's returned data.
+Photos and static stickers are described by the configured vision-capable OpenAI model;
+animated/video stickers use their available raster thumbnail. This sends image contents
+to OpenAI. Unsupported or unavailable images are reported without dropping the message.
+`telegramaccount_view_image` inspects an account photo/sticker by chat and message ID.
+All account tools respect `TELEGRAM_ACCOUNT_CHAT_IDS` and inspection does not mark read.
 `telegramaccount_send_message` sends plain text from your account;
 `telegramaccount_mark_read` marks messages read through an explicit message ID.
 Receiving notifications does not automatically mark them read. Messages from

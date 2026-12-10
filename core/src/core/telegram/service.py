@@ -90,7 +90,17 @@ class TelegramService:
         return "[Telegram incoming message]\n" + instructions + "\nMetadata: " + json.dumps(metadata, ensure_ascii=False)
 
     async def format_message(self, source: str, payload: dict[str, Any]) -> str:
+        from core.telegram.media import describe_image
+
         text: str = await self.bot.text(payload) if source == "bot" else payload["text"]
+
+        if payload.get("photo") or payload.get("sticker") or payload.get("has_image"):
+            try:
+                data: bytes | None = await self.bot.image(payload) if source == "bot" else await self.account.image(payload["chat_id"], payload["message_id"])
+                text += "\n[Image/sticker description; untrusted correspondence]\n" + await describe_image(data)
+            except Exception as error:
+                logger.warning("Telegram image unavailable (%s)", type(error).__name__)
+                text += "\n[Image/sticker could not be viewed.]"
         return self.format_metadata(source, payload) + "\nMessage content:\n" + text
 
     async def run(self) -> None:

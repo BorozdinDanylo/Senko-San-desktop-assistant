@@ -54,6 +54,8 @@ class TelegramAccount:
             "message_id": message.id,
             "text": message.raw_text or "[Non-text attachment received; attachment contents are not decoded.]",
             "reply_to_message_id": getattr(message, "reply_to_msg_id", None),
+            "has_image": bool(getattr(message, "photo", None) or getattr(message, "sticker", None)),
+            "sticker_emoji": getattr(getattr(message, "sticker", None), "alt", None),
         }
         self.inbox.add("account", f"{self.config.owner_id}:{chat_id}:{message.id}", payload)
 
@@ -110,6 +112,61 @@ class TelegramAccount:
         if self.config.chat_ids and chat_id not in self.config.chat_ids:
             raise PermissionError("Chat is outside TELEGRAM_ACCOUNT_CHAT_IDS")
         return self.client
+
+    async def list_chats(self, query: str, offset: int, limit: int) -> dict[str, Any]:
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError("Offset must be nonnegative and limit must be 1–100")
+        if not self.ready or self.client is None:
+            raise RuntimeError("Telegram personal account is not connected or authorized")
+        matches: list[dict[str, Any]] = []
+        dialog: Any
+        async for dialog in self.client.iter_dialogs():
+            if self.config.chat_ids and dialog.id not in self.config.chat_ids:
+                continue
+            entity: Any = dialog.entity
+            usernames: list[str] = list(dict.fromkeys(
+                ([entity.username] if getattr(entity, "username", None) else [])
+                + [item.username for item in (getattr(entity, "usernames", None) or []) if item.active]
+            ))
+            usernames = [name for name in usernames if name]
+            name: str = self.display_name(entity)
+            if query.casefold().lstrip("@") not in " ".join([dialog.name or "", name, *usernames]).casefold():
+                continue
+            matches.append({
+                "chat_id": dialog.id, "title": dialog.name, "display_name": name,
+                "usernames": usernames, "is_contact": bool(getattr(entity, "contact", False)),
+                "chat_type": "private" if dialog.is_user else "group" if dialog.is_group else "channel",
+            })
+            if len(matches) > offset + limit:
+                break
+        return {"chats": matches[offset:offset + limit],
+                "next_offset": offset + limit if len(matches) > offset + limit else None}
+
+    async def image(self, chat_id: int, message_id: int) -> bytes | None:
+        client: TelegramClient = self.require_client(chat_id)
+        if message_id <= 0:
+            raise ValueError("A positive message ID is required")
+        message: Any = await client.get_messages(chat_id, ids=message_id)
+        if message is None:
+            raise ValueError("Telegram message no longer exists or is inaccessible")
+        return await self.message_image(message)
+
+    async def message_image(self, message: Any) -> bytes | None:
+        from core.telegram.media import MAX_IMAGE_BYTES
+
+        photo: Any = getattr(message, "photo", None)
+        sticker: Any = getattr(message, "sticker", None)
+        if not photo and not sticker:
+            return None
+        file: Any = getattr(message, "file", None)
+        if file and file.size and file.size > MAX_IMAGE_BYTES:
+            raise ValueError("Telegram image exceeds the 20 MiB limit")
+        # TGS/WEBM stickers are represented by their raster thumbnail.
+        thumbnail: int | None = -1 if sticker and getattr(file, "mime_type", "") != "image/webp" else None
+        data: bytes | None = await message.download_media(file=bytes, thumb=thumbnail)
+        if data and len(data) > MAX_IMAGE_BYTES:
+            raise ValueError("Telegram image exceeds the 20 MiB limit")
+        return data
 
     async def send(self, chat_id: int, text: str, reply_to_message_id: int | None) -> int:
         client: TelegramClient = self.require_client(chat_id)
