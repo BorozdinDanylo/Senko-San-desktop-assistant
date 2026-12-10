@@ -409,7 +409,7 @@ wheels = [
 
 [[package]]
 name = "core"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "core" }
 dependencies = [
     { name = "senko-protocol" },
@@ -1946,7 +1946,7 @@ wheels = [
 
 [[package]]
 name = "senko-client"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "client" }
 dependencies = [
     { name = "senko-protocol" },
@@ -1961,7 +1961,7 @@ requires-dist = [
 
 [[package]]
 name = "senko-protocol"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "protocol" }
 dependencies = [
     { name = "dbus-fast" },
@@ -1972,7 +1972,7 @@ requires-dist = [{ name = "dbus-fast", specifier = "==5.2.0" }]
 
 [[package]]
 name = "senko-san-desktop-assistant"
-version = "0.3.0"
+version = "0.4.0"
 source = { virtual = "." }
 dependencies = [
     { name = "aiosqlite" },
