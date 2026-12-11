@@ -248,6 +248,28 @@ reserved to prevent another task from editing the same directory concurrently.
 Check the remote task's status and request cancellation as needed before
 restarting the assistant.
 
+## Memory optimization plan
+
+The following work is planned; these optimizations are not implemented yet.
+Apply the steps in order, measuring server RAM, swap and GPU memory after each
+stage under comparable microphone and Telegram workloads, including sleep and
+wake transitions.
+
+1. **Required:** Move speech recognition into a separate process that exits in
+   sleep mode, releasing its RAM and GPU allocations. Account for model loading
+   time when waking and for recognition requested by Telegram during sleep.
+2. **Required:** Use one shared speech recognition service for microphone and
+   Telegram input, avoiding simultaneous duplicate Whisper models.
+3. **Conditional:** If memory usage is still too high after both required steps,
+   evaluate `int8_float16` instead of `float16`. Measure memory savings and
+   Ukrainian transcription accuracy before adopting it.
+4. **Fallback:** Only if step 3 still leaves memory usage too high, evaluate a
+   smaller Whisper model using representative Ukrainian recordings, comparing
+   memory use, transcription accuracy and latency.
+
+No numerical memory target has been agreed yet; reassess measured usage after
+the required steps before proceeding to the conditional options.
+
 ## Development checks
 
 ```bash
