@@ -84,7 +84,10 @@ Protocol reference: [StatusNotifierItem specification](https://specifications.fr
 ### Tray voice feedback and volume
 
 The hourglass marks submitted microphone audio waiting for the first speech
-sentence. An amber speaker marks speech preparation; a green speaker marks
+sentence. A blue waveform replaces it during speech recognition. Hover to see
+the latest STT duration in seconds, measured between the worker’s start and
+finish notifications. This excludes recording, the microphone queue and reply
+generation. An amber speaker marks speech preparation; a green speaker marks
 desktop playback. Playback completion or interruption restores the current
 microphone/mode icon. The tooltip retains the latest input-to-first-sentence
 and sentence-to-playback timings until the next microphone submission. The

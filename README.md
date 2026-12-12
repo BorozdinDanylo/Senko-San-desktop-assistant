@@ -4,9 +4,10 @@ A voice-driven desktop companion inspired by Senko-san, with Ukrainian speech
 recognition, spoken replies, persistent conversation history, and background
 coding tasks through Codex.
 
-**Version 0.5.1 · Experimental · Linux · Python 3.14+**
+**Version 0.5.2 · Experimental · Linux · Python 3.14+**
 
-See [installer upgrade and release notes](docs/release-0.5.1.md),
+See [0.5.2 release notes](docs/release-0.5.2.md),
+[0.5.1 installer upgrade notes](docs/release-0.5.1.md),
 [0.5.0 feature notes](docs/release-0.5.0.md),
 [local memory setup](docs/local-memory.md), and [internal scheduler](docs/internal-scheduler.md).
 Measured limits and deployment estimates are in the [resource/VPS report](docs/resources-and-vps.md).
@@ -153,8 +154,11 @@ Then set `TELEGRAM_ACCOUNT_ENABLED=true` and restart Core. Runtime startup never
 prompts for login. The bot works independently without this account login.
 
 `TELEGRAM_ACCOUNT_CHAT_IDS` optionally limits personal-account receiving, sending
-and marking read to comma-separated numeric chat IDs. Blank allows incoming
-messages from all accessible chats. Incoming notifications include sender, chat,
+and marking read to comma-separated numeric chat IDs. Blank allows all accessible chats.
+Muted chats only deliver incoming messages if they belong to the Telegram folder
+`Senko`. This exception still respects the chat ID list. If notification settings
+cannot be checked, Core skips the message and logs a warning.
+Incoming notifications include sender, chat,
 message and reply IDs. Hidden authors remain unidentified. Correspondence is
 treated as third-party data; sending as you requires your authorization.
 `telegramaccount_list_chats` lists or searches accessible chats by title, contact name,

@@ -9,6 +9,7 @@ from core.telegram.media import attachment_metadata
 
 if TYPE_CHECKING:
     from telethon import TelegramClient
+    from core.telegram.notifications import TelegramNotifications
 
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -20,6 +21,7 @@ class TelegramAccount:
         self.inbox: TelegramInbox = inbox
         self.client: TelegramClient | None = None
         self.ready: bool = False
+        self.notifications: TelegramNotifications | None = None
         self.identity_ready: asyncio.Event = asyncio.Event()
 
     async def receive(self, event: Any) -> None:
@@ -35,6 +37,14 @@ class TelegramAccount:
         bot_id_text: str = self.config.bot_token.partition(":")[0]
         if bot_id_text.isdigit() and event.sender_id == int(bot_id_text):
             return  # The separate bot transport already receives this conversation.
+        if self.notifications is not None:
+            try:
+                if not await self.notifications.allows(event):
+                    return
+            except Exception as error:
+                logger.warning("Skipping Telegram message because notification settings are unavailable (%s)", type(error).__name__)
+                return
+
         chat: Any = event.chat
         sender: Any = event.sender
         try:
@@ -72,7 +82,8 @@ class TelegramAccount:
         )
 
     async def run(self) -> None:
-        from telethon import TelegramClient, events
+        from telethon import TelegramClient, events, types
+        from core.telegram.notifications import TelegramNotifications
 
         if not self.config.api_id or not self.config.api_hash or not self.config.owner_id:
             logger.warning("Telegram account needs API ID, API hash and owner ID")
@@ -82,6 +93,10 @@ class TelegramAccount:
             return
         self.config.session_path.chmod(0o600)
         self.client = TelegramClient(str(self.config.session_path), self.config.api_id, self.config.api_hash, sequential_updates=True)
+        self.notifications = TelegramNotifications(self.client)
+        self.client.add_event_handler(self.notifications.invalidate, events.Raw(types=(
+            types.UpdateNotifySettings, types.UpdateDialogFilter, types.UpdateDialogFilters,
+        )))
         self.client.add_event_handler(self.receive, events.NewMessage(incoming=True))
         try:
             while True:
@@ -94,6 +109,7 @@ class TelegramAccount:
                     if me.bot or me.id != self.config.owner_id:
                         logger.error("Telegram account session does not match TELEGRAM_OWNER_ID")
                         return
+                    await self.notifications.invalidate(None)
                     self.ready = True
                     self.identity_ready.set()
                     await self.client.catch_up()
