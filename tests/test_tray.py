@@ -152,6 +152,23 @@ class VoiceTrayTests(unittest.IsolatedAsyncioTestCase):
         await tray.mode_changed(RuntimeMode.SLEEP)
         self.assertIn('Sleep', tray.item.description)
 
+    async def test_transcription_timing(self) -> None:
+        from senko_client.tray import voice_pixmaps
+
+        tray: DesktopTray = DesktopTray(SimpleNamespace(status=True, active=True))
+        with patch("senko_client.tray.monotonic", side_effect=[10., 11., 11.25, 13., 14., 15.]):
+            await tray.voice_phase("", "processing")
+            await tray.voice_phase("", "transcribing")
+            self.assertEqual(tray.item.pixmaps, voice_pixmaps("transcribing"))
+            await tray.voice_phase("", "transcribed")
+            self.assertEqual(tray.item.pixmaps, voice_pixmaps("processing"))
+            await tray.voice_phase("reply", "synthesizing")
+            self.assertIn("3.00s", tray.item.description)
+            await tray.interrupted()
+            self.assertIn("STT: 0.25s", tray.item.description)
+            await tray.voice_phase("", "processing")
+            self.assertNotIn("STT:", tray.item.description)
+
     async def test_volume_bounds_and_horizontal_scroll(self) -> None:
         from senko_client.tray import TrayItem
 

@@ -17,7 +17,9 @@ class SpeechToText:
             audio: AudioArray = await Queues.audio_queue.get()
             ModeState.input_generation += 1
             try:
+                await Events.on_voice_phase.emit("", "transcribing")
                 text: str = await self.transcribe(audio)
+                await Events.on_voice_phase.emit("", "transcribed")
                 if text:
                     await Queues.text_analiz.put(text)
                 else:

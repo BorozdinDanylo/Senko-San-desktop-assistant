@@ -94,6 +94,10 @@ def voice_pixmaps(phase: str, volume: int | None = None) -> Pixmaps:
                     row: int = int((py - 11) // 2)
                     digit: int = column // 4
                     filled = 0 <= digit < len(text) and 0 <= row < 5 and column % 4 < 3 and _DIGITS[int(text[digit])][row * 3 + column % 4] == "1"
+                elif phase == "transcribing":
+                    color = (90, 195, 255)
+                    bar: int = int(px // 5) - 1
+                    filled = 0 <= bar < 5 and px % 5 < 3 and abs(py - 16) <= (4, 9, 13, 8, 4)[bar]
                 elif phase == "processing":
                     filled = (7 <= px <= 25 and (5 <= py <= 7 or 25 <= py <= 27)) or (7 <= py <= 25 and abs(abs(px - 16) - abs(py - 16) * .8) <= 1.5)
                 else:
@@ -114,6 +118,8 @@ class TrayItem(ServiceInterface):
         self.volume_visible: bool = False
         self.volume_timer: asyncio.TimerHandle | None = None
         self.started_at: float = 0
+        self.stt_at: float | None = None
+        self.stt_timing: str = ""
         self.tts_at: float = 0
         self.timing: str = ""
         self.player: Player = Player()
@@ -135,6 +141,11 @@ class TrayItem(ServiceInterface):
         if self.mode == RuntimeMode.ACTIVE and self.phase != "idle":
             self.pixmaps = voice_pixmaps(self.phase)
             self.description = {"processing": "Processing audio / waiting for first sentence", "synthesizing": "Preparing speech", "playing": "Playing speech"}[self.phase]
+        if self.mode == RuntimeMode.ACTIVE and self.stt_at is not None:
+            self.pixmaps = voice_pixmaps("transcribing")
+            self.description = "Transcribing speech"
+        if self.mode == RuntimeMode.ACTIVE and self.stt_timing:
+            self.description += " | " + self.stt_timing
         if self.mode == RuntimeMode.ACTIVE and self.timing:
             self.description += " | " + self.timing
         if self.volume_visible:
@@ -238,7 +249,22 @@ class DesktopTray:
 
     async def voice_phase(self, response_id: str, phase: str) -> None:
         now: float = monotonic()
-        if phase == "processing":
+        if phase == "transcribing":
+            self.item.stt_at = now
+            self.item.stt_timing = ""
+            self.item.update()
+            return
+        if phase == "transcribed":
+            if self.item.stt_at is not None:
+                self.item.stt_timing = f"STT: {now - self.item.stt_at:.2f}s"
+                self.item.stt_at = None
+                self.item.update()
+            return
+
+        if phase == "idle":
+            self.item.stt_at = None
+        elif phase == "processing":
+            self.item.stt_timing = ""
             self.item.started_at = now
             self.item.tts_at = 0
             self.item.timing = ""
@@ -257,6 +283,7 @@ class DesktopTray:
     async def mode_changed(self, mode: RuntimeMode) -> None:
         self.item.mode = mode
         if mode != RuntimeMode.ACTIVE:
+            self.item.stt_at = None
             self.item.phase = "idle"
         self.item.update()
 
