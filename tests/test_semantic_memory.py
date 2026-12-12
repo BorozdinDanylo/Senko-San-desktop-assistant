@@ -58,6 +58,16 @@ class MemoryIndexTests(unittest.TestCase):
         self.assertTrue(matches[0]["identity_match"])
         self.assertEqual(self.index.search("cat 123456789")[0]["heading_id"], "colleague:1")
 
+    def test_corrupt_file_preserves_prior_index_and_other_updates(self) -> None:
+        bad: Path = self.root / "bad.md"
+        bad.write_text("# Cat\ncat")
+        self.index.refresh()
+        bad.write_bytes(b"\xff")
+        (self.root / "good.md").write_text("# Work\nwork")
+        self.assertEqual(self.index.refresh(), 1)
+        self.assertEqual(len(self.index.search("cat")), 1)
+        self.assertEqual(len(self.index.search("work")), 1)
+
     def test_failed_embedding_preserves_old_file_transaction(self) -> None:
         path: Path = self.root / "note.md"
         path.write_text("# A\ncat")
