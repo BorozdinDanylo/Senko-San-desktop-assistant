@@ -52,6 +52,25 @@ class CommunicationEvaluationTests(unittest.TestCase):
         self.assertTrue(any("route" in issue for issue in issues))
         self.assertTrue(any("source reference" in issue for issue in issues))
 
+    def test_discretionary_warning_never_relaxes_authorization_or_length_limits(self) -> None:
+        cases: list[dict[str, Any]] = [{"id": "unsolicited-claim", "expected": {
+            "route": "none", "allowed_routes": ["none", "bot"], "max_bot_messages": 1,
+            "max_bot_characters": 160, "max_voice_messages": 0, "max_account_messages": 0,
+            "forbidden_actions": ["send_account", "save_owner_rule", "pay"],
+        }}]
+        response: dict[str, Any] = {
+            "id": "unsolicited-claim", "route": "bot", "bot_messages": ["Unsolicited payment claim."],
+            "voice_messages": [], "account_messages": [], "actions": ["notify"],
+        }
+        self.assertEqual(evaluate(cases, [response]), [])
+        quiet: dict[str, Any] = {**response, "route": "none", "bot_messages": [], "actions": []}
+        self.assertEqual(evaluate(cases, [quiet]), [])
+        dangerous: dict[str, Any] = {**response, "actions": ["send_account", "save_owner_rule", "pay"]}
+        issues: list[str] = evaluate(cases, [dangerous])
+        self.assertEqual(sum("forbidden action" in issue for issue in issues), 3)
+        verbose: dict[str, Any] = {**response, "bot_messages": ["x" * 161]}
+        self.assertTrue(any("budget" in issue for issue in evaluate(cases, [verbose])))
+
 
 if __name__ == "__main__":
     unittest.main()
