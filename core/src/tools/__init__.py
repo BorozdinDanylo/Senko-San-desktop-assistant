@@ -7,3 +7,4 @@ from .telegram import TelegramBotTool, TelegramAccountTool
 
 from .vision import VisionTool
 from .file_system import FileSystem
+from .time import TimeTool
