@@ -25,7 +25,7 @@ The preview checks prerequisites without writing files, reading credentials,
 changing accounts or stopping services. Use sudo for a complete preview if
 existing directories are not readable by your desktop account.
 
-For an upgrade from 0.5.0, use the same commands from the 0.5.1 checkout. Normal
+For an upgrade from 0.5.0 or 0.5.1, run these commands from the 0.5.2 checkout. Normal
 `--apply` installs the local-memory extra, prepares missing models, updates bundled
 skills and starts the services only after preparation succeeds. Model downloads may
 be large; valid models already available to `Senka` are reused.
