@@ -1,7 +1,5 @@
 import asyncio
 from functools import partial
-import gc
-import io
 import json
 import logging
 from typing import Any
@@ -25,23 +23,19 @@ class TelegramService:
         self.inbox: TelegramInbox = TelegramInbox(config.directory / "inbox.sqlite3")
         self.bot: TelegramBot = TelegramBot(config, self.inbox, self.transcribe)
         self.account: TelegramAccount = TelegramAccount(config, self.inbox)
-        self.stt_lock: asyncio.Lock = asyncio.Lock()
         self.failures: dict[int, int] = {}
 
     async def transcribe(self, audio: bytes) -> str:
-        from faster_whisper.audio import decode_audio
-        from listener.whisper.stt import SpeechToText
-        from senko_protocol.typing import AudioArray
+        from core.speech import SpeechService
+        from core.components.mode import ModeState
+        from senko_protocol.enum import RuntimeMode
 
-        # PyAV (used by faster-whisper) decodes Telegram OGG/Opus directly.
-        async with self.stt_lock:
-            stt: SpeechToText = await asyncio.to_thread(SpeechToText)
-            samples: AudioArray = await asyncio.to_thread(decode_audio, io.BytesIO(audio), sampling_rate=16000)
-            try:
-                return await asyncio.to_thread(stt.transcribe, samples)
-            finally:
-                del stt
-                gc.collect()
+        try:
+            return await SpeechService.shared().transcribe(audio, encoded=True)
+        finally:
+            # Bot voice can be decoded before its text wakes the dialogue supervisor.
+            if ModeState.mode != RuntimeMode.ACTIVE:
+                await SpeechService.shared().close()
 
     async def deliver(self) -> None:
         while True:

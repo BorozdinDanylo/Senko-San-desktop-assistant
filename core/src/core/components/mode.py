@@ -12,6 +12,7 @@ class ModeState:
     work_goal: str = ""
     publish_work: Callable[[str, str], None] | None = None
     requested: RuntimeMode | None = None
+    pending_voice: str | None = None
     publish: Callable[[RuntimeMode], None] | None = None
     background_pending: int = 0
     input_generation: int = 0
@@ -47,6 +48,8 @@ class ModeState:
     @classmethod
     def set(cls, mode: RuntimeMode) -> None:
         if cls.mode != mode:
+            if mode != RuntimeMode.ACTIVE:
+                cls.pending_voice = None
             cls.mode = mode
             cls.set_work("idle", "")
             cls.changed.set()

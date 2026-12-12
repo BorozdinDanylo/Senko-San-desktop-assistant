@@ -87,6 +87,7 @@ class Speaker:
                 # Do not let a bad request restart Core and resubmit it forever.
                 logger.error("Response stopped: %s", type(error).__name__)
                 ModeState.requested = None
+                ModeState.pending_voice = None
                 await Events.on_voice_phase.emit("", "idle")
             finally:
                 Queues.text_analiz.task_done()
@@ -118,6 +119,7 @@ class Speaker:
             await ModeState.request(requested)
 
     async def accept_input(self, text: str | IncomingMessage) -> None:
+        ModeState.pending_voice = None
         await self.memory.retrieve(text.text if isinstance(text, IncomingMessage) else text)
         if isinstance(text, IncomingMessage):
             accepting: asyncio.Task[None] = asyncio.create_task(self.accept_incoming(text))

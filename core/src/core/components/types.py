@@ -38,13 +38,30 @@ def get_text_from_history_part(history_part: list[ResponseInputParam]) -> str:
 class History:
     def __init__(self) -> None:
         self._history: list[ResponseInputParam] = [self.create_first_chunk(is_program_starting=True)]
-        self._encoding: tiktoken.Encoding = tiktoken.encoding_for_model("gpt-5.6-luna")
+        self._encoding: tiktoken.Encoding | None = None
 
         self.summary_client: AsyncOpenAI = AsyncOpenAI()
 
         self._db: aiosqlite.Connection | None = None
         self._chunk_id: int = 0
         self._position: int = 0
+
+    @property
+    def encoding(self) -> tiktoken.Encoding:
+        if self._encoding is None:
+            self._encoding = tiktoken.encoding_for_model("gpt-5.6-luna")
+        return self._encoding
+
+    def release_tokenizer(self) -> None:
+        """Drop the optional tokenizer and its global registry reference in Sleep."""
+        import tiktoken.registry
+
+        encoding: tiktoken.Encoding | None = getattr(self, "_encoding", None)
+        self._encoding = None
+        if encoding is not None:
+            with tiktoken.registry._lock:
+                if tiktoken.registry.ENCODINGS.get(encoding.name) is encoding:
+                    del tiktoken.registry.ENCODINGS[encoding.name]
 
     async def load(self) -> Self:
         self._db = await aiosqlite.connect(HISTORY_DB_PATH)
@@ -188,7 +205,7 @@ class History:
         else:
             raise ValueError("Offset and limit are mutually exclusive")
 
-        history_tokens: list[int] = self._encoding.encode(text, disallowed_special=())
+        history_tokens: list[int] = self.encoding.encode(text, disallowed_special=())
 
         print(f"Token size is: {len(history_tokens)}")
         return len(history_tokens)
@@ -203,7 +220,7 @@ class History:
     def _summary_parts(self, text: str) -> Iterator[str]:
         """Split oversized chunks without splitting Unicode characters."""
         if len(text) > SUMMARY_BATCH_CHARS or len(
-            self._encoding.encode(text, disallowed_special=())
+            self.encoding.encode(text, disallowed_special=())
         ) > SUMMARY_BATCH_TOKENS:
             middle: int = len(text) // 2
             if middle == 0:
@@ -222,7 +239,7 @@ class History:
         while retained and remaining >= COMPRESS_TO_SIZE - SUMMARY_OUTPUT_TOKENS:
             chunk: ResponseInputParam = retained.pop(0)
             compressed.append(chunk)
-            remaining -= len(self._encoding.encode(
+            remaining -= len(self.encoding.encode(
                 get_text_from_history_part([chunk]), disallowed_special=(),
             ))
         if not compressed:

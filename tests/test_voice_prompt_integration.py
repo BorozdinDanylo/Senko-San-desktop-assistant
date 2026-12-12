@@ -34,6 +34,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             stream([]),
         ])
         speaker = Speaker.__new__(Speaker)
+        speaker.memory: Any = types.SimpleNamespace(context="", retrieve=AsyncMock())
         speaker.vision_outputs: dict[str, Any] = {}
         text_queue = asyncio.Queue()
         class SpokenQueue(asyncio.Queue):
@@ -95,6 +96,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             yield types.SimpleNamespace(type="response.output_item.done", item=call)
         fake_tool.execute.side_effect = execute
         speaker: Any = module.Speaker.__new__(module.Speaker)
+        speaker.memory: Any = types.SimpleNamespace(context="", retrieve=AsyncMock())
         speaker.vision_outputs: dict[str, Any] = {}
         history: list[dict[str, Any]] = []
         async def add(item: dict[str, Any]) -> None:
