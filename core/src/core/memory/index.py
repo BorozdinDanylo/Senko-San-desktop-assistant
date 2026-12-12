@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import logging
 from pathlib import Path
 import re
 import sqlite3
@@ -94,14 +95,19 @@ class MemoryIndex:
                 continue
             name: str = str(resolved)
             seen.add(name)
-            raw: bytes = path.read_bytes()
+            try:
+                raw: bytes = path.read_bytes()
+                text: str = raw.decode("utf-8")
+            except (OSError, UnicodeError):
+                logging.getLogger(__name__).warning("Cannot read a Markdown memory file; previous index preserved")
+                continue
             digest: str = hashlib.sha256(raw).hexdigest()
             existing: tuple[str, str] | None = self.db.execute(
                 "SELECT digest, model FROM memory_files WHERE path=?", (name,),
             ).fetchone()
             if existing == (digest, self.model_version):
                 continue
-            blocks: list[Block] = split_markdown(raw.decode("utf-8"))
+            blocks: list[Block] = split_markdown(text)
             vectors: list[list[float]] = self.embed([block.heading + "\n" + block.text for block in blocks]) if blocks else []
             if len(vectors) != len(blocks):
                 raise ValueError("Embedding backend returned wrong batch size")
