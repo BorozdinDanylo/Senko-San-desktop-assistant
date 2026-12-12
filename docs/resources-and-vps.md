@@ -23,9 +23,16 @@ bridge preserving long-running Codex monitoring. Removing imports from `sys.modu
 would not safely unload these libraries. The release guarantees ownership/termination
 of its model child, not that no unrelated application uses the GPU.
 
+The terminal shell is now lazy: importing tools or starting in Sleep does not spawn
+bash. Sleep/shutdown closes the owned PTY and clears the emulation buffers. Shell working
+directory, variables and interactive programs reset across Sleep; normal Active/Silent
+use preserves the same session. Codex remote turns are independent and are not cancelled.
+
 ## Measurements from this checkout
 
-These are offline construction probes on the development machine, not a live connected
+These probes were recorded before the final lazy-terminal patch (which removes the
+eager bash child); rerun the process-tree sampler for current combined figures. They are
+offline construction probes on the development machine, not a live connected
 server, actual Sleep acceptance test or maximum workload benchmark:
 
 | Probe | RSS KiB |

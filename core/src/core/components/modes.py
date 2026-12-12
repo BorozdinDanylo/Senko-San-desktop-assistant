@@ -10,6 +10,7 @@ from typing import Any, TYPE_CHECKING
 
 from core.components.mode import ModeState
 from core.components.queues import Queues
+from core.components.runtime import close_terminal
 from core.speech import SpeechService
 from senko_protocol.enum import RuntimeMode
 from senko_protocol.path import BASE_DIR
@@ -77,6 +78,8 @@ async def supervise_modes(runtime: Runtime) -> None:
         mode: RuntimeMode = ModeState.mode
         ModeState.silent = mode == RuntimeMode.SILENT
         await runtime.senko.update_content("user", f"Runtime mode changed to {mode.value}.")
+        if mode == RuntimeMode.SLEEP:
+            await close_terminal()
         if mode == RuntimeMode.SLEEP and hasattr(runtime.senko.history, "release_tokenizer"):
             runtime.senko.history.release_tokenizer()
             gc.collect()
@@ -123,4 +126,6 @@ async def supervise_modes(runtime: Runtime) -> None:
                     queue.task_done()
             runtime.stt = None
             await SpeechService.shared().close()
+            if ModeState.mode == RuntimeMode.SLEEP:
+                await close_terminal()
             gc.collect()

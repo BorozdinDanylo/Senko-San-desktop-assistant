@@ -19,6 +19,9 @@
 - Microphone and Telegram transcription share a disposable Whisper subprocess.
   Native model workers stop in Sleep; receivers needed for waking remain available.
   CPU/int8 speech is configurable alongside the default CUDA/float16 setup.
+- The terminal shell starts only on first use. Sleep/shutdown closes its owned PTY
+  and clears terminal buffers; shell directory, variables and interactive programs
+  reset across Sleep. Ordinary Active/Silent use retains the session.
 
 All workspace package versions are 0.5.0. The optional `memory` dependency is
 `sentence-transformers>=5,<6`; the lock resolves Sentence Transformers 5.7.0 and
@@ -126,6 +129,8 @@ The [resource report](resources-and-vps.md) records offline construction probes,
 these are not connected production Sleep measurements or maximum-load results. No real model
 peak-memory or maximum-load throughput benchmark was run as part of dependency
 resolution. Scheduled external effects are not guaranteed exactly once after a crash.
+Those construction probes predate the final lazy-terminal patch; rerun the process-tree
+sampler for current combined figures instead of treating them as post-patch measurements.
 
 Release checks include `uv lock --check` (115 resolved packages), inspection of locked
 CPython 3.14 CPU wheel metadata, and `uv pip check` against the pre-existing development
@@ -133,9 +138,9 @@ environment (122 installed packages, compatible). That environment has not been 
 to the new lock, so these checks do not claim a tested installation of the optional model
 stack. No owner environment packages or model files were changed.
 
-Final integrated validation passed all 279 offline unit/integration tests, including
-private D-Bus tests and shielded receipt-store shutdown regression tests. All four
-bundled skills passed the skill frontmatter/scaffold validator. Workspace/lock versions,
+Final integrated validation passed all 284 offline unit/integration tests, including
+private D-Bus tests, shielded receipt-store shutdown and terminal lifecycle regression
+tests. All four bundled skills passed the skill frontmatter/scaffold validator. Workspace/lock versions,
 CPU wheel metadata and local documentation links were checked. These checks do not
 exercise a live Telegram account, paid API, real microphone/GPU, or downloaded model.
 
