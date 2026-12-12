@@ -30,6 +30,9 @@ dependencies = [
     "senko-client",
 ]
 
+[project.optional-dependencies]
+memory = ["sentence-transformers>=5,<6"]
+
 [tool.uv.workspace]
 members = ["core", "client", "protocol"]
 

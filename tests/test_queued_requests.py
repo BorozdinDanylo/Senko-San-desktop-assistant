@@ -61,6 +61,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tools.stop)
         self.speaker: Any = self.module.Speaker.__new__(self.module.Speaker)
         self.speaker.vision_outputs: dict[str, Any] = {}
+        self.speaker.memory = SimpleNamespace(context="", retrieve=AsyncMock())
         self.speaker.history = self.history
         NewMessage.clear()
         self.addCleanup(NewMessage.clear)

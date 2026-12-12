@@ -22,6 +22,7 @@ import logging
 from openai import OpenAIError
 from core.components.mode import ModeState
 from core.components.incoming import IncomingMessage
+from core.memory.service import MemoryService
 from senko_protocol.enum import RuntimeMode
 
 
@@ -35,6 +36,7 @@ class Speaker:
     def __init__(self) -> None:
         self.history: History = History()
         self.context: str = ""
+        self.memory: MemoryService = MemoryService()
         self.vision_outputs: dict[str, FunctionCallOutput] = {}
 
         self.client: AsyncOpenAI = AsyncOpenAI()
@@ -116,6 +118,7 @@ class Speaker:
             await ModeState.request(requested)
 
     async def accept_input(self, text: str | IncomingMessage) -> None:
+        await self.memory.retrieve(text.text if isinstance(text, IncomingMessage) else text)
         if isinstance(text, IncomingMessage):
             accepting: asyncio.Task[None] = asyncio.create_task(self.accept_incoming(text))
             try:
@@ -146,6 +149,8 @@ class Speaker:
             if item.get("type") == "function_call_output" else item
             for item in self.history.get()
         ]
+        if self.memory.context:
+            messages.append(EasyInputMessageParam(role="user", content=self.memory.context))
         response_id: str = uuid4().hex
         if not ModeState.silent:
             await Events.on_response_started.emit(response_id)
