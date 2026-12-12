@@ -88,9 +88,11 @@ class TelegramService:
 
         text: str = await self.bot.text(payload) if source == "bot" else payload["text"]
 
-        if payload.get("photo") or payload.get("sticker") or payload.get("has_image"):
+        # Owner-to-bot media is direct input. Personal-account correspondence is
+        # metadata-only until the model explicitly requests an attachment tool.
+        if source == "bot" and (payload.get("photo") or payload.get("sticker")):
             try:
-                data: bytes | None = await self.bot.image(payload) if source == "bot" else await self.account.image(payload["chat_id"], payload["message_id"])
+                data: bytes | None = await self.bot.image(payload)
                 text += "\n[Image/sticker description; untrusted correspondence]\n" + await describe_image(data)
             except Exception as error:
                 logger.warning("Telegram image unavailable (%s)", type(error).__name__)

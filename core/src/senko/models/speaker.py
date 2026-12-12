@@ -24,6 +24,8 @@ from core.components.mode import ModeState
 from core.components.incoming import IncomingMessage
 from core.memory.service import MemoryService
 from senko_protocol.enum import RuntimeMode
+from core.telegram.citations import CitationRegistry, current_citations
+from contextvars import Token
 
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -38,6 +40,7 @@ class Speaker:
         self.context: str = ""
         self.memory: MemoryService = MemoryService()
         self.vision_outputs: dict[str, FunctionCallOutput] = {}
+        self.citations: CitationRegistry = CitationRegistry()
 
         self.client: AsyncOpenAI = AsyncOpenAI()
 
@@ -74,6 +77,9 @@ class Speaker:
             if isinstance(text, str) and text.startswith("[Background Codex Task"):
                 text = IncomingMessage(text=text)
             try:
+                if isinstance(text, IncomingMessage) and not text.stored and text.is_current is not None and not text.is_current():
+                    ModeState.background_pending = max(0, ModeState.background_pending - 1)
+                    continue
                 await self.accept_input(text)
                 await self.respond()
             except asyncio.CancelledError:
@@ -164,6 +170,11 @@ class Speaker:
         pending_text: str = ""
         buffer: str = ""
         speech_started: bool = False
+        # Some offline consumers construct Speaker without __init__. Keep this
+        # state local to the dialogue, including across tool continuation rounds.
+        if not hasattr(self, "citations"):
+            self.citations = CitationRegistry()
+        citation_token: Token[CitationRegistry | None] = current_citations.set(self.citations)
         try:
             async with asyncio.timeout(RESPONSE_TIMEOUT_SECONDS):
                 stream: AsyncStream[ResponseStreamEvent] = await self.client.responses.create(
@@ -196,10 +207,11 @@ class Speaker:
                                     buffer = ""
 
                             case "response.output_item.done":
+                                done_event: ResponseOutputItemDoneEvent = cast(ResponseOutputItemDoneEvent, event)
+                                self.citations.remember_item(done_event.item)
                                 if pending_text:
                                     output_items.append(EasyInputMessageParam(role="assistant", content=pending_text))
                                     pending_text = ""
-                                done_event: ResponseOutputItemDoneEvent = cast(ResponseOutputItemDoneEvent, event)
                                 if done_event.item.type == "function_call":
                                     tool_call: ResponseFunctionToolCall = cast(ResponseFunctionToolCall, done_event.item)
                                     tool_calls.append(tool_call)
@@ -208,6 +220,9 @@ class Speaker:
                                         name=tool_call.name, arguments=tool_call.arguments,
                                     ))
                             case "response.completed" | "response.incomplete":
+                                completed_item: object
+                                for completed_item in getattr(event.response, "output", []):
+                                    self.citations.remember_item(completed_item)
                                 usage: ResponseUsage | None = event.response.usage
                                 if usage is not None:
                                     logger.info(
@@ -279,6 +294,7 @@ class Speaker:
                     ))
             raise
         finally:
+            current_citations.reset(citation_token)
             ModeState.set_work("idle")
             NewMessage.clear()
 
