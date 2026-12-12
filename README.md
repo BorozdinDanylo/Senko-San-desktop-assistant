@@ -277,6 +277,33 @@ reserved to prevent another task from editing the same directory concurrently.
 Check the remote task's status and request cancellation as needed before
 restarting the assistant.
 
+## Memory optimization plan
+
+The original staged plan is retained below with release 0.5.0 status. Continue
+measuring server RAM, swap and GPU memory under comparable microphone and Telegram
+workloads, including sleep and wake transitions; process-lifecycle tests do not
+replace real model resource and accuracy measurements.
+
+1. **Implemented:** Speech recognition runs in a separate process that exits in
+   Sleep. Telegram recognition outside Active also closes its model child after
+   use. Real model cold-loading and GPU allocation release still need target-hardware
+   measurements.
+2. **Implemented:** One serialized speech recognition service serves microphone
+   and Telegram input, avoiding simultaneous duplicate Whisper models.
+3. **Future, conditional:** If model memory usage is still too high after both steps,
+   evaluate `int8_float16` instead of `float16`. Measure memory savings and
+   Ukrainian transcription accuracy before adopting it.
+4. **Future, fallback:** Only if step 3 still leaves memory usage too high, evaluate a
+   smaller Whisper model using representative Ukrainian recordings, comparing
+   memory use, transcription accuracy and latency.
+
+The requested total Sleep target is below 100 MB, ideally only a few tens of MB;
+it is not achieved in this release. Further coordinator process isolation is needed
+in addition to model optimization. CPU/int8 speech is configurable, but no smaller
+model or reduced GPU precision has replaced the default CUDA/float16 large-v3 setup.
+See the [resource report](docs/resources-and-vps.md) for measured construction probes
+and the remaining production measurements before selecting conditional options.
+
 ## Development checks
 
 ```bash
