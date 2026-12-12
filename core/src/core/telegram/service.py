@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import AsyncExitStack
 from functools import partial
 import json
 import logging
@@ -109,7 +110,17 @@ class TelegramService:
                 text += "\n[Image/sticker could not be viewed.]"
         return self.format_metadata(source, payload) + "\nMessage content:\n" + text
 
-    async def run(self) -> None:
+    async def close(self) -> None:
+        try:
+            await self.bot.close()
+        finally:
+            self.inbox.close()
+
+    async def run(self, *, resources: AsyncExitStack | None = None) -> None:
+        # Core owns receipt storage until all dialogue jobs have finished their
+        # shielded history/acknowledgment transaction. Standalone use owns itself.
+        if resources is not None:
+            resources.push_async_callback(self.close)
         TelegramService.current = self
         try:
             async with asyncio.TaskGroup() as workers:
@@ -120,11 +131,11 @@ class TelegramService:
                     workers.create_task(self.account.run())
         finally:
             TelegramService.current = None
-            await self.bot.close()
-            self.inbox.close()
+            if resources is None:
+                await self.close()
 
 
-async def telegram_worker() -> None:
+async def telegram_worker(*, resources: AsyncExitStack | None = None) -> None:
     try:
         config: TelegramConfig = TelegramConfig.from_env()
     except ValueError:
@@ -133,4 +144,4 @@ async def telegram_worker() -> None:
     if not config.bot_enabled and not config.account_enabled:
         return
     service: TelegramService = TelegramService(config)
-    await service.run()
+    await service.run(resources=resources)

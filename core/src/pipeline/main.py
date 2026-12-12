@@ -8,24 +8,26 @@ from core.telegram.service import telegram_worker
 from core.scheduler import scheduler_worker
 from senko_protocol.lifecycle import run_until_stopped
 import asyncio
+from contextlib import AsyncExitStack
 import logging
 
 
 async def worker() -> None:
     runtime: Runtime = Runtime()
 
-    try:
-        async with asyncio.TaskGroup() as workers:
-            workers.create_task(runtime.ipc.connection.wait_closed())
-            workers.create_task(supervise_modes(runtime))
-            workers.create_task(telegram_worker())
-            workers.create_task(scheduler_worker())
-
-    finally:
+    async with AsyncExitStack() as receipts:
         try:
-            await CodexTool.shutdown()
+            async with asyncio.TaskGroup() as workers:
+                workers.create_task(runtime.ipc.connection.wait_closed())
+                workers.create_task(supervise_modes(runtime))
+                workers.create_task(telegram_worker(resources=receipts))
+                workers.create_task(scheduler_worker(resources=receipts))
+
         finally:
-            await runtime.close()
+            try:
+                await CodexTool.shutdown()
+            finally:
+                await runtime.close()
 
 
 def main() -> None:

@@ -1,6 +1,7 @@
 """Durable internal wake-up events, independent of user notification delivery."""
 
 import asyncio
+from contextlib import AsyncExitStack
 from datetime import datetime, timedelta, timezone
 from functools import partial
 import json
@@ -189,11 +190,14 @@ class Scheduler:
         self.db.close()
 
 
-async def scheduler_worker() -> None:
+async def scheduler_worker(*, resources: AsyncExitStack | None = None) -> None:
     scheduler: Scheduler = Scheduler(Path(os.environ.get("SENKO_SCHEDULER_DB") or "/home/Senka/memory/scheduler.db"))
+    if resources is not None:
+        resources.callback(scheduler.close)
     Scheduler.current = scheduler
     try:
         await scheduler.run()
     finally:
         Scheduler.current = None
-        scheduler.close()
+        if resources is None:
+            scheduler.close()
