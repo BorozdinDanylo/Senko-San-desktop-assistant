@@ -77,6 +77,23 @@ class MemoryIndexTests(unittest.TestCase):
             self.index.refresh()
         self.assertEqual(len(self.index.search("cat")), 1)
 
+    def test_old_model_vectors_in_unreadable_file_do_not_break_new_model_search(self) -> None:
+        bad: Path = self.root / "bad.md"
+        bad.write_text("# Cat\ncat")
+        self.index.refresh()
+        bad.write_bytes(b"\xff")
+        (self.root / "good.md").write_text("# Work\nwork")
+        self.index.model_version = "three-dimensions"
+
+        def new_embed(texts: Sequence[str]) -> list[list[float]]:
+            return [[1.0, 0.0, 0.0] for _ in texts]
+
+        self.index.embed = new_embed
+        self.assertEqual(self.index.refresh(), 1)
+        matches: list[dict[str, object]] = self.index.search("work")
+        self.assertEqual([match["heading_id"] for match in matches], ["work:1"])
+        self.assertEqual(self.index.db.execute("SELECT model FROM memory_files WHERE path=?", (str(bad),)).fetchone()[0], "model-v1")
+
     def test_heading_ids_fences_and_bounded_chunks(self) -> None:
         text: str = "intro\n# Same\ncat\n```\n# fake\n```\n## Child\nwork\n# Same\n" + "x" * 2000
         blocks: list[Block] = split_markdown(text)

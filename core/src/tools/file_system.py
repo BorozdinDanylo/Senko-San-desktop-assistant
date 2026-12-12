@@ -18,7 +18,13 @@ from tools.types.tool import Tool
 
 
 def _read(path: Path) -> tuple[str, str]:
-    data: bytes = path.read_bytes()
+    # Nonblocking open prevents a FIFO from hanging before we can inspect it;
+    # regular files ignore O_NONBLOCK. Devices such as /dev/zero are not text files.
+    descriptor: int = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError("Only regular UTF-8 text files can be read")
+        data: bytes = source.read()
     text: str = data.decode("utf-8")
     if "\x00" in text:
         raise ValueError("Expected a UTF-8 text file, not binary data")
@@ -33,11 +39,12 @@ def _range(lines: list[str], start: int, end: int) -> None:
 def _replace(path: Path, start: int, end: int, replacement: str, expected_sha256: str) -> str:
     # Resolve symlinks so replacing their target does not replace the symlink itself.
     target: Path = path.resolve(strict=True)
-    with target.open("rb") as source:
-        fcntl.flock(source.fileno(), fcntl.LOCK_EX)
+    descriptor: int = os.open(target, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as source:
         original_stat: os.stat_result = os.fstat(source.fileno())
         if not stat.S_ISREG(original_stat.st_mode):
             raise ValueError("Only regular text files can be edited")
+        fcntl.flock(source.fileno(), fcntl.LOCK_EX)
         text: str
         revision: str
         text, revision = _read(target)

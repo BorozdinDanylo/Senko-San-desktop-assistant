@@ -1,6 +1,7 @@
 """Filesystem contracts, Markdown locations, and stale-edit protection."""
 
 import json
+import os
 from pathlib import Path
 import tempfile
 from typing import Any
@@ -73,6 +74,16 @@ class FileSystemTests(unittest.IsolatedAsyncioTestCase):
                 await FileSystem.replace_lines(str(self.path), 1, 1, "replacement\n", revision)
         self.assertEqual(self.path.read_text(), "external\n")
         self.assertEqual(list(self.root.iterdir()), [self.path])
+
+    async def test_special_files_are_rejected_without_waiting_for_a_writer(self) -> None:
+        fifo: Path = self.root / "input.pipe"
+        os.mkfifo(fifo)
+        with self.assertRaisesRegex(ValueError, "regular"):
+            await FileSystem.line_count(str(fifo))
+        with self.assertRaisesRegex(ValueError, "regular"):
+            await FileSystem.replace_lines(str(fifo), 1, 1, "text", "unused")
+        with self.assertRaisesRegex(ValueError, "regular"):
+            await FileSystem.line_count("/dev/zero")
 
     async def test_heading_sections_duplicates_setext_and_fences(self) -> None:
         text: str = "intro\n# Root\nbody\n## Same\none\n```md\n# False\n```\n## Same\ntwo\nNext\n====\nend\n"
