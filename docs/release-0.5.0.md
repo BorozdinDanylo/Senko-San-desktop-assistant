@@ -133,6 +133,12 @@ environment (122 installed packages, compatible). That environment has not been 
 to the new lock, so these checks do not claim a tested installation of the optional model
 stack. No owner environment packages or model files were changed.
 
+Final integrated validation passed all 279 offline unit/integration tests, including
+private D-Bus tests and shielded receipt-store shutdown regression tests. All four
+bundled skills passed the skill frontmatter/scaffold validator. Workspace/lock versions,
+CPU wheel metadata and local documentation links were checked. These checks do not
+exercise a live Telegram account, paid API, real microphone/GPU, or downloaded model.
+
 See [local memory](local-memory.md), [scheduler details](internal-scheduler.md), and
 the [runtime resource report](resources-and-vps.md) for measurements and VPS sizing limits.
 
