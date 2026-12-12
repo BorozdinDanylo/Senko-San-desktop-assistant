@@ -81,13 +81,15 @@ CPU embeddings are optional: follow [local memory setup](local-memory.md).
 | --- | --- | --- |
 | Coordination, Telegram/SQLite, API LLM/TTS/Codex; no local inference | 1–2 vCPU, 1 GiB RAM, 10–20 GiB SSD | 2 vCPU, 2 GiB RAM, 20–40 GiB SSD |
 | Above plus CPU small/int8 Whisper and local multilingual embeddings | 2–4 vCPU, 4 GiB RAM, 20–40 GiB SSD | 4 vCPU, 8 GiB RAM, 40+ GiB SSD |
-| Existing CUDA large-v3 plus CPU embeddings | 4 vCPU, 8 GiB host RAM, GPU with about 6 GiB free VRAM | 4–8 vCPU, 16 GiB RAM, GPU with 8+ GiB VRAM |
+| Existing CUDA large-v3 plus CPU embeddings | 4 vCPU, 8 GiB host RAM, GPU with 6+ GiB free VRAM (estimate) | 4–8 vCPU, 16 GiB RAM, GPU with 8+ GiB VRAM |
 
 Allow extra disk for downloaded model variants, Python environment, memory/history growth,
 logs and backups. These estimates are admission candidates for testing; they do not prove
 minimum requirements or real-time performance on a cheap shared CPU. Embeddings do not
 require CUDA. GPU large-v3 operation is the main difference from a basic CPU-only VPS.
-Actual prices and a particular provider have not been evaluated.
+Upstream GPU figures benchmark large-v2; the large-v3 sizing above is an estimate
+with margin, not a measured guarantee. Actual prices and a particular provider have not
+been evaluated.
 
 Core owns dialogue/history, model workers, Telegram, scheduler, tools and server-side
 filesystem access. Desktop owns microphone capture, playback, tray and desktop vision.

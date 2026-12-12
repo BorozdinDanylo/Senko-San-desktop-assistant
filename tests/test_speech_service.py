@@ -98,7 +98,7 @@ class SpeechServiceTests(unittest.IsolatedAsyncioTestCase):
             release.set()
             results: list[Any] = await asyncio.gather(initial, queued, return_exceptions=True)
             await closing
-        self.assertIsInstance(results[0], asyncio.IncompleteReadError)
+        self.assertIsInstance(results[0], ValueError)
         self.assertIsInstance(results[1], ValueError)
         spawn.assert_awaited_once()
 
@@ -122,6 +122,26 @@ class SpeechServiceTests(unittest.IsolatedAsyncioTestCase):
         spawn.assert_not_called()
         self.assertIsNone(service.process)
 
+    async def test_microphone_recovers_from_worker_failure(self) -> None:
+        from listener.whisper.stt import SpeechToText
+        from core.components.queues import Queues
+        recognition: SpeechToText = SpeechToText()
+        audio_queue: asyncio.Queue[Any] = asyncio.Queue()
+        text_queue: asyncio.Queue[Any] = asyncio.Queue()
+        await audio_queue.put(object())
+        await audio_queue.put(object())
+        with patch.object(Queues, "audio_queue", audio_queue), patch.object(Queues, "text_analiz", text_queue), patch.object(
+            recognition, "transcribe", new=AsyncMock(side_effect=[ValueError("worker exited"), "next phrase"]),
+        ):
+            task: asyncio.Task[None] = asyncio.create_task(recognition.worker())
+            try:
+                await asyncio.wait_for(audio_queue.join(), 1)
+                self.assertEqual(text_queue.get_nowait(), "next phrase")
+                self.assertFalse(task.done())
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
     async def test_real_child_is_reaped_without_loading_native_libraries(self) -> None:
         service: SpeechService = SpeechService()
         process: asyncio.subprocess.Process = await asyncio.create_subprocess_exec(sys.executable, "-c", "import time; time.sleep(60)")
@@ -129,6 +149,31 @@ class SpeechServiceTests(unittest.IsolatedAsyncioTestCase):
         await service.close()
         self.assertIsNotNone(process.returncode)
         self.assertIsNone(service.process)
+
+    async def test_telegram_failure_releases_worker_before_any_wake(self) -> None:
+        from core.telegram.service import TelegramService
+        from core.components.mode import ModeState
+        from senko_protocol.enum import RuntimeMode
+        service: TelegramService = TelegramService.__new__(TelegramService)
+        speech: Any = Mock(transcribe=AsyncMock(side_effect=ValueError("bad audio")), close=AsyncMock())
+        with patch.object(ModeState, "mode", RuntimeMode.SLEEP), patch.object(SpeechService, "shared", return_value=speech):
+            with self.assertRaises(ValueError):
+                await service.transcribe(b"invalid")
+        speech.close.assert_awaited_once()
+
+    async def test_telegram_active_reuses_model_but_silent_releases_it(self) -> None:
+        from core.telegram.service import TelegramService
+        from core.components.mode import ModeState
+        from senko_protocol.enum import RuntimeMode
+        service: TelegramService = TelegramService.__new__(TelegramService)
+        speech: Any = Mock(transcribe=AsyncMock(return_value="text"), close=AsyncMock())
+        with patch.object(SpeechService, "shared", return_value=speech):
+            with patch.object(ModeState, "mode", RuntimeMode.ACTIVE):
+                self.assertEqual(await service.transcribe(b"encoded"), "text")
+            speech.close.assert_not_awaited()
+            with patch.object(ModeState, "mode", RuntimeMode.SILENT):
+                self.assertEqual(await service.transcribe(b"encoded"), "text")
+            speech.close.assert_awaited_once()
 
     async def test_size_validation_never_starts_model(self) -> None:
         with patch("asyncio.create_subprocess_exec") as spawn:

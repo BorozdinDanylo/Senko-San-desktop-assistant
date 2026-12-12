@@ -58,6 +58,9 @@ class SpeechService:
                 if "error" in response:
                     raise ValueError("Local speech worker failed: " + response["error"])
                 return response["text"]
+            except asyncio.IncompleteReadError as error:
+                await self._terminate()
+                raise ValueError("Local Whisper worker exited; check installed model, device and dtype") from error
             except BaseException:
                 # Cancellation must stop the native inference, not leave a to_thread running.
                 await self._terminate()
