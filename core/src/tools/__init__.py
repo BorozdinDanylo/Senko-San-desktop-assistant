@@ -6,3 +6,4 @@ from .runtime import RuntimeTool
 from .telegram import TelegramBotTool, TelegramAccountTool
 
 from .vision import VisionTool
+from .time import TimeTool

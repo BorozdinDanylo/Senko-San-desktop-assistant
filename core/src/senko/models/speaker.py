@@ -72,6 +72,9 @@ class Speaker:
             if isinstance(text, str) and text.startswith("[Background Codex Task"):
                 text = IncomingMessage(text=text)
             try:
+                if isinstance(text, IncomingMessage) and not text.stored and text.is_current is not None and not text.is_current():
+                    ModeState.background_pending = max(0, ModeState.background_pending - 1)
+                    continue
                 await self.accept_input(text)
                 await self.respond()
             except asyncio.CancelledError:
