@@ -13,7 +13,7 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(SENKO_PROMPT, (project / 'senko_prompt.md').read_text())
         self.assertNotIn('Spoken text:', SENKO_PROMPT)
         self.assertNotIn('Unspoken text:', SENKO_PROMPT)
-        for name in ('memory', 'todo'):
+        for name in ('memory', 'todo', 'communication', 'scheduling'):
             self.assertEqual(SENKO_PROMPT.count(f'/home/Senka/skills/{name}/SKILL.md'), 1)
             body = (project / 'skills' / name / 'SKILL.md').read_text().split('---', 2)[2].strip()
             self.assertNotIn(body, SENKO_PROMPT)
