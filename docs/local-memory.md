@@ -10,7 +10,7 @@ request trades latency for complete release of model memory between requests and
 Install the optional dependency in the runtime environment:
 
 ```sh
-uv sync --extra memory
+uv sync --locked --all-packages --extra memory
 ```
 
 Download a multilingual sentence-transformers model once on an internet-connected machine,
@@ -18,17 +18,22 @@ then copy its complete saved directory to the runtime (the runtime itself is off
 
 ```python
 from sentence_transformers import SentenceTransformer
-model = SentenceTransformer("sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2", device="cpu")
+model: SentenceTransformer = SentenceTransformer("sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2", device="cpu")
 model.save("/home/Senka/models/memory-embedding")
 ```
 
 The runtime uses `local_files_only=True`, disables Hub/Transformers networking, hides CUDA
-and refuses custom remote model code. Python 3.14 wheels for this optional stack must be
-available on the target platform; if not, use a compatible separate interpreter environment
-and adapt the worker interpreter before deployment. This release does not install or
-silently download model files. Missing dependencies/models disable retrieval with a log
+and refuses custom remote model code. Release dependency metadata resolved successfully,
+including CPython 3.14 Linux CPU PyTorch wheels in the lock. The complete optional stack
+and real model have not been installed or inference-tested in this development session;
+check the target platform and model with the [release installation checklist](release-0.5.0.md).
+The lock uses the official CPU PyTorch index; existing CUDA 12 speech dependencies remain.
+This release does not install or silently download model files. Missing dependencies/models disable retrieval with a log
 warning; ordinary dialogue continues. There is no lexical substitute pretending to be
 semantic search.
+
+Embedding computation stays local. Selected retrieved matches can subsequently enter
+the remote dialogue model's context when Senko uses them to answer a request.
 
 Configuration: `SENKO_MEMORY_ROOT` (default `/home/Senka/memory`),
 `SENKO_MEMORY_MODEL` (default `/home/Senka/models/memory-embedding`),
