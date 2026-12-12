@@ -1,3 +1,4 @@
+from core.components.openai_http import ipv4_client
 from senko import SENKO_PROMPT, SENKO_MODEL_NAME, SENKO_REASONING_MODE, NewMessage
 from core.components import Queues, Events, History
 from tools import Tool
@@ -42,7 +43,7 @@ class Speaker:
         self.vision_outputs: dict[str, FunctionCallOutput] = {}
         self.citations: CitationRegistry = CitationRegistry()
 
-        self.client: AsyncOpenAI = AsyncOpenAI()
+        self.client: AsyncOpenAI = AsyncOpenAI(http_client=ipv4_client())
 
     async def update_content(
             self,

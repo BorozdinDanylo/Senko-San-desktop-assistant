@@ -63,3 +63,24 @@ class HistoryMemoryTests(unittest.IsolatedAsyncioTestCase):
         if history._db is not None:
             await history._db.close()
         self.assertEqual(self.database.read_bytes(), b'not a database')
+
+    async def test_restart_skips_unpaired_tools_without_replaying_or_deleting(self) -> None:
+        history: types.History = types.History.__new__(types.History)
+        await history.load()
+        assert history._db is not None
+        self.addAsyncCleanup(history._db.close)
+        await history.add({'type': 'function_call', 'name': 'terminal_command',
+                           'call_id': 'interrupted', 'arguments': '{}'})
+        await history.add({'type': 'function_call', 'name': 'inspect',
+                           'call_id': 'done', 'arguments': '{}'})
+        await history.add({'type': 'function_call_output', 'call_id': 'done', 'output': 'ok'})
+        await history.add({'type': 'function_call_output', 'call_id': 'lost', 'output': 'missing'})
+        await history.add({'role': 'user', 'content': 'hello'})
+
+        restored: types.History = types.History.__new__(types.History)
+        await restored.load()
+        assert restored._db is not None
+        self.addAsyncCleanup(restored._db.close)
+        self.assertEqual(restored.get(), [history.get()[0], *history.get()[2:4], history.get()[-1]])
+        async with restored._db.execute('SELECT COUNT(*) FROM messages') as cursor:
+            self.assertEqual((await cursor.fetchone())[0], 5)
