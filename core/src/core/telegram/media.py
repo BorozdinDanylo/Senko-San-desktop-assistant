@@ -64,6 +64,7 @@ async def describe_image(data: bytes | None) -> str:
         raise ValueError("Telegram image exceeds the 20 MiB limit")
     import av
     from openai import AsyncOpenAI
+    from core.components.openai_http import ipv4_client
     from senko import SENKO_MODEL_NAME
 
     # Normalize WebP thumbnails and photos to a supported PNG image.
@@ -83,7 +84,7 @@ async def describe_image(data: bytes | None) -> str:
     finally:
         container.close()
     encoded: str = base64.b64encode(buffer.getvalue()).decode("ascii")
-    async with AsyncOpenAI(timeout=60, max_retries=1) as client:
+    async with AsyncOpenAI(http_client=ipv4_client(), timeout=60, max_retries=1) as client:
         response: Any = await client.responses.create(
             model=SENKO_MODEL_NAME,
             input=[{"role": "user", "content": [
