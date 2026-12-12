@@ -7,6 +7,8 @@
 
 # Task completion and commits
 
+- Always follow Git Flow. Before making changes, create or switch to a dedicated working branch appropriate to the task, such as `feature/...`, `bugfix/...`, `chore/...`, `release/...`, or `hotfix/...`.
+- Never commit directly to `master` or `develop`. Use `develop` as the base for ordinary task branches and `master` as the base for hotfix branches; integrate completed work through the Git Flow merge process.
 - After completing each implementation task, run the checks relevant to the changed behavior and review the diff before committing.
 - If checks fail, fix the problem and rerun the relevant checks. If a problem cannot be resolved or requires clarification, ask the user before committing.
 - Once the implementation is complete and checks pass, create a local Git commit for the task.

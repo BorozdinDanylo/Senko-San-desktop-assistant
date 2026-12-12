@@ -467,6 +467,12 @@ def install(desktop_user: str, credentials: str, layout: Layout, *, offline: boo
     if offline:
         sync.extend(['--offline', '--no-python-downloads'])
     run(sync, env=environment, cwd=layout.target)
+
+    # Removing a CUDA 13 wheel can delete files shared with the retained CUDA 12 wheel.
+    packages: Path = layout.target / '.venv/lib/python3.14/site-packages'
+    if any(packages.glob('nvidia_cudnn_cu12-*.dist-info')) and not (packages / 'nvidia/cudnn/lib/libcudnn.so.9').is_file():
+        run([*sync, '--reinstall-package', 'nvidia-cudnn-cu12'], env=environment, cwd=layout.target)
+
     run(['runuser', '-u', 'Senka', '--', str(layout.target / '.venv/bin/python'),
          '-c', 'import senko_protocol; import senko_client'])
     core: pwd.struct_passwd = pwd.getpwnam('Senka')
