@@ -1,16 +1,18 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 import io
+import json
 import logging
-from typing import Any
+from pathlib import Path
+from typing import Any, BinaryIO
 
 import httpx
 
 from core.telegram.config import TelegramConfig
 from core.telegram.inbox import TelegramInbox
+from core.telegram.media import MAX_VOICE_BYTES
 
 
-MAX_VOICE_BYTES: int = 20 * 1024 * 1024
 logger: logging.Logger = logging.getLogger(__name__)
 
 
@@ -123,8 +125,11 @@ class TelegramBot:
         return content
 
     async def send(self, text: str, reply_to_message_id: int | None = None) -> list[int]:
+        from core.telegram.citations import render_links
+
         if not self.config.bot_enabled:
             raise RuntimeError("Telegram bot is not configured")
+        text = render_links(text)
         if not text.strip():
             raise ValueError("Message text must not be empty")
         ids: list[int] = []
@@ -136,6 +141,36 @@ class TelegramBot:
             result: dict[str, Any] = await self.call("sendMessage", **parameters)
             ids.append(result["message_id"])
         return ids
+
+    async def send_photo(
+        self, path: str, caption: str = "", reply_to_message_id: int | None = None,
+    ) -> int:
+        from core.telegram.citations import render_links
+        from core.telegram.media import validate_photo
+
+        if not self.config.bot_enabled:
+            raise RuntimeError("Telegram bot is not configured")
+        caption = render_links(caption)
+        photo: Path = Path(path).expanduser()
+        if not photo.is_file():
+            raise ValueError("Photo upload must be a regular local file")
+        parameters: dict[str, str] = {"chat_id": str(self.config.owner_id), "caption": caption}
+        if reply_to_message_id is not None:
+            parameters["reply_parameters"] = json.dumps({"message_id": reply_to_message_id})
+        file: BinaryIO
+        try:
+            with photo.open("rb") as file:
+                validate_photo(file, caption)
+                response: httpx.Response = await self.http.post(
+                    f"https://api.telegram.org/bot{self.config.bot_token}/sendPhoto",
+                    data=parameters, files={"photo": (photo.name, file)},
+                )
+            data: dict[str, Any] = response.json()
+            if not response.is_success or not data.get("ok"):
+                raise RuntimeError(f"Telegram Bot API sendPhoto failed (status {response.status_code})")
+            return data["result"]["message_id"]
+        except httpx.HTTPError:
+            raise RuntimeError("Telegram Bot API sendPhoto connection failed") from None
 
     async def close(self) -> None:
         await self.http.aclose()
