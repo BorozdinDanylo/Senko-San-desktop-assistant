@@ -153,8 +153,11 @@ Then set `TELEGRAM_ACCOUNT_ENABLED=true` and restart Core. Runtime startup never
 prompts for login. The bot works independently without this account login.
 
 `TELEGRAM_ACCOUNT_CHAT_IDS` optionally limits personal-account receiving, sending
-and marking read to comma-separated numeric chat IDs. Blank allows incoming
-messages from all accessible chats. Incoming notifications include sender, chat,
+and marking read to comma-separated numeric chat IDs. Blank allows all accessible chats.
+Muted chats only deliver incoming messages if they belong to the Telegram folder
+`Senko`. This exception still respects the chat ID list. If notification settings
+cannot be checked, Core skips the message and logs a warning.
+Incoming notifications include sender, chat,
 message and reply IDs. Hidden authors remain unidentified. Correspondence is
 treated as third-party data; sending as you requires your authorization.
 `telegramaccount_list_chats` lists or searches accessible chats by title, contact name,

@@ -1,6 +1,7 @@
 """Offline Telegram transport, authorization, persistence and wake-up contracts."""
 import asyncio
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import importlib
 import io
 import json
@@ -12,6 +13,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
+from telethon import types
 
 from core.components.incoming import IncomingMessage, submit_incoming
 from core.components.mode import ModeState
@@ -20,6 +22,7 @@ from core.telegram.account import TelegramAccount
 from core.telegram.bot import TelegramBot
 from core.telegram.config import TelegramConfig
 from core.telegram.inbox import TelegramInbox
+from core.telegram.notifications import TelegramNotifications
 from core.telegram.service import TelegramService, telegram_worker
 from senko_protocol.enum import RuntimeMode
 
@@ -215,6 +218,57 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             chat=SimpleNamespace(title="Test group"), sender=SimpleNamespace(first_name="Alice", username="alice"),
             message=SimpleNamespace(id=9, raw_text="Тест", post_author=None, reply_to_msg_id=7),
         )
+
+    async def test_muted_chat_requires_senko_folder_and_tracks_changes(self) -> None:
+        account: TelegramAccount = self.service.account
+        account.ready = True
+        event: Any = self.account_event()
+        peer: types.InputPeerChat = types.InputPeerChat(100123)
+        event.get_input_chat = AsyncMock(return_value=peer)
+        muted: types.PeerNotifySettings = types.PeerNotifySettings(
+            mute_until=datetime.now(timezone.utc) + timedelta(days=1),
+        )
+        folder: types.DialogFilter = types.DialogFilter(2, types.TextWithEntities("Other", []), [], [peer], [])
+        filters: Any = SimpleNamespace(filters=[folder])
+        client: AsyncMock = AsyncMock(side_effect=[muted, filters, muted, filters])
+        account.notifications = TelegramNotifications(client)
+
+        await account.receive(event)
+        await account.receive(event)
+        self.assertEqual(client.await_count, 2)
+        self.assertFalse(self.service.inbox.pending())
+
+        folder.title.text = "Senko"
+        await account.notifications.invalidate(types.UpdateDialogFilter(2, folder))
+        await account.receive(event)
+        self.assertEqual(len(self.service.inbox.pending()), 1)
+
+    async def test_senko_group_rules_and_inherited_mute(self) -> None:
+        event: Any = self.account_event()
+        peer: types.InputPeerChat = types.InputPeerChat(100123)
+        event.get_input_chat = AsyncMock(return_value=peer)
+        folder: types.DialogFilter = types.DialogFilter(2, types.TextWithEntities("Senko", []), [], [], [], groups=True)
+        client: AsyncMock = AsyncMock(side_effect=[
+            types.PeerNotifySettings(),
+            types.PeerNotifySettings(mute_until=datetime.now(timezone.utc) + timedelta(days=1)),
+            SimpleNamespace(filters=[folder]),
+        ])
+        notifications: TelegramNotifications = TelegramNotifications(client)
+        self.assertTrue(await notifications.allows(event))
+        folder.exclude_peers = [peer]
+        self.assertFalse(await notifications.allows(event))
+        folder.exclude_peers = []
+        folder.exclude_muted = True
+        self.assertFalse(await notifications.allows(event))
+        folder.pinned_peers = [peer]
+        self.assertTrue(await notifications.allows(event))
+
+    async def test_expired_mute_does_not_require_folder(self) -> None:
+        event: Any = self.account_event()
+        event.get_input_chat = AsyncMock(return_value=types.InputPeerChat(100123))
+        client: AsyncMock = AsyncMock(return_value=types.PeerNotifySettings(mute_until=datetime.fromtimestamp(0, timezone.utc)))
+        self.assertTrue(await TelegramNotifications(client).allows(event))
+        self.assertEqual(client.await_count, 1)
 
     async def test_account_receives_sender_and_group_metadata_without_marking_read(self) -> None:
         account: TelegramAccount = self.service.account
