@@ -46,7 +46,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         history = []
         async def add(item):
             history.append(item)
-        speaker.history = types.SimpleNamespace(load=AsyncMock(), add=add, get=lambda: list(history), open_new_chunk=AsyncMock())
+        speaker.history = types.SimpleNamespace(load=AsyncMock(), add=add, get=lambda: list(history), open_new_chunk=AsyncMock(), prepare_request=AsyncMock())
         speaker.client = types.SimpleNamespace(responses=types.SimpleNamespace(create=client))
         NewMessage.clear()
         text_queue.put_nowait('Перевір')
@@ -99,7 +99,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         history: list[dict[str, Any]] = []
         async def add(item: dict[str, Any]) -> None:
             history.append(item)
-        speaker.history = types.SimpleNamespace(add=add, get=lambda: list(history), open_new_chunk=AsyncMock())
+        speaker.history = types.SimpleNamespace(add=add, get=lambda: list(history), open_new_chunk=AsyncMock(), prepare_request=AsyncMock())
         async def final() -> Any:
             yield types.SimpleNamespace(type="response.output_text.delta", delta="Роботу збережено.")
         create: AsyncMock = AsyncMock(side_effect=[stream(), final()])
