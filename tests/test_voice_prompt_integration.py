@@ -34,6 +34,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             stream([]),
         ])
         speaker = Speaker.__new__(Speaker)
+        speaker.memory: Any = types.SimpleNamespace(context="", retrieve=AsyncMock())
         speaker.vision_outputs: dict[str, Any] = {}
         text_queue = asyncio.Queue()
         class SpokenQueue(asyncio.Queue):
@@ -46,7 +47,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         history = []
         async def add(item):
             history.append(item)
-        speaker.history = types.SimpleNamespace(load=AsyncMock(), add=add, get=lambda: list(history), open_new_chunk=AsyncMock())
+        speaker.history = types.SimpleNamespace(load=AsyncMock(), add=add, get=lambda: list(history), open_new_chunk=AsyncMock(), prepare_request=AsyncMock())
         speaker.client = types.SimpleNamespace(responses=types.SimpleNamespace(create=client))
         NewMessage.clear()
         text_queue.put_nowait('Перевір')
@@ -95,11 +96,12 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             yield types.SimpleNamespace(type="response.output_item.done", item=call)
         fake_tool.execute.side_effect = execute
         speaker: Any = module.Speaker.__new__(module.Speaker)
+        speaker.memory: Any = types.SimpleNamespace(context="", retrieve=AsyncMock())
         speaker.vision_outputs: dict[str, Any] = {}
         history: list[dict[str, Any]] = []
         async def add(item: dict[str, Any]) -> None:
             history.append(item)
-        speaker.history = types.SimpleNamespace(add=add, get=lambda: list(history), open_new_chunk=AsyncMock())
+        speaker.history = types.SimpleNamespace(add=add, get=lambda: list(history), open_new_chunk=AsyncMock(), prepare_request=AsyncMock())
         async def final() -> Any:
             yield types.SimpleNamespace(type="response.output_text.delta", delta="Роботу збережено.")
         create: AsyncMock = AsyncMock(side_effect=[stream(), final()])

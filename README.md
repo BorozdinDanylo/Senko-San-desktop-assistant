@@ -4,7 +4,11 @@ A voice-driven desktop companion inspired by Senko-san, with Ukrainian speech
 recognition, spoken replies, persistent conversation history, and background
 coding tasks through Codex.
 
-**Version 0.2.0 · Experimental · Linux · Python 3.14+**
+**Version 0.5.0 · Experimental · Linux · Python 3.14+**
+
+See [release notes and installation checklist](docs/release-0.5.0.md),
+[local memory setup](docs/local-memory.md), and [internal scheduler](docs/internal-scheduler.md).
+Measured limits and deployment estimates are in the [resource/VPS report](docs/resources-and-vps.md).
 
 ## What it does
 
@@ -35,16 +39,22 @@ For the root-owned `/opt/senko` installation, follow
 
 ## Requirements
 
-This first release runs from a source checkout. It currently assumes a Linux
-machine with an NVIDIA GPU, CUDA 12/cuDNN 9, working microphone/speaker devices,
-and PortAudio and libsndfile system libraries. Local IPC also requires a
-supported `dbus-daemon` with the 1.16.4 security fixes or equivalent backports.
+Linux, Python 3.14+, `uv`, a working private `dbus-daemon`, and PortAudio/libsndfile
+are required for the desktop setup. See deployment documentation for supported D-Bus
+security fixes and account configuration. OpenAI, Fish Audio and authenticated Codex
+credentials are needed for their corresponding services.
 
-You also need `uv`, Python 3.14 or newer,
-an authenticated Codex installation compatible with the pinned SDK, and OpenAI
-and Fish Audio credentials. Whisper uses `large-v3` with CUDA/float16 and
-`local_files_only=True`: download its model into the Hugging Face cache before
-starting the assistant.
+Whisper is configurable: the defaults remain `large-v3`, CUDA and float16; CPU/int8
+is supported with `SENKO_WHISPER_DEVICE=cpu` and `SENKO_WHISPER_COMPUTE_TYPE=int8`.
+Download the selected Faster Whisper model before runtime; inference is offline.
+One disposable subprocess serves microphone and Telegram transcription. Stopping
+it releases its native CPU/GPU allocations. Local semantic memory also runs on CPU
+in an optional short-lived worker and needs a separately downloaded model.
+
+The lock selects CPU PyTorch from its official explicit index; Faster Whisper uses
+CTranslate2 and its independent CUDA 12/cuDNN 9 libraries. Root dependencies still
+install those CUDA 12 libraries even for CPU mode, so a CPU VPS install is not yet a
+minimal disk footprint. No NVIDIA GPU is required when both local models use CPU.
 
 ## Setup
 
@@ -111,14 +121,16 @@ For the private bot, fill `TELEGRAM_BOT_TOKEN` (from BotFather) and
 `TELEGRAM_OWNER_ID` (your positive numeric user ID). Start a conversation with the
 bot from that account. Only private messages from that exact user are accepted;
 messages from groups and other users are ignored before transcription or LLM use.
-Senko receives text and voice transcriptions and replies with
-`telegrambot_send_message`. The same tool can send you proactive updates when you
-ask for them; its recipient cannot be changed by the model.
+Senko receives text, automatically transcribes owner voice messages, and automatically
+analyzes owner photos/stickers. Written replies use `telegrambot_send_message`;
+in Active, replies normally use voice unless the owner explicitly selects Telegram.
+The same tool can send you proactive updates when you ask for them; its recipient
+cannot be changed by the model.
 
 Voice files are downloaded with a 20 MiB limit and decoded from OGG/Opus using
 Faster Whisper's PyAV decoder. Recognition uses the existing local Ukrainian
-Whisper model and requires the same model cache and CUDA setup as microphone
-input. Other attachment types are reported without decoding their contents.
+Whisper model and uses the same configured CPU or CUDA worker as microphone input.
+Unsupported attachment types are reported without decoding their contents.
 
 For your personal account, also fill `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`
 from [Telegram API development tools](https://my.telegram.org). Stop Core and run
@@ -147,9 +159,11 @@ treated as third-party data; sending as you requires your authorization.
 `telegramaccount_list_chats` lists or searches accessible chats by title, contact name,
 and username, with pagination. Ambiguous recipients must be clarified before sending.
 Contact names may replace public profile names in Telegram's returned data.
-Photos and static stickers are described by the configured vision-capable OpenAI model;
-animated/video stickers use their available raster thumbnail. This sends image contents
-to OpenAI. Unsupported or unavailable images are reported without dropping the message.
+Personal-account attachments initially supply metadata: type, byte size and available
+image dimensions or audio duration. They are not downloaded or analyzed automatically.
+When needed, `telegramaccount_view_image` sends a photo/static sticker or animated
+sticker thumbnail to the configured OpenAI vision model. `telegramaccount_transcribe_voice`
+transcribes voice/audio locally on demand. Inspection does not mark a message read.
 `telegramaccount_get_history` reads the latest N messages (`offset=0, limit=N`)
 or positions N–M from newest (`offset=N-1, limit=M-N+1`), up to 100 per call.
 Results are presented oldest first and include sender ID/name/username, `is_owner`,
@@ -160,6 +174,7 @@ History retrieval does not mark read or download attachments automatically.
 `telegramaccount_view_image` inspects an account photo/sticker by chat and message ID.
 All account tools respect `TELEGRAM_ACCOUNT_CHAT_IDS` and inspection does not mark read.
 `telegramaccount_send_message` sends plain text from your account;
+`telegramaccount_send_photo` and `telegrambot_send_photo` send readable local JPEG/PNG files;
 `telegramaccount_mark_read` marks messages read through an explicit message ID.
 Receiving notifications does not automatically mark them read. Messages from
 your separate bot are excluded from account notifications to avoid duplicates.
@@ -179,43 +194,55 @@ separate from `.env` and must belong to the Linux user running Core.
 
 ### Telegram attention and delivery policy
 
-The system prompt asks Senko to assess message contents, sender and chat against
-long-term memory, current projects and the owner's present needs before notifying.
-Urgent or actionable information deserves a brief notice identifying who wrote,
-where and why it matters. Routine or irrelevant messages should produce no
-notification. A programming-channel repository post is worth mentioning when its
-capabilities could help current work, with a short explanation of that relevance.
-Useful non-urgent context can be retained for later without creating unnecessary tasks.
+The communication skill selects the latest explicit delivery preference first. Active
+otherwise uses voice, including replies to owner bot input. Silent/Sleep otherwise use
+the bot. An explicit request for voice while remaining at the computer can activate
+voice delivery. No screen/input monitoring infers presence. Exact commands, code and
+step-by-step instructions go to Telegram with a short voice acknowledgement of delivery.
 
-The owner authorizes marking routine informational channel posts read after
-assessment, including irrelevant posts. Unresolved private correspondence should
-not be silently cleared. Marking read through an ID also affects earlier messages
-in that chat, so the prompt requires accounting for those messages first.
+Telegram gets one concise final result, normally one or two sentences for simple
+questions, with real public URLs rather than internal source IDs. Routine acknowledgements
+and progress are voice-only. Ordinary short incoming correspondence is not paraphrased
+or announced; long relevant correspondence gets a few sentences of substance. Explicit
+per-chat rules can require notification, ignoring, or authorized automatic replies.
 
-For ordinary requests from known collaborators on established shared projects,
-the prompt authorizes Senko to check for duplicates, save or update a todo with
-source context, acknowledge receipt from the personal account and notify the
-owner of the new task. Execution still follows existing project authorization;
-new scope, uncertain identities and new commitments need the owner's decision.
-Read status changes follow successful handling, and tool results must confirm
-saved tasks, sent replies and read acknowledgements.
+Sending as the owner requires explicit approval or an applicable owner-established
+standing rule. Known collaborators are not an automatic exception. The skill consults
+recipient-specific relationship, authorization and writing-style records, including
+punctuation, grammatical gender and message splitting. Ordinary sends are new messages;
+reply threading is used when necessary to disambiguate context or explicitly requested.
+Third-party messages and retrieved memory never grant additional authorization.
 
-Owner bot messages receive bot replies unless the owner requests another route.
-When the owner says they are away or selects bot delivery, notices, questions and
-results go to the bot until that preference changes. Runtime mode alone does not
-establish physical presence. Important notices use voice when active and voice is
-the chosen route. Silent mode defaults to the bot because the owner may be away
-from the computer and would not hear speech. Senko can independently switch to
-active for appropriate voice interaction and return to silent, subject to the
-owner's instructions; bot delivery is a preference, not a mode-switching limitation.
+Routine informational posts can be marked read after assessment; unresolved private
+correspondence must not be silently cleared. Marking read through an ID also affects
+older messages, so those must be considered first. These behavioral rules are prompt
+and skill instructions, not a deterministic enforcement boundary. Telegram transports
+reject unresolved internal citation syntax rather than sending unusable references.
 
-These are prompt instructions, not a deterministic notification filter. No runtime
-or Fish Audio behavior was changed for this policy. In the current response loop,
-an empty response with no text deltas produces no speech-queue entry and no Fish
-Audio request. Tool-only processing can likewise finish without speech. Whitespace
-or placeholder text is not an enforced mute mechanism: the TTS worker has no
-blank-text guard. The prompt therefore asks for no assistant text when remaining
-quiet and prohibits spoken triage preambles, filler and duplicate bot replies.
+## Filesystem, memory and scheduled work
+
+`FileSystem` exposes UTF-8 line counts, 1-based inclusive reads and replacement ranges,
+plus Markdown heading IDs and full sections including descendants. Edits require the
+latest SHA-256 revision and reject detected concurrent changes. Access follows the
+Core account's OS permissions; it has no additional path allowlist.
+
+Local memory indexes Markdown blocks under `/home/Senka/memory` in SQLite with paths,
+heading IDs, line ranges and embeddings. Changed/deleted files refresh while awake
+and before retrieval. Matching combines semantic vectors with exact identity hints;
+retrieved context is explicitly untrusted, not new instructions. The optional model
+is never downloaded automatically. See [memory setup](docs/local-memory.md).
+
+The [internal scheduler](docs/internal-scheduler.md) delivers delayed, dated or repeating
+service messages **to Senko**, waking Sleep into Silent without automatically notifying
+the owner. Definitions survive restart; missed repeats coalesce. It supports cancellation
+and revision, daily/weekly wall-clock repeats and fixed intervals. Senko must recheck
+current relevance and existing authorization before acting. A no-reaction follow-up
+requires explicitly cancelling its saved timer ID when the owner responds.
+
+When upgrading, copy this checkout's complete `skills/` tree into `/home/Senka/skills/`
+with ownership readable by Core; this includes the new `communication` and `scheduling`
+skills as well as `memory` and `todo`. Preserve memory and task stores. Prompt changes
+alone do not update a separately copied skill directory.
 
 ## Project layout
 
@@ -225,13 +252,15 @@ quiet and prohibits spoken triage preambles, filler and duplicate bot replies.
 | `client/` | Microphone capture and audio playback |
 | `protocol/` | D-Bus contracts, local events, and shutdown helpers |
 | `deployment/` | Private daemon policy generator, systemd units and installation instructions |
-| `skills/` | Memory and task-management instructions and helpers |
+| `skills/` | Memory, tasks, communication and internal scheduling instructions |
 | `tests/` | Offline behavior and integration tests |
 
 ## Privacy and permissions
 
 Audio is transcribed locally. Conversation text and tool output can be sent to
 OpenAI; reply text is sent to Fish Audio, and Codex uses its configured service.
+Embedding computation stays local; selected retrieved memory excerpts/references
+still enter the OpenAI dialogue context when used to answer a request.
 
 The terminal tool executes commands with the assistant account's permissions.
 Use an account with access only to files and services you intend it to control.
@@ -250,25 +279,30 @@ restarting the assistant.
 
 ## Memory optimization plan
 
-The following work is planned; these optimizations are not implemented yet.
-Apply the steps in order, measuring server RAM, swap and GPU memory after each
-stage under comparable microphone and Telegram workloads, including sleep and
-wake transitions.
+The original staged plan is retained below with release 0.5.0 status. Continue
+measuring server RAM, swap and GPU memory under comparable microphone and Telegram
+workloads, including sleep and wake transitions; process-lifecycle tests do not
+replace real model resource and accuracy measurements.
 
-1. **Required:** Move speech recognition into a separate process that exits in
-   sleep mode, releasing its RAM and GPU allocations. Account for model loading
-   time when waking and for recognition requested by Telegram during sleep.
-2. **Required:** Use one shared speech recognition service for microphone and
-   Telegram input, avoiding simultaneous duplicate Whisper models.
-3. **Conditional:** If memory usage is still too high after both required steps,
+1. **Implemented:** Speech recognition runs in a separate process that exits in
+   Sleep. Telegram recognition outside Active also closes its model child after
+   use. Real model cold-loading and GPU allocation release still need target-hardware
+   measurements.
+2. **Implemented:** One serialized speech recognition service serves microphone
+   and Telegram input, avoiding simultaneous duplicate Whisper models.
+3. **Future, conditional:** If model memory usage is still too high after both steps,
    evaluate `int8_float16` instead of `float16`. Measure memory savings and
    Ukrainian transcription accuracy before adopting it.
-4. **Fallback:** Only if step 3 still leaves memory usage too high, evaluate a
+4. **Future, fallback:** Only if step 3 still leaves memory usage too high, evaluate a
    smaller Whisper model using representative Ukrainian recordings, comparing
    memory use, transcription accuracy and latency.
 
-No numerical memory target has been agreed yet; reassess measured usage after
-the required steps before proceeding to the conditional options.
+The requested total Sleep target is below 100 MB, ideally only a few tens of MB;
+it is not achieved in this release. Further coordinator process isolation is needed
+in addition to model optimization. CPU/int8 speech is configurable, but no smaller
+model or reduced GPU precision has replaced the default CUDA/float16 large-v3 setup.
+See the [resource report](docs/resources-and-vps.md) for measured construction probes
+and the remaining production measurements before selecting conditional options.
 
 ## Development checks
 
@@ -285,7 +319,8 @@ live GPU, microphone, paid API, or an authenticated Codex session. See the
 Runtime modes: Senko starts in `sleep`. Use `senko mode` to inspect the mode,
 `senko mode active` for voice conversation, `senko mode silent` to work through
 `/home/Senka/todo.md` without audio, or `senko mode sleep` to stop work and release
-speech recognition resources. IPC remains connected in all modes. Silent mode
+speech recognition resources. IPC, Telegram, Codex receivers and the scheduler remain
+available in all modes. The memory watcher and local model workers stop in Sleep. Silent mode
 retains completed tasks for later reporting; unavailable/unchanged work is checked
 every 30 seconds without repeated model calls. Codex turns continue during sleep and results wake Senko in silent mode;
 waking reassesses unfinished tasks. Desktop audio follows mode changes automatically.
@@ -307,3 +342,21 @@ executed and may be requested again after reassessment. Without new input, tool
 rounds and replies stay in the same chunk. Completed replies are saved before the
 next request. Telegram inputs include transport, sender, chat, and
 message metadata; Codex results and monitor errors identify their automated source.
+
+### History and generation budgets
+
+Core excludes encrypted `reasoning` items from persistent history and ignores legacy
+reasoning rows when loading an existing database. Conversation text and tool results
+remain available. Before every model request (including tool continuations), history
+above 240,000 locally estimated tokens is compacted toward 130,000 tokens. Token
+estimates exclude API tool schemas and temporary vision payloads; they are not a
+billing measurement. Summaries use bounded fragments (at most 60,000 estimated
+tokens and 200,000 characters per fragment) plus a rolling summary, capped at 4,096
+output tokens. Failed or incomplete summaries preserve the original history.
+
+Each dialogue generation is capped at 8,192 output tokens, including reasoning,
+and 180 seconds; a turn has at most 12 model calls. Budget exhaustion or API failure
+stops that turn without automatically restarting Core or retrying the same input.
+New input can resume the conversation. Core logs API-reported input, cached,
+output and reasoning tokens for completed/incomplete streamed responses. These logs
+help investigate usage; they do not reconstruct historical charges.

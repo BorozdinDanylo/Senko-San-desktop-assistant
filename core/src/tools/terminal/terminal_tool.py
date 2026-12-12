@@ -1,139 +1,170 @@
+"""Lazy persistent terminal; Sleep/shutdown closes only the owned PTY session."""
 from tools.types.tool import Tool
+from collections.abc import Awaitable, Callable
 from pydantic import Field
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 import asyncio
+import os
 import pexpect
 import pyte
 
-from dotenv import load_dotenv
-load_dotenv()
 
-
-@Tool.initialize_class
 class TerminalTool(Tool):
-    rows: int
-    cols: int
-    process: pexpect.pty_spawn.spawn
-    screen_buffer: pyte.Screen
-    stream: pyte.Stream
+    rows: int = 30
+    cols: int = 120
+    process: pexpect.spawn | None = None
+    screen_buffer: pyte.Screen | None = None
+    stream: pyte.Stream | None = None
     prompt: Literal["__SENKO_PROMPT__"] = "__SENKO_PROMPT__"
+    _lock: asyncio.Lock = asyncio.Lock()
+    _operation: asyncio.Task[Any] | None = None
+    _closing: int = 0
 
     @classmethod
-    def initialize(cls):
-        cls.rows = 30
-        cls.cols = 120
+    async def _blocking[T](cls, callback: Callable[[], T]) -> T:
+        """Join creation/close even on cancellation; never leave an unowned thread."""
+        # Executor futures are not independently cancelled by asyncio's global
+        # task shutdown; shielding retains the handle until native work settles.
+        work: asyncio.Future[T] = asyncio.get_running_loop().run_in_executor(None, callback)
+        cancelled: bool = False
+        result: T
+        while True:
+            try:
+                result = await asyncio.shield(work)
+                break
+            except asyncio.CancelledError:
+                if work.done():
+                    raise
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
+        return result
 
+    @classmethod
+    def _spawn(cls) -> None:
         cls.process = pexpect.spawn(
-            "/bin/bash",
-            ["--noprofile", "--norc"],
-            encoding="utf-8",
-            echo=False,
+            "/bin/bash", ["--noprofile", "--norc"], encoding="utf-8", echo=False,
             dimensions=(cls.rows, cls.cols),
+            env={**os.environ, "PS1": cls.prompt + " ", "PROMPT_COMMAND": "", "TERM": "dumb"},
         )
+        cls.process.delaybeforesend = None
+        os.set_blocking(cls.process.child_fd, False)
 
-        cls.process.setwinsize(
-            cls.rows,
-            cls.cols,
-        )
+    @classmethod
+    async def _ensure_session(cls) -> None:
+        if cls.process is not None and not cls.process.isalive():
+            await cls._close_session()
+        if cls.process is None:
+            await cls._blocking(cls._spawn)
+            assert cls.process is not None
+            cls.screen_buffer = pyte.Screen(cls.cols, cls.rows)
+            cls.stream = pyte.Stream(cls.screen_buffer)
+            await cls.process.expect_exact(cls.prompt, async_=True)
 
-        cls.screen_buffer = pyte.Screen(cls.cols, cls.rows)
-        cls.stream = pyte.Stream(cls.screen_buffer)
+    @classmethod
+    async def _close_session(cls) -> None:
+        process: pexpect.spawn | None = cls.process
+        cls.process = None
+        cls.screen_buffer = None
+        cls.stream = None
+        if process is not None:
+            transport: Any = process.async_pw_transport[1] if process.async_pw_transport else None
+            if transport is not None:
+                transport.pause_reading()
+            try:
+                await cls._blocking(lambda: process.close(force=True))
+            finally:
+                if transport is not None:
+                    transport.close()
 
-        cls.process.sendline(
-            f"export PS1='{cls.prompt} '"
-        )
+    @classmethod
+    async def close(cls) -> None:
+        """Cancel terminal I/O, reap the owned shell and discard emulation buffers."""
+        cls._closing += 1
+        try:
+            operation: asyncio.Task[Any] | None = cls._operation
+            if operation is not None and operation is not asyncio.current_task():
+                if not operation.cancelling():
+                    operation.cancel()
+                await asyncio.gather(operation, return_exceptions=True)
+            async with cls._lock:
+                await cls._close_session()
+        finally:
+            cls._closing -= 1
 
-        cls.process.expect(cls.prompt)
+    @classmethod
+    async def _run(cls, action: Callable[[], Awaitable[str]]) -> str:
+        if cls._closing:
+            raise ValueError("Terminal session is closing; retry after the mode transition")
+        async with cls._lock:
+            if cls._closing:
+                raise ValueError("Terminal session is closing; retry after the mode transition")
+            cls._operation = asyncio.current_task()
+            try:
+                await cls._ensure_session()
+                return await action()
+            except BaseException:
+                await cls._close_session()
+                raise
+            finally:
+                cls._operation = None
+
+    @classmethod
+    async def _send(cls, text: str) -> None:
+        assert cls.process is not None
+        data: bytes = text.encode("utf-8")
+        offset: int = 0
+        while offset < len(data):
+            try:
+                offset += os.write(cls.process.child_fd, data[offset:offset + 4096])
+            except BlockingIOError:
+                await asyncio.sleep(.01)
 
     @classmethod
     @Tool.tool
-    async def command(
-            cls,
-            command: Annotated[
-                str,
-                Field(description="Command to execute."),
-            ]
-    ) -> str:
+    async def command(cls, command: Annotated[str, Field(description="Command to execute.")]) -> str:
+        """Execute a noninteractive shell command and wait for its completion.
+
+        Use write/read for interactive applications. Shell state persists while
+        awake; Sleep resets working directory, variables and interactive programs.
         """
-        Execute a normal non-interactive shell command and wait until it finishes.
-
-        Do NOT use this for interactive programs such as vim, nano, tmux,
-        top, less, Python REPL, or other programs that take control of the terminal.
-        Use write() and key() for interactive programs instead.
-        """
-
-        return await asyncio.to_thread(
-            cls._command,
-            command,
-        )
-
-    @classmethod
-    def _command(cls, command: str) -> str:
-        cls.process.sendline(command)
-        cls.process.expect(cls.prompt)
-        output = cls.process.before
-
-        if isinstance(output, bytes):
-            output = output.decode("utf-8", errors="replace")
-        elif not output:
-            output = ""
-
-        return output.strip()
+        async def execute() -> str:
+            assert cls.process is not None
+            await cls._send(command + "\n")
+            await cls.process.expect_exact(cls.prompt, async_=True)
+            output: str | bytes = cls.process.before or ""
+            return output.decode("utf-8", errors="replace").strip() if isinstance(output, bytes) else output.strip()
+        return await cls._run(execute)
 
     @classmethod
     @Tool.tool
     async def read(cls) -> str:
-        """
-        Read currently available terminal output without waiting for a command to finish.
-        """
-        return await asyncio.to_thread(cls._read)
+        """Read available terminal output; creates a session on first use."""
+        return await cls._run(cls._read)
 
     @classmethod
-    def _read(cls) -> str:
-        output = ""
-        while True:
+    async def _read(cls) -> str:
+        assert cls.process is not None and cls.stream is not None and cls.screen_buffer is not None
+        output: str = ""
+        # Bounded nonblocking reads keep cancellation and Sleep responsive even
+        # when an interactive application continuously writes to the terminal.
+        count: int
+        for count in range(256):
             try:
-                data = cls.process.read_nonblocking(
-                    4096,
-                    .5
-                )
-
-                if isinstance(data, bytes):
-                    data = data.decode("utf-8", errors="replace")
-
-                output += data
+                data: str | bytes = cls.process.read_nonblocking(4096, timeout=0)
+                output += data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
             except (pexpect.TIMEOUT, pexpect.EOF):
                 break
-
+            await asyncio.sleep(0)
         cls.stream.feed(output)
-
         return "\n".join(cls.screen_buffer.display)
 
     @classmethod
     @Tool.tool
-    async def write(
-            cls,
-            text: Annotated[
-                str,
-                Field(description="Text to write to the terminal"),
-            ]
-    ) -> str:
-        """
-        Write text directly into the current terminal session.
-
-        Use this for interactive applications such as vim, nano, tmux,
-        Python REPL, and similar terminal programs.
-        """
-
-        return await asyncio.to_thread(
-            cls._write,
-            text,
-        )
-
-    @classmethod
-    def _write(cls, command: str) -> str:
-        cls.process.send(command)
-
-        return cls._read()
-
-
+    async def write(cls, text: Annotated[str, Field(description="Text to write to the terminal")]) -> str:
+        """Write to the current interactive session, then read available output."""
+        async def execute() -> str:
+            await cls._send(text)
+            await asyncio.sleep(.05)
+            return await cls._read()
+        return await cls._run(execute)

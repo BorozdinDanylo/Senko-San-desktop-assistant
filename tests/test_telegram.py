@@ -91,6 +91,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             with patch.dict("sys.modules", {"tools": tools}):
                 module: Any = importlib.import_module("senko.models.speaker")
             speaker: Any = module.Speaker.__new__(module.Speaker)
+            speaker.memory: Any = SimpleNamespace(context="", retrieve=AsyncMock())
             speaker.history = SimpleNamespace(add=AsyncMock())
             await speaker.accept_input(incoming)
             speaker.history.add.assert_awaited_once_with({"role": "user", "content": incoming.text})
@@ -113,6 +114,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict("sys.modules", {"tools": SimpleNamespace(Tool=SimpleNamespace())}):
             module: Any = importlib.import_module("senko.models.speaker")
         speaker: Any = module.Speaker.__new__(module.Speaker)
+        speaker.memory: Any = SimpleNamespace(context="", retrieve=AsyncMock())
         writing: asyncio.Event = asyncio.Event()
         finish: asyncio.Event = asyncio.Event()
         async def add(message: Any) -> None:
@@ -193,14 +195,10 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         for packet in stream.encode(None):
             container.mux(packet)
         container.close()
-        stt: Any = SimpleNamespace(transcribe=Mock(return_value="Розпізнано"))
-        with patch("listener.whisper.stt.SpeechToText", return_value=stt):
+        speech: Any = SimpleNamespace(transcribe=AsyncMock(return_value="Розпізнано"), close=AsyncMock())
+        with patch("core.speech.SpeechService.shared", return_value=speech):
             self.assertEqual(await self.service.transcribe(buffer.getvalue()), "Розпізнано")
-        samples: Any = stt.transcribe.call_args.args[0]
-        self.assertEqual(samples.ndim, 1)
-        self.assertEqual(samples.dtype, np.float32)
-        self.assertGreater(samples.size, 1000)
-        self.assertLess(samples.size, 2000)
+        speech.transcribe.assert_awaited_once_with(buffer.getvalue(), encoded=True)
 
     async def test_http_errors_do_not_expose_bot_token(self) -> None:
         def fail(request: httpx.Request) -> httpx.Response:

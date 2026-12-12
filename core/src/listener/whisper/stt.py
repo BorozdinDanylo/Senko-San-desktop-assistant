@@ -1,41 +1,29 @@
+"""Microphone queue adapter for the shared native speech subprocess."""
+import asyncio
+import logging
+
 from core.components import Queues, Events
 from core.components.mode import ModeState
-from faster_whisper import WhisperModel
+from core.speech import SpeechService
 from senko_protocol.typing import AudioArray
-import asyncio
 
 
 class SpeechToText:
-    def __init__(self) -> None:
-        self.model: WhisperModel = WhisperModel(
-            "large-v3",
-            device="cuda",
-            compute_type="float16",
-            local_files_only=True,
-        )
-
-    def transcribe(self, audio: AudioArray) -> str:
-        segments, _ = self.model.transcribe(
-            audio,
-            language="uk",
-            vad_filter=True,
-        )
-
-        return " ".join(
-            segment.text.strip()
-            for segment in segments
-        ).strip()
+    async def transcribe(self, audio: AudioArray) -> str:
+        return await SpeechService.shared().transcribe(audio.astype("<f4", copy=False).tobytes(), encoded=False)
 
     async def worker(self) -> None:
         while True:
             audio: AudioArray = await Queues.audio_queue.get()
             ModeState.input_generation += 1
             try:
-                text: str = await asyncio.to_thread(self.transcribe, audio)
+                text: str = await self.transcribe(audio)
                 if text:
-                    print(text)
                     await Queues.text_analiz.put(text)
                 else:
                     await Events.on_voice_phase.emit("", "idle")
+            except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError):
+                logging.getLogger(__name__).warning("Microphone speech recognition unavailable; check local model configuration")
+                await Events.on_voice_phase.emit("", "idle")
             finally:
                 Queues.audio_queue.task_done()

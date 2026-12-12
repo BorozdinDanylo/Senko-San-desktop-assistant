@@ -12,6 +12,7 @@ class IncomingMessage:
     acknowledge: Callable[[], None] | None = None
     wake_mode: RuntimeMode = RuntimeMode.SILENT
     stored: bool = False
+    is_current: Callable[[], bool] | None = None
 
 
 def submit_incoming(message: IncomingMessage) -> None:

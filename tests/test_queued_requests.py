@@ -61,6 +61,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tools.stop)
         self.speaker: Any = self.module.Speaker.__new__(self.module.Speaker)
         self.speaker.vision_outputs: dict[str, Any] = {}
+        self.speaker.memory = SimpleNamespace(context="", retrieve=AsyncMock(), watch=asyncio.Event().wait)
         self.speaker.history = self.history
         NewMessage.clear()
         self.addCleanup(NewMessage.clear)
@@ -615,3 +616,100 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def test_reasoning_burst_is_not_stored_and_generation_is_capped(self) -> None:
+        async def stream() -> AsyncIterator[Any]:
+            for index in range(500):
+                yield SimpleNamespace(type="response.output_item.done", item=SimpleNamespace(
+                    type="reasoning", id=f"rs_{index}", encrypted_content="opaque" * 1000,
+                ))
+            yield SimpleNamespace(type="response.output_text.delta", delta="Ready.")
+
+        create: AsyncMock = AsyncMock(return_value=stream())
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        await self.speaker.respond()
+        self.assertEqual(self.history.get()[-1]["content"], "Ready.")
+        self.assertFalse(any(item.get("type") == "reasoning" for item in self.history.get()))
+        self.assertEqual(create.call_args.kwargs["max_output_tokens"], self.module.MAX_RESPONSE_TOKENS)
+
+    async def test_each_tool_continuation_checks_history_before_sending(self) -> None:
+        call: ResponseFunctionToolCall = ResponseFunctionToolCall(
+            type="function_call", call_id="one", name="terminal_command", arguments="{}",
+        )
+        async def stream() -> AsyncIterator[Any]:
+            yield SimpleNamespace(type="response.output_item.done", item=call)
+
+        create: AsyncMock = AsyncMock(side_effect=[stream(), stream_text("Done.")])
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        self.tools.execute.return_value = {"type": "function_call_output", "call_id": "one", "output": "result"}
+        with patch.object(self.history, "prepare_request", new_callable=AsyncMock) as prepare:
+            await self.speaker.respond()
+        self.assertEqual(create.await_count, 2)
+        self.assertGreaterEqual(prepare.await_count, 2)
+
+    async def test_budget_failure_prevents_request(self) -> None:
+        create: AsyncMock = AsyncMock()
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        with patch.object(self.history, "prepare_request", side_effect=ValueError("too large")):
+            with self.assertRaises(ValueError):
+                await self.speaker.generate_response()
+        create.assert_not_awaited()
+
+    async def test_tool_loop_stops_at_round_budget(self) -> None:
+        with patch.object(self.module, "MAX_TOOL_ROUNDS", 3), patch.object(
+            self.speaker, "generate_response", new_callable=AsyncMock, return_value=True,
+        ) as generate:
+            with self.assertRaisesRegex(ValueError, "budget exhausted"):
+                await self.speaker.respond()
+        self.assertEqual(generate.await_count, 3)
+
+    async def test_incomplete_stream_logs_usage_and_does_not_execute_tools(self) -> None:
+        call: ResponseFunctionToolCall = ResponseFunctionToolCall(
+            type="function_call", call_id="partial", name="terminal_command", arguments="{}",
+        )
+        async def stream() -> AsyncIterator[Any]:
+            yield SimpleNamespace(type="response.output_item.done", item=call)
+            yield SimpleNamespace(type="response.incomplete", response=SimpleNamespace(
+                id="resp_budget", status="incomplete", usage=SimpleNamespace(
+                    input_tokens=100, output_tokens=8192,
+                    input_tokens_details=SimpleNamespace(cached_tokens=50),
+                    output_tokens_details=SimpleNamespace(reasoning_tokens=8192),
+                ),
+            ))
+
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=stream())))
+        with self.assertLogs(self.module.logger, level="INFO") as logs:
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                await self.speaker.respond()
+        self.assertIn("reasoning_tokens=8192", logs.output[0])
+        self.tools.execute.assert_not_awaited()
+
+    async def test_failed_turn_does_not_kill_receiver_or_retry_it(self) -> None:
+        with patch.object(self.speaker, "generate_response", new_callable=AsyncMock) as generate:
+            generate.side_effect = [ValueError("invalid request"), False]
+            task: asyncio.Task[None] = asyncio.create_task(self.speaker.live())
+            try:
+                with self.assertLogs(self.module.logger, level="ERROR"):
+                    await self.text_queue.put("First")
+                    await asyncio.wait_for(self.text_queue.join(), 1)
+                self.assertFalse(task.done())
+                await self.text_queue.put("Second")
+                await asyncio.wait_for(self.text_queue.join(), 1)
+                self.assertEqual(generate.await_count, 2)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def test_stream_deadline_closes_hung_request(self) -> None:
+        closed: asyncio.Event = asyncio.Event()
+        async def stream() -> AsyncIterator[Any]:
+            try:
+                await asyncio.Event().wait()
+                yield SimpleNamespace(type="response.output_text.delta", delta="Late")
+            finally:
+                closed.set()
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=stream())))
+        with patch.object(self.module, "RESPONSE_TIMEOUT_SECONDS", 0.01):
+            with self.assertRaises(TimeoutError):
+                await self.speaker.generate_response()
+        self.assertTrue(closed.is_set())
