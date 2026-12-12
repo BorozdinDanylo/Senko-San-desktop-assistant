@@ -249,6 +249,7 @@ class TelegramMediaTests(unittest.IsolatedAsyncioTestCase):
             return {"type": "function_call_output", "call_id": "send", "output": "sent"}
         fake_tool.execute.side_effect = execute
         speaker: Any = module.Speaker.__new__(module.Speaker)
+        speaker.memory: Any = SimpleNamespace(context="", retrieve=AsyncMock())
         speaker.vision_outputs = {}
         speaker.history = SimpleNamespace(prepare_request=AsyncMock(), get=lambda: [], add=AsyncMock())
         speaker.client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=stream())))

@@ -33,7 +33,7 @@ async def until(condition: Callable[[], bool]) -> None:
 class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.state: Any = patch.multiple(
-            ModeState, mode=RuntimeMode.SLEEP, changed=asyncio.Event(),
+            ModeState, mode=RuntimeMode.SLEEP, changed=asyncio.Event(), pending_voice=None,
             activity="idle", work_goal="", publish_work=None, silent=False, requested=None, background_pending=0, input_generation=0, publish=None, request_handler=None,
         )
         self.state.start()
@@ -58,7 +58,7 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
             recognition: Any = importlib.import_module("listener.whisper.stt")
             synthesis: Any = importlib.import_module("voice.model.senko")
         stt: Any = recognition.SpeechToText.__new__(recognition.SpeechToText)
-        stt.transcribe = lambda audio: "recorded phrase"
+        stt.transcribe = AsyncMock(return_value="recorded phrase")
         voice: Any = synthesis.SenkoVoice.__new__(synthesis.SenkoVoice)
         voice.audio_queue = asyncio.Queue()
         generated: asyncio.Event = asyncio.Event()
@@ -104,6 +104,51 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
                 for worker in workers:
                     worker.cancel()
                 await asyncio.gather(drain, *workers, return_exceptions=True)
+
+    async def test_silent_voice_notice_is_queued_after_active_workers_start(self) -> None:
+        from tools.runtime import RuntimeTool
+        ModeState.mode = RuntimeMode.SILENT
+        await RuntimeTool.queue_voice("Коротке важливе повідомлення")
+        self.assertEqual(ModeState.requested, RuntimeMode.ACTIVE)
+        self.assertTrue(Queues.tts_queue.empty())
+        ModeState.set(RuntimeMode.ACTIVE)
+        async def idle() -> None:
+            await asyncio.Event().wait()
+        runtime: Any = SimpleNamespace(
+            senko=SimpleNamespace(history=SimpleNamespace(load=AsyncMock()), update_content=AsyncMock(), live=idle),
+            voice=SimpleNamespace(tts_worker=idle, speak=idle, stop_talking=AsyncMock()), stt=None,
+        )
+        recognition: ModuleType = ModuleType("listener.whisper.stt")
+        recognition.SpeechToText = lambda: SimpleNamespace(worker=idle)
+        with patch.dict(sys.modules, {"listener.whisper.stt": recognition}):
+            supervisor: asyncio.Task[None] = asyncio.create_task(modes.supervise_modes(runtime))
+            try:
+                await until(lambda: not Queues.tts_queue.empty())
+                queued: tuple[str, str] = Queues.tts_queue.get_nowait()
+                text: str = queued[1]
+                Queues.tts_queue.task_done()
+                self.assertEqual(text, "Коротке важливе повідомлення")
+                self.assertIsNone(ModeState.pending_voice)
+            finally:
+                supervisor.cancel()
+                await asyncio.gather(supervisor, return_exceptions=True)
+
+    async def test_nonactive_mode_decision_cancels_staged_voice(self) -> None:
+        from tools.runtime import RuntimeTool
+        ModeState.mode = RuntimeMode.SILENT
+        await RuntimeTool.queue_voice("superseded notice")
+        await RuntimeTool.set_mode(RuntimeMode.SILENT)
+        self.assertIsNone(ModeState.pending_voice)
+        self.assertEqual(ModeState.requested, RuntimeMode.SILENT)
+
+    async def test_new_input_discards_staged_voice_notice(self) -> None:
+        from senko.models.speaker import Speaker
+        speaker: Any = Speaker.__new__(Speaker)
+        speaker.memory = SimpleNamespace(retrieve=AsyncMock())
+        speaker.history = SimpleNamespace(add=AsyncMock())
+        ModeState.pending_voice = "stale notice"
+        await speaker.accept_input("new owner request")
+        self.assertIsNone(ModeState.pending_voice)
 
     async def test_recorded_mode_change_waits_for_response_and_playback(self) -> None:
         from core.ipc import CoreIPC

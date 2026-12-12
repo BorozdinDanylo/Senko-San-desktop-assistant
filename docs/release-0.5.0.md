@@ -120,9 +120,18 @@ Filesystem tools on such a host would access that host's files under Core's acco
 
 Sleep releases the disposable model processes, but the always-running Python Core,
 SDKs, Telegram, IPC and desktop libraries still have a measurable baseline. Do not treat
-the desired sub-100 MB total as achieved without the resource report. No real model
+the desired sub-100 MB total as achieved: this implementation does not reach that goal.
+The [resource report](resources-and-vps.md) records offline construction probes, including
+122304 KiB for Core imports/client construction and 68984 KiB for the Desktop constructor;
+these are not connected production Sleep measurements or maximum-load results. No real model
 peak-memory or maximum-load throughput benchmark was run as part of dependency
 resolution. Scheduled external effects are not guaranteed exactly once after a crash.
+
+Release checks include `uv lock --check` (115 resolved packages), inspection of locked
+CPython 3.14 CPU wheel metadata, and `uv pip check` against the pre-existing development
+environment (122 installed packages, compatible). That environment has not been synced
+to the new lock, so these checks do not claim a tested installation of the optional model
+stack. No owner environment packages or model files were changed.
 
 See [local memory](local-memory.md), [scheduler details](internal-scheduler.md), and
 the [runtime resource report](resources-and-vps.md) for measurements and VPS sizing limits.
