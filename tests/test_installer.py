@@ -12,6 +12,7 @@ from unittest.mock import patch
 from deployment.install import (
     CLIENT_UNIT, KEYS, TELEGRAM_CREDENTIAL_KEYS, Layout, collect_credentials, configure_telegram, credential_text,
     environment_values, install, main, preflight,
+    runtime_settings,
 )
 
 
@@ -42,11 +43,11 @@ class InstallerTests(unittest.TestCase):
                 result: str = collect_credentials(layout)
             output: Path = Path(directory) / 'result'
             output.write_text(result)
-            self.assertEqual(environment_values(output), {
+            self.assertEqual(environment_values(output), runtime_settings({
                 'OPENAI_API_KEY': 'protected', 'SENKO_SAN_API_KEY': 'new-fish',
                 'SENKO_SAN_VOICE_ID': 'voice', 'EXTRA': 'keep$literal',
                 'TELEGRAM_BOT_TOKEN': 'protected-bot', 'TELEGRAM_OWNER_ID': '42',
-            })
+            }))
             prompts: str = str(prompt.call_args_list)
             self.assertIn('press Enter to keep', prompts)
             for secret in ('protected', 'installed-dotenv', 'checkout', 'new-fish'):
@@ -72,9 +73,9 @@ class InstallerTests(unittest.TestCase):
                 result: str = collect_credentials(layout)
             output: Path = Path(directory) / 'result'
             output.write_text(result)
-            self.assertEqual(environment_values(output), {
+            self.assertEqual(environment_values(output), runtime_settings({
                 **values, 'TELEGRAM_API_HASH': 'replacement-app-secret', 'TELEGRAM_ACCOUNT_ENABLED': 'true',
-            })
+            }))
             for key in (*KEYS, *TELEGRAM_CREDENTIAL_KEYS):
                 self.assertTrue(any(call.args[0].startswith(key + ' ') for call in prompts.call_args_list))
             for secret in ('existing-core', 'existing-bot-secret', 'existing-app-secret', 'replacement-app-secret'):
@@ -90,7 +91,7 @@ class InstallerTests(unittest.TestCase):
                 result: str = collect_credentials(layout)
             output: Path = Path(directory) / 'result'
             output.write_text(result)
-            self.assertEqual(environment_values(output), dict(zip(KEYS, ('openai', 'fish', 'voice'))))
+            self.assertEqual(environment_values(output), runtime_settings(dict(zip(KEYS, ('openai', 'fish', 'voice')))))
 
     def test_partial_or_invalid_telegram_configuration_is_rejected_without_values(self) -> None:
         invalid: dict[str, str]
@@ -147,6 +148,55 @@ class InstallerTests(unittest.TestCase):
                     main()
                 prompt.assert_not_called()
 
+    def test_runtime_settings_defaults_cpu_paths_and_validation(self) -> None:
+        values: dict[str, str] = runtime_settings({
+            'SENKO_WHISPER_DEVICE': 'cpu', 'SENKO_WHISPER_TIMEOUT': '2.5',
+            'SENKO_MEMORY_ROOT': '~/private-memory', 'SENKO_MEMORY_MODEL': '~/models/embeddings',
+            'SENKO_WHISPER_MODEL': '~/models/whisper', 'SENKO_TIMEZONE': 'Europe/Berlin',
+        })
+        self.assertEqual(values['SENKO_WHISPER_COMPUTE_TYPE'], 'int8')
+        self.assertEqual(values['SENKO_MEMORY_ROOT'], '/home/Senka/private-memory')
+        self.assertEqual(values['SENKO_MEMORY_DATABASE'], '/home/Senka/private-memory/semantic.sqlite3')
+        self.assertEqual(values['SENKO_SCHEDULER_DB'], '/home/Senka/private-memory/scheduler.db')
+        self.assertEqual(values['SENKO_WHISPER_MODEL'], '/home/Senka/models/whisper')
+        self.assertEqual(runtime_settings({'SENKO_WHISPER_DEVICE': 'auto'})['SENKO_WHISPER_COMPUTE_TYPE'], 'int8')
+        invalid: dict[str, str]
+        for invalid in (
+            {'SENKO_WHISPER_DEVICE': 'cpu', 'SENKO_WHISPER_COMPUTE_TYPE': 'float16'},
+            {'SENKO_WHISPER_DEVICE': 'auto', 'SENKO_WHISPER_COMPUTE_TYPE': 'float16'},
+            {'SENKO_WHISPER_CPU_THREADS': '0'}, {'SENKO_WHISPER_TIMEOUT': 'nan'},
+            {'SENKO_WHISPER_TIMEOUT': '-1'}, {'SENKO_MEMORY_ROOT': 'relative'},
+            {'SENKO_WHISPER_COMPUTE_TYPE': 'invalid-private-setting'},
+        ):
+            with self.subTest(keys=invalid), self.assertRaises(ValueError):
+                runtime_settings(invalid)
+
+    def test_protected_runtime_choices_override_checkout_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            layout: Layout = Layout(Path(directory), Path(directory) / 'source')
+            layout.source.mkdir()
+            (layout.source / '.env').write_text(
+                'SENKO_WHISPER_DEVICE=cuda\nSENKO_WHISPER_COMPUTE_TYPE=float16\n'
+                'SENKO_MEMORY_ROOT=/old\nSENKO_MEMORY_DATABASE=/old/semantic.sqlite3\n'
+                'SENKO_SOCKET_PATH=/tmp/development.sock\nPYTHONPATH=/untrusted\n'
+            )
+            config: Path = layout.path('/etc/senka/core.env')
+            config.parent.mkdir(parents=True)
+            config.write_text(credential_text({
+                **dict.fromkeys(KEYS, 'existing'), 'SENKO_WHISPER_DEVICE': 'cpu',
+                'SENKO_MEMORY_ROOT': '/new', 'SENKO_TIMEZONE': 'Europe/Berlin', 'CUSTOM': 'keep',
+            }))
+            with patch('deployment.install.getpass.getpass', return_value=''):
+                from deployment.install import parse_environment
+                values: dict[str, str] = parse_environment(collect_credentials(layout))
+            self.assertEqual(values['SENKO_WHISPER_DEVICE'], 'cpu')
+            self.assertEqual(values['SENKO_WHISPER_COMPUTE_TYPE'], 'int8')
+            self.assertEqual(values['SENKO_MEMORY_DATABASE'], '/new/semantic.sqlite3')
+            self.assertEqual(values['SENKO_TIMEZONE'], 'Europe/Berlin')
+            self.assertEqual(values['CUSTOM'], 'keep')
+            self.assertNotIn('SENKO_SOCKET_PATH', values)
+            self.assertNotIn('PYTHONPATH', values)
+
 
 class SimulatedInstallTests(unittest.TestCase):
     """Use a real temporary filesystem, fake account database and recorded system commands."""
@@ -199,6 +249,21 @@ class SimulatedInstallTests(unittest.TestCase):
                 self.layout.path(home).mkdir(parents=True, exist_ok=True)
         return subprocess.CompletedProcess(arguments, 0)
 
+    def test_upgrade_archives_edits_through_default_skills_link(self) -> None:
+        install('desktop', self.credentials, self.layout)
+        skills: Path = self.layout.path('/home/Senka/skills')
+        self.assertTrue(skills.is_symlink())
+        skill: Path = skills / 'memory/SKILL.md'
+        skill.write_text('local edit')
+        custom: Path = skills / 'memory/notes.md'
+        custom.write_text('keep')
+        install('desktop', self.credentials, self.layout)
+        self.assertEqual(skill.read_bytes(), (self.layout.source / 'skills/memory/SKILL.md').read_bytes())
+        self.assertEqual(custom.read_text(), 'keep')
+        archives: list[Path] = list(self.layout.path('/var/backups/senko').glob('*/opt/senko/skills/memory/SKILL.md'))
+        self.assertEqual([path.read_text() for path in archives], ['local edit'])
+        self.assertEqual(archives[0].stat().st_mode & 0o777, 0o600)
+
     def test_fresh_install_then_update_preserves_data_and_starts_services(self) -> None:
         bus: Path = self.layout.path('/run/user/1000/bus')
         bus.parent.mkdir(parents=True)
@@ -225,11 +290,17 @@ class SimulatedInstallTests(unittest.TestCase):
         self.assertEqual(venv.read_text(), 'existing environment')
         self.assertEqual(installed_prompt.read_text(), (self.layout.source / 'senko_prompt.md').read_text())
         secret: Path = self.layout.path('/etc/senka/core.env')
-        self.assertEqual(secret.read_text(), updated)
+        self.assertEqual(environment_values(secret), runtime_settings(dict.fromkeys(KEYS, 'replacement')))
         self.assertEqual(secret.stat().st_mode & 0o777, 0o600)
-        self.assertTrue(any(path.read_text() == self.credentials for path in self.layout.path('/var/backups/senko').rglob('core.env')))
+        self.assertTrue(any(environment_values(path) == runtime_settings(dict.fromkeys(KEYS, 'private-example')) for path in self.layout.path('/var/backups/senko').rglob('core.env')))
         self.assertFalse(any(command[0] in ('useradd', 'groupadd') for command in self.commands))
         self.assertTrue(any(command[:2] == ['uv', 'sync'] for command in self.commands))
+        sync_command: list[str] = next(command for command in self.commands if command[0] == 'uv')
+        self.assertIn('memory', sync_command)
+        model_setup: list[str] = next(command for command in self.commands if 'deployment.prepare_models' in command)
+        self.assertEqual(model_setup[:4], ['runuser', '-u', 'Senka', '--'])
+        self.assertLess(self.commands.index(model_setup), self.commands.index(['systemctl', 'enable', '--now', 'senko-bus.service', 'senka-core.service']))
+        self.assertTrue((self.layout.target / 'docs/release-0.5.0.md').is_file())
         launcher: Path = self.desktop_home / '.local/bin/senko'
         self.assertEqual(launcher.resolve(), self.layout.target / 'scripts/senko')
         self.assertEqual((self.desktop_home / '.config/systemd/user/default.target.wants' / CLIENT_UNIT).resolve(),
@@ -307,7 +378,7 @@ class SimulatedInstallTests(unittest.TestCase):
         }
         install('desktop', credential_text(values), self.layout)
         self.assertFalse(any('core.telegram.authorize' in command for command in self.commands))
-        self.assertEqual(environment_values(self.layout.path('/etc/senka/core.env')), values)
+        self.assertEqual(environment_values(self.layout.path('/etc/senka/core.env')), runtime_settings(values))
 
     def test_failed_telegram_login_does_not_start_services(self) -> None:
         def fail_login(arguments: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -384,3 +455,57 @@ class SimulatedInstallTests(unittest.TestCase):
         preflight('desktop', self.layout)
         self.assertEqual(self.commands, [])
         self.assertEqual(list(self.layout.target.iterdir()), [])
+
+    def test_offline_provisioning_is_cache_only_and_model_environment_has_no_secrets(self) -> None:
+        with patch('deployment.install.run', side_effect=self.command) as runner:
+            install('desktop', self.credentials, self.layout, offline=True)
+        sync: list[str] = next(command for command in self.commands if command[0] == 'uv')
+        self.assertIn('--extra', sync)
+        self.assertIn('memory', sync)
+        self.assertIn('--offline', sync)
+        self.assertIn('--no-python-downloads', sync)
+        call: Any = next(call for call in runner.call_args_list if 'deployment.prepare_models' in call.args[0])
+        self.assertIn('--offline', call.args[0])
+        environment: dict[str, str] = call.kwargs['env']
+        self.assertEqual(environment['HOME'], str(self.layout.path('/home/Senka')))
+        self.assertEqual(environment['CUDA_VISIBLE_DEVICES'], '')
+        self.assertEqual(environment['SENKO_MEMORY_MODEL'], str(self.layout.path('/home/Senka/models/memory-embedding')))
+        for key in (*KEYS, 'PYTHONPATH', 'HF_TOKEN', 'TELEGRAM_API_HASH'):
+            self.assertNotIn(key, environment)
+
+    def test_failed_model_preparation_never_starts_services_and_can_retry(self) -> None:
+        def fail_models(arguments: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if 'deployment.prepare_models' in arguments:
+                raise subprocess.CalledProcessError(1, arguments)
+            return self.command(arguments, **kwargs)
+        with patch('deployment.install.run', side_effect=fail_models), self.assertRaises(subprocess.CalledProcessError):
+            install('desktop', self.credentials, self.layout)
+        self.assertFalse(any('enable' in command or 'restart' in command for command in self.commands))
+        self.commands.clear()
+        install('desktop', self.credentials, self.layout)
+        self.assertTrue(any('restart' in command for command in self.commands))
+        self.assertFalse(any(command[0] in ('useradd', 'groupadd') for command in self.commands))
+
+    def test_real_skill_directory_updates_are_unprivileged_and_collisions_preflighted(self) -> None:
+        skills: Path = self.layout.path('/home/Senka/skills')
+        skills.mkdir(parents=True)
+        (skills / 'my-custom').mkdir()
+        (skills / 'my-custom/SKILL.md').write_text('custom')
+        with patch('deployment.install.run', side_effect=self.command) as runner:
+            install('desktop', self.credentials, self.layout)
+        call: Any = next(call for call in runner.call_args_list if 'deployment.prepare_skills' in call.args[0])
+        self.assertEqual(call.args[0][:4], ['runuser', '-u', 'Senka', '--'])
+        self.assertIn(str(skills), call.args[0])
+        self.assertEqual((skills / 'my-custom/SKILL.md').read_text(), 'custom')
+        (skills / 'communication').symlink_to(skills / 'my-custom', target_is_directory=True)
+        self.commands.clear()
+        with self.assertRaisesRegex(ValueError, 'symlink|redirected bundled skill'):
+            install('desktop', self.credentials, self.layout)
+        self.assertEqual(self.commands, [])
+
+    def test_invalid_runtime_configuration_fails_before_host_commands(self) -> None:
+        invalid: str = credential_text({**dict.fromkeys(KEYS, 'secret'), 'SENKO_WHISPER_DEVICE': 'cpu', 'SENKO_WHISPER_COMPUTE_TYPE': 'float16'})
+        with self.assertRaisesRegex(ValueError, 'CPU/auto'):
+            install('desktop', invalid, self.layout)
+        self.assertEqual(self.commands, [])
+        self.assertFalse(self.layout.target.exists())
