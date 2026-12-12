@@ -153,6 +153,30 @@ class ModelPreparationTests(unittest.TestCase):
             models.validate_whisper(self.cached)
         self.assertEqual(constructor.call_args.kwargs, {'device': 'cpu', 'compute_type': 'int8', 'inter_threads': 1, 'intra_threads': 1})
 
+    def test_model_main_sets_both_hub_switches_before_model_imports(self) -> None:
+        flags: tuple[str, str] = ('HF_HUB_OFFLINE', 'TRANSFORMERS_OFFLINE')
+        offline: bool
+        for offline in (False, True):
+            environment: dict[str, str] = {'SENKO_MEMORY_ROOT': str(self.root)}
+            if not offline:
+                environment.update(dict.fromkeys(flags, '1'))
+
+            def check_mode(*args: object, **kwargs: object) -> None:
+                for flag in flags:
+                    self.assertEqual(os.environ.get(flag), '1' if offline else None)
+
+            with (
+                self.subTest(offline=offline),
+                patch.dict(os.environ, environment, clear=True),
+                patch('sys.argv', ['models', '--offline'] if offline else ['models']),
+                patch.object(models.os, 'geteuid', return_value=1000),
+                patch.object(models, 'prepare_embedding', side_effect=check_mode) as embedding,
+                patch.object(models, 'prepare_whisper', side_effect=check_mode) as whisper,
+            ):
+                models.main()
+                embedding.assert_called_once()
+                whisper.assert_called_once()
+
     def test_model_main_rejects_root_and_storage_permission_failure_before_download(self) -> None:
         with patch('sys.argv', ['models']), patch.object(models.os, 'geteuid', return_value=0), self.assertRaisesRegex(SystemExit, 'not root'):
             models.main()

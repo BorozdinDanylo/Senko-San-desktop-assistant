@@ -128,10 +128,12 @@ def main() -> None:
     os.environ['HF_HUB_DISABLE_TELEMETRY'] = '1'
     if args.offline:
         os.environ['HF_HUB_OFFLINE'] = '1'
+        os.environ['TRANSFORMERS_OFFLINE'] = '1'
     else:
         # Explicit online setup should not inherit an offline switch from its launcher.
         os.environ.pop('HF_HUB_OFFLINE', None)
-    os.environ['TRANSFORMERS_OFFLINE'] = '1'
+        # Hugging Face Hub also treats this legacy flag as a global offline switch.
+        os.environ.pop('TRANSFORMERS_OFFLINE', None)
     os.environ['OMP_NUM_THREADS'] = '2'
     stage: str = 'storage'
     try:
