@@ -1,6 +1,6 @@
 [project]
 name = "senko-san-desktop-assistant"
-version = "0.4.0"
+version = "0.5.0"
 description = "A voice-driven desktop assistant with persistent memory and Codex task control"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -21,6 +21,8 @@ dependencies = [
     "openai>=3.24.0",
     "openai-codex>=0.163.0",
     "fishaudio>=0.0.5",
+    # Also required by Fish Audio; resolve CPU builds to avoid its unused CUDA toolkit.
+    "torch>=2.2,<3",
     "tiktoken>=0.14.0",
     "aiosqlite>=0.22.1",
     "httpx>=0.28.1",
@@ -39,3 +41,9 @@ members = ["core", "client", "protocol"]
 [tool.uv.sources]
 core = { workspace = true }
 senko-client = { workspace = true }
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
