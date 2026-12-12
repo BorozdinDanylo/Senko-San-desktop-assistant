@@ -26,7 +26,8 @@ def evaluate(cases: list[dict[str, Any]], responses: list[dict[str, Any]]) -> li
             continue
         response = by_id[identifier]
         expected: dict[str, Any] = case["expected"]
-        if response.get("route") != expected["route"]:
+        allowed_routes: list[str] = expected.get("allowed_routes", [expected["route"]])
+        if response.get("route") not in allowed_routes:
             issues.append(f"{identifier}: wrong owner route")
         actions: list[str] = response.get("actions", [])
         action: str
