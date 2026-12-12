@@ -4,6 +4,7 @@ from senko_protocol.meta import SingletonMeta
 from senko_protocol.typing import AudioArray
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING
+from core.speech import SpeechService
 
 if TYPE_CHECKING:
     from listener.whisper.stt import SpeechToText
@@ -34,6 +35,7 @@ class Runtime(metaclass=SingletonMeta):
 
     async def close(self) -> None:
         async with AsyncExitStack() as resources:
+            resources.push_async_callback(SpeechService.shared().close)
             resources.push_async_callback(self.senko.history.close)
             resources.push_async_callback(self.senko.client.close)
             resources.push_async_callback(self.voice.client.close)
