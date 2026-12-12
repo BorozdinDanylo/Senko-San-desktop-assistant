@@ -132,7 +132,13 @@ class MemoryIndex:
         wanted: set[str] = identities(query)
         matches: list[tuple[float, dict[str, object]]] = []
         row: tuple[object, ...]
-        for row in self.db.execute("SELECT path, heading, heading_id, start_line, end_line, content, vector, identities, digest FROM memory_blocks"):
+        # A temporarily unreadable file can retain vectors from an older model.
+        # Keep its rebuildable record, but never compare incompatible vector spaces.
+        for row in self.db.execute(
+            "SELECT b.path,b.heading,b.heading_id,b.start_line,b.end_line,b.content,b.vector,b.identities,b.digest "
+            "FROM memory_blocks b JOIN memory_files f ON f.path=b.path WHERE f.model=?",
+            (self.model_version,),
+        ):
             vector: list[float] = json.loads(str(row[6]))
             if len(vector) != len(query_vector):
                 raise ValueError("Embedding dimensions changed; rebuild with a new model version")
