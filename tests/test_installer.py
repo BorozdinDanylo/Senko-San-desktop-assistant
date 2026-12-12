@@ -450,6 +450,18 @@ class SimulatedInstallTests(unittest.TestCase):
         self.assertEqual(self.commands, [])
         self.assertEqual(list(victim.iterdir()), [])
 
+    def test_upgrade_repairs_missing_cudnn_without_enabling_network(self) -> None:
+        install('desktop', self.credentials, self.layout)
+        packages: Path = self.layout.target / '.venv/lib/python3.14/site-packages'
+        (packages / 'nvidia_cudnn_cu12-9.24.dist-info').mkdir(parents=True)
+        self.commands.clear()
+
+        install('desktop', self.credentials, self.layout, offline=True)
+
+        commands: list[list[str]] = [command for command in self.commands if command[0] == 'uv']
+        self.assertIn('--offline', commands[0])
+        self.assertEqual(commands[1], [*commands[0], '--reinstall-package', 'nvidia-cudnn-cu12'])
+
     def test_existing_empty_opt_directory_is_allowed_in_preview(self) -> None:
         self.layout.target.mkdir(parents=True)
         preflight('desktop', self.layout)

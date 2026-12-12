@@ -2,12 +2,30 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 import struct
 import sys
+import sysconfig
 from typing import ClassVar
 
 
 MAX_SPEECH_BYTES: int = 25 * 1024 * 1024
+
+
+def worker_environment() -> dict[str, str]:
+    environment: dict[str, str] = {**os.environ, "HF_HUB_OFFLINE": "1"}
+    if sys.platform == "linux" and environment.get("SENKO_WHISPER_DEVICE") != "cpu":
+        nvidia: Path = Path(sysconfig.get_path("platlib")) / "nvidia"
+        libraries: list[str] = [
+            str(nvidia / package / "lib") for package in ("cublas", "cudnn", "cuda_nvrtc")
+            if (nvidia / package / "lib").is_dir()
+        ]
+        if libraries:
+            inherited: str = environment.get("LD_LIBRARY_PATH", "")
+            if inherited:
+                libraries.append(inherited)
+            environment["LD_LIBRARY_PATH"] = os.pathsep.join(libraries)
+    return environment
 
 
 class SpeechService:
@@ -40,7 +58,7 @@ class SpeechService:
                         sys.executable, "-m", "listener.whisper.process_worker",
                         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.DEVNULL,
-                        env={**os.environ, "HF_HUB_OFFLINE": "1"},
+                        env=worker_environment(),
                     )
                 if generation != self.epoch:
                     raise ValueError("Speech startup cancelled by mode transition")

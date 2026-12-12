@@ -1,6 +1,8 @@
 """Speech child lifecycle, serialization and cancellation without CUDA or models."""
 import asyncio
 import json
+import os
+import tempfile
 from pathlib import Path
 import struct
 import sys
@@ -22,6 +24,24 @@ def child() -> Any:
 
 
 class SpeechServiceTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(sys.platform == "linux", "Linux dynamic loader")
+    async def test_worker_sees_bundled_cuda_before_system_libraries(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            paths: list[Path] = [Path(root, "nvidia", name, "lib") for name in ("cublas", "cudnn")]
+            for path in paths:
+                path.mkdir(parents=True)
+            with (
+                patch.dict(os.environ, {"LD_LIBRARY_PATH": "/system", "SENKO_WHISPER_DEVICE": "cuda"}),
+                patch("core.speech.sysconfig.get_path", return_value=root),
+                patch("asyncio.create_subprocess_exec", return_value=child()) as spawn,
+            ):
+                service: SpeechService = SpeechService()
+                await service.transcribe(b"samples", encoded=False)
+                await service.close()
+                environment: dict[str, str] = spawn.call_args.kwargs["env"]
+                self.assertEqual(environment["LD_LIBRARY_PATH"], f"{paths[0]}:{paths[1]}:/system")
+                self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/system")
+
     async def test_microphone_and_encoded_voice_reuse_one_child(self) -> None:
         service: SpeechService = SpeechService()
         process: Any = child()
