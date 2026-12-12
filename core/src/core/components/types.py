@@ -1,3 +1,4 @@
+from core.components.openai_http import ipv4_client
 from senko_protocol.path import BASE_DIR
 from core.components.path import SYSTEM_SENKO_PROMPT
 from core.components.history_redaction import redact_history
@@ -40,7 +41,7 @@ class History:
         self._history: list[ResponseInputParam] = [self.create_first_chunk(is_program_starting=True)]
         self._encoding: tiktoken.Encoding | None = None
 
-        self.summary_client: AsyncOpenAI = AsyncOpenAI()
+        self.summary_client: AsyncOpenAI = AsyncOpenAI(http_client=ipv4_client())
 
         self._db: aiosqlite.Connection | None = None
         self._chunk_id: int = 0
@@ -100,6 +101,8 @@ class History:
             if message.get("type") != "reasoning":
                 self._history[-1].append(message)
 
+        self._filter_interrupted_calls()
+
         if rows:
             self._chunk_id = rows[-1][0]
             self._position = rows[-1][1] + 1
@@ -111,6 +114,32 @@ class History:
         self._chunk_id += 1
 
         return self
+
+    def _filter_interrupted_calls(self) -> None:
+        """Keep complete tool exchanges in memory without rewriting the archive."""
+        pending: dict[str, tuple[int, int]] = {}
+        skipped: set[tuple[int, int]] = set()
+        chunk_index: int
+        chunk: ResponseInputParam
+        position: int
+        item: ResponseInputItemParam
+        for chunk_index, chunk in enumerate(self._history):
+            for position, item in enumerate(chunk):
+                location: tuple[int, int] = (chunk_index, position)
+                if item.get("type") == "function_call":
+                    pending[item["call_id"]] = location
+                    skipped.add(location)
+                elif item.get("type") == "function_call_output" and "call_id" in item:
+                    call: tuple[int, int] | None = pending.pop(item["call_id"], None)
+                    if call is None:
+                        skipped.add(location)
+                    else:
+                        skipped.remove(call)
+
+        if skipped:
+            logger.warning("Skipped %d incomplete tool history items", len(skipped))
+            for chunk_index, position in sorted(skipped, reverse=True):
+                del self._history[chunk_index][position]
 
     async def close(self) -> None:
         database: aiosqlite.Connection | None = self._db
