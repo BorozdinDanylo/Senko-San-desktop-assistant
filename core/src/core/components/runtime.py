@@ -4,6 +4,8 @@ from senko_protocol.meta import SingletonMeta
 from senko_protocol.typing import AudioArray
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING
+from types import ModuleType
+import sys
 from core.speech import SpeechService
 
 if TYPE_CHECKING:
@@ -11,6 +13,13 @@ if TYPE_CHECKING:
     from senko.models.speaker import Speaker
     from voice.model.senko import SenkoVoice
     from core.ipc import CoreIPC
+
+
+async def close_terminal() -> None:
+    """Close an already imported terminal without loading tool/SDK modules in Sleep."""
+    module: ModuleType | None = sys.modules.get("tools.terminal.terminal_tool")
+    if module is not None:
+        await module.TerminalTool.close()
 
 
 class Runtime(metaclass=SingletonMeta):
@@ -36,6 +45,7 @@ class Runtime(metaclass=SingletonMeta):
     async def close(self) -> None:
         async with AsyncExitStack() as resources:
             resources.push_async_callback(SpeechService.shared().close)
+            resources.push_async_callback(close_terminal)
             resources.push_async_callback(self.senko.history.close)
             resources.push_async_callback(self.senko.client.close)
             resources.push_async_callback(self.voice.client.close)
