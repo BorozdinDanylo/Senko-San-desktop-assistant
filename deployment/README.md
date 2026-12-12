@@ -47,7 +47,7 @@ These commands use only temporary daemons/sockets and do not touch live buses:
 
 ```bash
 cd /tmp/Senko-San-routing
-uv sync --locked --all-packages
+uv sync --locked --all-packages --extra memory
 PYTHONPATH=client/src:core/src:protocol/src .venv/bin/python -m unittest discover -s tests -v
 uv lock --check
 uv pip check --python .venv/bin/python
@@ -137,7 +137,7 @@ stop should remove it. Investigate stale/live ownership rather than deleting an
 active socket. Then prepare the new virtual environment and units:
 
 ```bash
-uv sync --locked --all-packages
+uv sync --locked --all-packages --extra memory
 install -m 0644 deployment/senko-bus.service /etc/systemd/system/senko-bus.service
 install -m 0644 deployment/senka-core.service /etc/systemd/system/senka-core.service
 systemd-analyze verify /etc/systemd/system/senko-bus.service /etc/systemd/system/senka-core.service

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import getpass
 import grp
+import math
 import os
 from pathlib import Path
 import pwd
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from zoneinfo import ZoneInfo
 
 from deployment.configure_dbus import bus_config
 
@@ -21,7 +23,7 @@ from deployment.configure_dbus import bus_config
 SOURCE: Path = Path(__file__).resolve().parents[1]
 PAYLOAD: tuple[str, ...] = (
     'pyproject.toml', 'uv.lock', 'README.md', 'core', 'client', 'protocol',
-    'deployment', 'skills', 'scripts', 'senko_prompt.md',
+    'deployment', 'skills', 'scripts', 'docs', 'senko_prompt.md',
 )
 KEYS: tuple[str, ...] = ('OPENAI_API_KEY', 'SENKO_SAN_API_KEY', 'SENKO_SAN_VOICE_ID')
 TELEGRAM_CREDENTIAL_KEYS: tuple[str, ...] = (
@@ -30,6 +32,12 @@ TELEGRAM_CREDENTIAL_KEYS: tuple[str, ...] = (
 TELEGRAM_KEYS: tuple[str, ...] = (
     *TELEGRAM_CREDENTIAL_KEYS,
     'TELEGRAM_ACCOUNT_ENABLED', 'TELEGRAM_ACCOUNT_CHAT_IDS', 'TELEGRAM_STATE_DIR',
+)
+RUNTIME_KEYS: tuple[str, ...] = (
+    'SENKO_WHISPER_MODEL', 'SENKO_WHISPER_DEVICE', 'SENKO_WHISPER_COMPUTE_TYPE',
+    'SENKO_WHISPER_CPU_THREADS', 'SENKO_WHISPER_LANGUAGE', 'SENKO_WHISPER_TIMEOUT',
+    'SENKO_MEMORY_ROOT', 'SENKO_MEMORY_MODEL', 'SENKO_MEMORY_DATABASE',
+    'SENKO_TIMEZONE', 'SENKO_SCHEDULER_DB',
 )
 SYSTEM_UNITS: tuple[str, ...] = ('senko-bus.service', 'senka-core.service')
 CLIENT_UNIT: str = 'senka-client.service'
@@ -55,23 +63,21 @@ def run(
     return subprocess.run(arguments, check=check, cwd=cwd, env=env, text=True)
 
 
-def environment_values(source: Path) -> dict[str, str]:
+def parse_environment(text: str, label: str = 'configuration') -> dict[str, str]:
     """Read single-line dotenv/systemd entries literally, without expansion or execution."""
     values: dict[str, str] = {}
-    if not source.exists():
-        return values
-    for number, line in enumerate(source.read_text(encoding='utf-8').splitlines(), 1):
+    for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.lstrip().startswith('#'):
             continue
         match: re.Match[str] | None = re.fullmatch(r'\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*', line)
         if match is None:
-            raise ValueError(f'Unsupported environment syntax in {source}, line {number}; values hidden')
+            raise ValueError(f'Unsupported environment syntax in {label}, line {number}; values hidden')
         key: str = match[1]
         value: str = match[2]
         if value.startswith(('"', "'")):
             quoted: re.Match[str] | None = re.fullmatch(r'''("(?:[^"\\]|\\.)*"|'[^']*')\s*(?:#.*)?''', value)
             if quoted is None:
-                raise ValueError(f'Unsupported quoted value in {source}, line {number}; values hidden')
+                raise ValueError(f'Unsupported quoted value in {label}, line {number}; values hidden')
             value = quoted[1][1:-1]
             if quoted[1].startswith('"'):
                 value = re.sub(r'\\([\\"$`])', r'\1', value)
@@ -79,6 +85,64 @@ def environment_values(source: Path) -> dict[str, str]:
             value = re.split(r'\s+#', value, maxsplit=1)[0].rstrip()
         values[key] = value
     return values
+
+
+def environment_values(source: Path) -> dict[str, str]:
+    return parse_environment(source.read_text(encoding='utf-8'), str(source)) if source.exists() else {}
+
+
+def runtime_settings(values: dict[str, str]) -> dict[str, str]:
+    """Preserve explicit settings and complete runtime defaults before changing services."""
+    result: dict[str, str] = dict(values)
+    defaults: dict[str, str] = {
+        'SENKO_WHISPER_MODEL': 'large-v3', 'SENKO_WHISPER_DEVICE': 'cuda',
+        'SENKO_WHISPER_CPU_THREADS': '2', 'SENKO_WHISPER_LANGUAGE': 'uk',
+        'SENKO_WHISPER_TIMEOUT': '180', 'SENKO_MEMORY_ROOT': '/home/Senka/memory',
+        'SENKO_MEMORY_MODEL': '/home/Senka/models/memory-embedding',
+    }
+    key: str
+    default: str
+    for key, default in defaults.items():
+        if not result.get(key, '').strip():
+            result[key] = default
+    device: str = result['SENKO_WHISPER_DEVICE']
+    if device not in {'cpu', 'cuda', 'auto'}:
+        raise ValueError('SENKO_WHISPER_DEVICE must be cpu, cuda or auto')
+    if not result.get('SENKO_WHISPER_COMPUTE_TYPE', '').strip():
+        result['SENKO_WHISPER_COMPUTE_TYPE'] = 'float16' if device == 'cuda' else 'int8'
+    if result['SENKO_WHISPER_COMPUTE_TYPE'] not in {
+        'default', 'auto', 'int8', 'int8_float32', 'int8_float16', 'int8_bfloat16',
+        'int16', 'float16', 'float32', 'bfloat16',
+    }:
+        raise ValueError('Unsupported SENKO_WHISPER_COMPUTE_TYPE; value hidden')
+    if device in {'cpu', 'auto'} and result['SENKO_WHISPER_COMPUTE_TYPE'] in {'float16', 'int8_float16'}:
+        raise ValueError('CPU/auto Whisper requires a CPU compute type such as int8 or float32')
+    for key in ('SENKO_WHISPER_CPU_THREADS',):
+        if not result[key].isascii() or not result[key].isdecimal() or int(result[key]) <= 0:
+            raise ValueError(f'{key} must be a positive integer; value hidden')
+    try:
+        timeout: float = float(result['SENKO_WHISPER_TIMEOUT'])
+    except ValueError:
+        raise ValueError('SENKO_WHISPER_TIMEOUT must be a positive finite number; value hidden') from None
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError('SENKO_WHISPER_TIMEOUT must be a positive finite number; value hidden')
+    if not re.fullmatch(r'[a-z]{2,3}', result['SENKO_WHISPER_LANGUAGE']):
+        raise ValueError('SENKO_WHISPER_LANGUAGE must be a two/three-letter language code')
+    for key in ('SENKO_MEMORY_DATABASE', 'SENKO_SCHEDULER_DB'):
+        if not result.get(key, '').strip():
+            result[key] = str(Path(result['SENKO_MEMORY_ROOT']) / ('semantic.sqlite3' if key == 'SENKO_MEMORY_DATABASE' else 'scheduler.db'))
+    for key in ('SENKO_MEMORY_ROOT', 'SENKO_MEMORY_MODEL', 'SENKO_MEMORY_DATABASE', 'SENKO_SCHEDULER_DB'):
+        if result[key] == '~' or result[key].startswith('~/'):
+            result[key] = str(Path('/home/Senka') / result[key][2:])
+        if not Path(result[key]).is_absolute():
+            raise ValueError(f'{key} must be an absolute path; value hidden')
+    if result['SENKO_WHISPER_MODEL'] == '~' or result['SENKO_WHISPER_MODEL'].startswith('~/'):
+        result['SENKO_WHISPER_MODEL'] = str(Path('/home/Senka') / result['SENKO_WHISPER_MODEL'][2:])
+    if result.get('SENKO_TIMEZONE', '').strip():
+        ZoneInfo(result['SENKO_TIMEZONE'])
+    else:
+        result['SENKO_TIMEZONE'] = ''
+    return result
 
 
 def telegram_account_configured(values: dict[str, str]) -> bool:
@@ -116,8 +180,22 @@ def collect_credentials(layout: Layout) -> str:
     values: dict[str, str] = {}
     # Installed protected configuration wins over legacy and checkout defaults.
     for source in (layout.source / '.env', layout.target / '.env'):
-        values.update({key: value for key, value in environment_values(source).items() if key in (*KEYS, *TELEGRAM_KEYS)})
-    values.update(environment_values(layout.path('/etc/senka/core.env')))
+        current: dict[str, str] = {key: value for key, value in environment_values(source).items() if key in (*KEYS, *TELEGRAM_KEYS, *RUNTIME_KEYS)}
+        if current.get('SENKO_WHISPER_DEVICE') and 'SENKO_WHISPER_COMPUTE_TYPE' not in current:
+            values.pop('SENKO_WHISPER_COMPUTE_TYPE', None)
+        if current.get('SENKO_MEMORY_ROOT'):
+            for key in ('SENKO_MEMORY_DATABASE', 'SENKO_SCHEDULER_DB'):
+                if key not in current:
+                    values.pop(key, None)
+        values.update(current)
+    protected: dict[str, str] = environment_values(layout.path('/etc/senka/core.env'))
+    if protected.get('SENKO_WHISPER_DEVICE') and 'SENKO_WHISPER_COMPUTE_TYPE' not in protected:
+        values.pop('SENKO_WHISPER_COMPUTE_TYPE', None)
+    if protected.get('SENKO_MEMORY_ROOT'):
+        for key in ('SENKO_MEMORY_DATABASE', 'SENKO_SCHEDULER_DB'):
+            if key not in protected:
+                values.pop(key, None)
+    values.update(protected)
     print('Telegram settings are optional; leave their fields empty to skip an unconfigured integration.')
     for key in (*KEYS, *TELEGRAM_CREDENTIAL_KEYS):
         suffix: str = ' (key detected in existing environment; press Enter to keep): ' if values.get(key) else ': '
@@ -126,7 +204,7 @@ def collect_credentials(layout: Layout) -> str:
             values[key] = replacement
     if telegram_account_configured(values):
         values['TELEGRAM_ACCOUNT_ENABLED'] = 'true'
-    return credential_text(values)
+    return credential_text(runtime_settings(values))
 
 
 def safe_directory(path: Path) -> None:
@@ -184,8 +262,19 @@ def preflight(desktop_user: str, layout: Layout) -> None:
     if wants.exists() and not wants.is_symlink():
         raise ValueError(f'Refusing to overwrite an unrelated file: {wants}')
     skills: Path = layout.path('/home/Senka/skills')
+    from deployment.prepare_skills import bundled_files
+    managed: list[Path] = bundled_files(layout.source / 'skills')
     if skills.is_symlink() and skills.resolve() != (layout.target / 'skills').resolve():
         raise ValueError('Existing skills link points elsewhere; resolve the conflict before installing')
+    if skills.exists() and not skills.is_symlink():
+        safe_directory(skills)
+        for source in managed:
+            destination: Path = skills / source.relative_to(layout.source / 'skills')
+            safe_directory(destination.parent)
+            if destination.is_symlink():
+                raise ValueError(f'Refusing redirected bundled skill: {destination}')
+            if destination.exists() and not destination.is_file():
+                raise ValueError(f'Conflicting bundled skill path: {destination}')
 
 
 def user_command(desktop: pwd.struct_passwd, arguments: list[str], layout: Layout) -> list[str]:
@@ -283,7 +372,44 @@ def configure_telegram(layout: Layout, core: pwd.struct_passwd) -> None:
          '-m', 'core.telegram.authorize', '--qr'], env=environment, cwd=layout.target)
 
 
-def install(desktop_user: str, credentials: str, layout: Layout) -> None:
+def prepare_assets(layout: Layout, core: pwd.struct_passwd, values: dict[str, str], backup_stamp: str, *, offline: bool) -> None:
+    home: Path = layout.path('/home/Senka')
+    environment: dict[str, str] = {
+        'PATH': os.environ.get('PATH', os.defpath), 'HOME': str(home),
+        'HF_HUB_DISABLE_TELEMETRY': '1', 'CUDA_VISIBLE_DEVICES': '',
+        **{key: values[key] for key in (*RUNTIME_KEYS, 'HF_HOME', 'HF_HUB_CACHE') if key in values},
+    }
+    # Layout roots are used only by filesystem simulations; production paths are unchanged.
+    for key in ('SENKO_MEMORY_ROOT', 'SENKO_MEMORY_MODEL', 'SENKO_MEMORY_DATABASE', 'SENKO_SCHEDULER_DB', 'HF_HOME', 'HF_HUB_CACHE'):
+        if key in environment and Path(environment[key]).is_absolute():
+            environment[key] = str(layout.path(environment[key]))
+    whisper: Path = Path(values['SENKO_WHISPER_MODEL'])
+    if whisper.is_absolute():
+        environment['SENKO_WHISPER_MODEL'] = str(layout.path(str(whisper)))
+    for directory in (
+        Path(environment['SENKO_MEMORY_ROOT']), Path(environment['SENKO_MEMORY_MODEL']).parent,
+        Path(environment['SENKO_MEMORY_DATABASE']).parent, Path(environment['SENKO_SCHEDULER_DB']).parent,
+    ):
+        owned_directory(directory, core.pw_uid, core.pw_gid, 0o700)
+    command: list[str] = ['runuser', '-u', 'Senka', '--', str(layout.target / '.venv/bin/python'), '-m', 'deployment.prepare_models']
+    if offline:
+        command.append('--offline')
+    run(command, env=environment, cwd=layout.target)
+    skills: Path = layout.path('/home/Senka/skills')
+    if not skills.exists() and not skills.is_symlink():
+        replace_link(skills, layout.target / 'skills', core.pw_uid, core.pw_gid)
+    elif not skills.is_symlink():
+        backups: Path = home / '.local/state/senko/skill-backups' / backup_stamp
+        owned_directory(backups, core.pw_uid, core.pw_gid, 0o700)
+        run(['runuser', '-u', 'Senka', '--', str(layout.target / '.venv/bin/python'),
+             '-m', 'deployment.prepare_skills', '--source', str(layout.target / 'skills'),
+             '--target', str(skills), '--backup', str(backups)], env=environment, cwd=layout.target)
+        print(f'Bundled skills updated; replaced files backed up in {backups}')
+
+
+def install(desktop_user: str, credentials: str, layout: Layout, *, offline: bool = False) -> None:
+    values: dict[str, str] = runtime_settings(parse_environment(credentials))
+    credentials = credential_text(values)
     preflight(desktop_user, layout)
     desktop: pwd.struct_passwd = pwd.getpwnam(desktop_user)
     uids: list[int] = desktop_uids(layout, desktop.pw_uid)
@@ -297,7 +423,22 @@ def install(desktop_user: str, credentials: str, layout: Layout) -> None:
         if layout.path(f'/etc/systemd/system/{unit}').exists():
             run(['systemctl', 'stop', unit])
     layout.target.mkdir(mode=0o755, parents=True, exist_ok=True)
+    stamp: str = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    backup: Path = layout.path('/var/backups/senko') / stamp
+    safe_directory(backup.parent)
+    backup.mkdir(mode=0o700, parents=True)
     if layout.source.resolve() != layout.target.resolve():
+        from deployment.prepare_skills import bundled_files
+        skill: Path
+        for skill in bundled_files(layout.source / 'skills'):
+            relative: Path = skill.relative_to(layout.source)
+            installed: Path = layout.target / relative
+            if installed.is_file() and installed.read_bytes() != skill.read_bytes():
+                archived: Path = backup / 'opt/senko' / relative
+                archived.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                shutil.copyfile(installed, archived)
+                archived.chmod(0o600)
+
         for name in PAYLOAD:
             source: Path = layout.source / name
             destination: Path = layout.target / name
@@ -322,21 +463,16 @@ def install(desktop_user: str, credentials: str, layout: Layout) -> None:
     for user in ('Senka', desktop_user):
         run(['usermod', '-aG', 'senko-ipc', user])
     environment: dict[str, str] = {**os.environ, 'UV_PYTHON_INSTALL_DIR': str(layout.target / 'python')}
-    run(['uv', 'sync', '--locked', '--all-packages', '--python', '3.14'], env=environment, cwd=layout.target)
+    sync: list[str] = ['uv', 'sync', '--locked', '--all-packages', '--extra', 'memory', '--python', '3.14']
+    if offline:
+        sync.extend(['--offline', '--no-python-downloads'])
+    run(sync, env=environment, cwd=layout.target)
     run(['runuser', '-u', 'Senka', '--', str(layout.target / '.venv/bin/python'),
          '-c', 'import senko_protocol; import senko_client'])
     core: pwd.struct_passwd = pwd.getpwnam('Senka')
     ipc_gid: int = grp.getgrnam('senko-ipc').gr_gid
     owned_directory(layout.path('/home/Senka/memory'), core.pw_uid, core.pw_gid, 0o700)
-    skills: Path = layout.path('/home/Senka/skills')
-    if not skills.exists() and not skills.is_symlink():
-        replace_link(skills, layout.target / 'skills', core.pw_uid, core.pw_gid)
-    elif skills.is_symlink() and skills.resolve() != (layout.target / 'skills').resolve():
-        raise ValueError('Existing skills link points elsewhere; preserve it and resolve the conflict manually')
-    # Real existing skill directories and all memory/model data are preserved.
-    stamp: str = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-    backup: Path = layout.path('/var/backups/senko') / stamp
-    backup.mkdir(mode=0o700, parents=True)
+    prepare_assets(layout, core, values, stamp, offline=offline)
     for directory, gid, mode in (('/etc/senko-bus', ipc_gid, 0o750), ('/etc/senka', 0, 0o700)):
         path: Path = layout.path(directory)
         path.mkdir(mode=mode, parents=True, exist_ok=True)
@@ -382,6 +518,7 @@ def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--desktop-user', default=os.environ.get('SUDO_USER'))
     parser.add_argument('--apply', action='store_true', help='Install/update and start services; otherwise preview')
+    parser.add_argument('--offline', action='store_true', help='Use cached Python/dependencies/models only; Telegram authorization and started services still use network')
     args: argparse.Namespace = parser.parse_args()
     if not args.desktop_user:
         parser.error('Pass --desktop-user YOUR_LOGIN (or run through sudo)')
@@ -390,6 +527,8 @@ def main() -> None:
         preflight(args.desktop_user, layout)
         print(f'Install/update {layout.target}; Core user Senka; desktop {args.desktop_user}.')
         print('Preserve memory, reuse accounts, sync dependencies, replace configuration with backups.')
+        print('Install local-memory dependencies; validate/reuse speech and embedding models as Senka.')
+        print('Missing models are downloaded on apply unless --offline; bundled skill replacements are backed up.')
         print('Link ~/.local/bin/senko; enable/start the bus, Core and desktop client.')
         if not args.apply:
             print('Preview only. To install, rerun with sudo and --apply.')
@@ -401,7 +540,7 @@ def main() -> None:
         credentials: str = collect_credentials(layout)
         previous_umask: int = os.umask(0o022)
         try:
-            install(args.desktop_user, credentials, layout)
+            install(args.desktop_user, credentials, layout, offline=args.offline)
         finally:
             os.umask(previous_umask)
     except (OSError, KeyError, ValueError, ET.ParseError, subprocess.CalledProcessError) as error:
