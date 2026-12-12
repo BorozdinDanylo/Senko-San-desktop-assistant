@@ -7,6 +7,7 @@ from core.components.modes import supervise_modes
 from core.telegram.service import telegram_worker
 from senko_protocol.lifecycle import run_until_stopped
 import asyncio
+import logging
 
 
 async def worker() -> None:
@@ -26,6 +27,9 @@ async def worker() -> None:
 
 
 def main() -> None:
+    logging.basicConfig()
+    logging.getLogger("senko.models.speaker").setLevel(logging.INFO)
+    logging.getLogger("core.components.types").setLevel(logging.INFO)
     asyncio.run(run_until_stopped(worker))
 
 

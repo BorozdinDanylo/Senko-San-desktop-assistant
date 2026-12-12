@@ -12,16 +12,23 @@ from openai.types.responses import (
     ResponseOutputItemDoneEvent,
     ResponseTextDeltaEvent,
     ResponseFunctionToolCall,
-    ResponseReasoningItemParam,
-    ResponseReasoningItem,
-    ResponseFunctionToolCallParam
+    ResponseFunctionToolCallParam,
+    ResponseUsage,
 )
 from uuid import uuid4
 import asyncio
 import emoji
+import logging
+from openai import OpenAIError
 from core.components.mode import ModeState
 from core.components.incoming import IncomingMessage
 from senko_protocol.enum import RuntimeMode
+
+
+logger: logging.Logger = logging.getLogger(__name__)
+MAX_RESPONSE_TOKENS: int = 8_192
+MAX_TOOL_ROUNDS: int = 12
+RESPONSE_TIMEOUT_SECONDS: float = 180.0
 
 
 class Speaker:
@@ -74,12 +81,18 @@ class Speaker:
                     Queues.text_analiz.put_nowait(text)
                     ModeState.background_pending += 1
                 raise
+            except (OpenAIError, ValueError, TimeoutError) as error:
+                # Do not let a bad request restart Core and resubmit it forever.
+                logger.error("Response stopped: %s", type(error).__name__)
+                ModeState.requested = None
+                await Events.on_voice_phase.emit("", "idle")
             finally:
                 Queues.text_analiz.task_done()
 
     async def respond(self) -> None:
         """Let queued input revise the plan after the current tool has finished."""
-        while True:
+        round_index: int
+        for round_index in range(MAX_TOOL_ROUNDS):
             has_tools: bool = await self.generate_response()
             if has_tools and not Queues.text_analiz.empty():
                 # Persist tool results in the old chunk. The live loop will take
@@ -89,6 +102,8 @@ class Speaker:
                 return
             if not has_tools:
                 break
+        else:
+            raise ValueError("Tool round budget exhausted; wait for new user input")
         await self.history.open_new_chunk()
         if ModeState.requested is not None:
             requested: RuntimeMode = ModeState.requested
@@ -124,6 +139,7 @@ class Speaker:
         ModeState.background_pending = max(0, ModeState.background_pending - 1)
 
     async def generate_response(self) -> bool:
+        await self.history.prepare_request()
         ModeState.set_work("generating")
         messages: list[ResponseInputItemParam] = [
             self.vision_outputs.get(item["call_id"], item)
@@ -142,53 +158,66 @@ class Speaker:
         buffer: str = ""
         speech_started: bool = False
         try:
-            stream: AsyncStream[ResponseStreamEvent] = await self.client.responses.create(
-                model=SENKO_MODEL_NAME,
-                input=messages,
-                tools=[*Tool.tools_shamas, {"type": "web_search"}],
-                tool_choice="auto",
-                reasoning=SENKO_REASONING_MODE,
-                stream=True,
-            )
-            try:
-                async for event in stream:
-                    match event.type:
-                        case "response.web_search_call.in_progress" | "response.web_search_call.searching":
-                            ModeState.set_work("tool:web_search")
-                        case "response.web_search_call.completed":
-                            ModeState.set_work("generating")
-                        case "response.output_text.delta":
-                            delta_event: ResponseTextDeltaEvent = cast(ResponseTextDeltaEvent, event)
-                            # Persist model text independently of asynchronous speech tracking.
-                            pending_text += delta_event.delta
-                            buffer += emoji.replace_emoji(delta_event.delta)
-                            if any(char in buffer for char in ".!?…"):
-                                if not speech_started and not ModeState.silent:
-                                    await Events.on_voice_phase.emit(response_id, "synthesizing")
-                                    speech_started = True
-                                await self.speech_chunk(response_id, buffer)
-                                buffer = ""
+            async with asyncio.timeout(RESPONSE_TIMEOUT_SECONDS):
+                stream: AsyncStream[ResponseStreamEvent] = await self.client.responses.create(
+                    model=SENKO_MODEL_NAME,
+                    input=messages,
+                    tools=[*Tool.tools_shamas, {"type": "web_search"}],
+                    tool_choice="auto",
+                    reasoning=SENKO_REASONING_MODE,
+                    max_output_tokens=MAX_RESPONSE_TOKENS,
+                    stream=True,
+                )
+                try:
+                    event: ResponseStreamEvent
+                    async for event in stream:
+                        match event.type:
+                            case "response.web_search_call.in_progress" | "response.web_search_call.searching":
+                                ModeState.set_work("tool:web_search")
+                            case "response.web_search_call.completed":
+                                ModeState.set_work("generating")
+                            case "response.output_text.delta":
+                                delta_event: ResponseTextDeltaEvent = cast(ResponseTextDeltaEvent, event)
+                                # Persist model text independently of asynchronous speech tracking.
+                                pending_text += delta_event.delta
+                                buffer += emoji.replace_emoji(delta_event.delta)
+                                if any(char in buffer for char in ".!?…"):
+                                    if not speech_started and not ModeState.silent:
+                                        await Events.on_voice_phase.emit(response_id, "synthesizing")
+                                        speech_started = True
+                                    await self.speech_chunk(response_id, buffer)
+                                    buffer = ""
 
-                        case "response.output_item.done":
-                            if pending_text:
-                                output_items.append(EasyInputMessageParam(role="assistant", content=pending_text))
-                                pending_text = ""
-                            done_event: ResponseOutputItemDoneEvent = cast(ResponseOutputItemDoneEvent, event)
-                            if done_event.item.type == "function_call":
-                                tool_call: ResponseFunctionToolCall = cast(ResponseFunctionToolCall, done_event.item)
-                                tool_calls.append(tool_call)
-                                output_items.append(ResponseFunctionToolCallParam(
-                                    type="function_call", call_id=tool_call.call_id,
-                                    name=tool_call.name, arguments=tool_call.arguments,
-                                ))
-                            elif done_event.item.type == "reasoning":
-                                reasoning: ResponseReasoningItem = cast(ResponseReasoningItem, done_event.item)
-                                output_items.append(cast(
-                                    ResponseReasoningItemParam, reasoning.model_dump(exclude_none=True),
-                                ))
-            finally:
-                closer: Callable[[], Awaitable[None]] = getattr(stream, "close", None) or getattr(stream, "aclose")
-                await closer()
+                            case "response.output_item.done":
+                                if pending_text:
+                                    output_items.append(EasyInputMessageParam(role="assistant", content=pending_text))
+                                    pending_text = ""
+                                done_event: ResponseOutputItemDoneEvent = cast(ResponseOutputItemDoneEvent, event)
+                                if done_event.item.type == "function_call":
+                                    tool_call: ResponseFunctionToolCall = cast(ResponseFunctionToolCall, done_event.item)
+                                    tool_calls.append(tool_call)
+                                    output_items.append(ResponseFunctionToolCallParam(
+                                        type="function_call", call_id=tool_call.call_id,
+                                        name=tool_call.name, arguments=tool_call.arguments,
+                                    ))
+                            case "response.completed" | "response.incomplete":
+                                usage: ResponseUsage | None = event.response.usage
+                                if usage is not None:
+                                    logger.info(
+                                        "OpenAI response=%s status=%s input_tokens=%s output_tokens=%s "
+                                        "cached_tokens=%s reasoning_tokens=%s",
+                                        event.response.id, event.response.status,
+                                        usage.input_tokens, usage.output_tokens,
+                                        usage.input_tokens_details.cached_tokens,
+                                        usage.output_tokens_details.reasoning_tokens,
+                                    )
+                                if event.type == "response.incomplete":
+                                    raise ValueError("Response incomplete; automatic continuation disabled")
+                            case "response.failed" | "error":
+                                raise ValueError("OpenAI stream reported failure")
+                finally:
+                    closer: Callable[[], Awaitable[None]] = getattr(stream, "close", None) or getattr(stream, "aclose")
+                    await closer()
 
             if buffer:
                 if not speech_started and not ModeState.silent:

@@ -285,3 +285,21 @@ executed and may be requested again after reassessment. Without new input, tool
 rounds and replies stay in the same chunk. Completed replies are saved before the
 next request. Telegram inputs include transport, sender, chat, and
 message metadata; Codex results and monitor errors identify their automated source.
+
+### History and generation budgets
+
+Core excludes encrypted `reasoning` items from persistent history and ignores legacy
+reasoning rows when loading an existing database. Conversation text and tool results
+remain available. Before every model request (including tool continuations), history
+above 240,000 locally estimated tokens is compacted toward 130,000 tokens. Token
+estimates exclude API tool schemas and temporary vision payloads; they are not a
+billing measurement. Summaries use bounded fragments (at most 60,000 estimated
+tokens and 200,000 characters per fragment) plus a rolling summary, capped at 4,096
+output tokens. Failed or incomplete summaries preserve the original history.
+
+Each dialogue generation is capped at 8,192 output tokens, including reasoning,
+and 180 seconds; a turn has at most 12 model calls. Budget exhaustion or API failure
+stops that turn without automatically restarting Core or retrying the same input.
+New input can resume the conversation. Core logs API-reported input, cached,
+output and reasoning tokens for completed/incomplete streamed responses. These logs
+help investigate usage; they do not reconstruct historical charges.
