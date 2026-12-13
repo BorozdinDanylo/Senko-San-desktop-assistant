@@ -65,7 +65,8 @@ class CoreService(OperationService):
                 raise DBusError("org.senko.Error.InvalidArgument", "Text must not be empty")
             if len(text.encode("utf-8")) > MAX_PAYLOAD_SIZE:
                 raise DBusError("org.senko.Error.TooLarge", "Text exceeds the 16 MiB application limit")
-            await Queues.text_analiz.put(text)
+            from core.meter import Input, Trace
+            await Queues.text_analiz.put(Input(text, Trace("text")))
             return "Text accepted for processing"
         return await self.perform(operation, deadline_ms, receive)
 
@@ -77,6 +78,13 @@ class CoreService(OperationService):
             if len(data) > MAX_AUDIO_SIZE or len(data) % 4:
                 raise DBusError("org.senko.Error.InvalidAudio", "Expected at most 10 MiB of float32 audio")
             audio: AudioArray = np.frombuffer(data, dtype="<f4")
+            from senko_protocol.dbus import audio_id
+            from core import meter
+            class Recording(np.ndarray):
+                trace: meter.Trace
+
+            audio = audio.view(Recording)
+            audio.trace = meter.Trace("voice", audio_id(operation))
             await Events.on_audio_receiving.emit(audio)
             return "Audio has been processed"
         return await self.perform(operation, deadline_ms, receive)

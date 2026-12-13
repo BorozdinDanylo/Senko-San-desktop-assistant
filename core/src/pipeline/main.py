@@ -32,6 +32,7 @@ async def worker() -> None:
 
 def main() -> None:
     logging.basicConfig()
+    logging.getLogger("core.models").setLevel(logging.INFO)
     logging.getLogger("senko.models.speaker").setLevel(logging.INFO)
     logging.getLogger("core.components.types").setLevel(logging.INFO)
     asyncio.run(run_until_stopped(worker))

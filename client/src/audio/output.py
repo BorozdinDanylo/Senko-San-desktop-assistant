@@ -7,6 +7,7 @@ import sounddevice as sd
 import asyncio
 import io
 import logging
+from time import monotonic
 
 
 _lock: asyncio.Lock = asyncio.Lock()
@@ -47,11 +48,17 @@ class Player(metaclass=SingletonMeta):
                         position: int = 0
                         samples: AudioArray = audio.reshape(-1, 1) if audio.ndim == 1 else audio
 
+                        asyncio_loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+
                         def render(outdata: AudioArray, frames: int, timing: object, status: object) -> None:
                             nonlocal position
                             count: int = min(frames, len(samples) - position)
                             outdata.fill(0)
                             outdata[:count] = np.clip(samples[position:position + count] * (self.volume / 100), -1, 1)
+                            if not position and count:
+                                delay: float = getattr(timing, "outputBufferDacTime", 0) - getattr(timing, "currentTime", 0)
+                                asyncio_loop.call_soon_threadsafe(logger.info, "audio_start response=%s monotonic=%.6f",
+                                                                 response_id, monotonic() + delay)
                             position += count
                             if count < frames:
                                 raise sd.CallbackStop

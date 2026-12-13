@@ -11,7 +11,8 @@ from typing import Any, TYPE_CHECKING
 from core.components.mode import ModeState
 from core.components.queues import Queues
 from core.components.runtime import close_terminal
-from core.speech import SpeechService
+from core import meter
+from core.models import LocalModels
 from senko_protocol.enum import RuntimeMode
 from senko_protocol.path import BASE_DIR
 
@@ -26,6 +27,17 @@ async def silent_tasks(path: Path = Path("/home/Senka/todo.md"), interval: float
     while True:
         try:
             await Queues.text_analiz.join()
+            if ModeState.account_wake:
+                await Queues.account.join()
+                ModeState.account_wake = False
+                if not ModeState.background_pending and not CodexTool.tasks and Queues.text_analiz.empty():
+                    await ModeState.request(RuntimeMode.SLEEP)
+                    return
+            if not meter.allowed("background"):
+                if not ModeState.background_pending and not CodexTool.tasks:
+                    await ModeState.request(RuntimeMode.SLEEP)
+                await asyncio.sleep(interval)
+                continue
             generation: int = ModeState.input_generation
             content: str | None = await asyncio.to_thread(helper["read"], path)
             if content is None:
@@ -72,10 +84,19 @@ async def silent_tasks(path: Path = Path("/home/Senka/todo.md"), interval: float
 
 
 async def supervise_modes(runtime: Runtime) -> None:
+    models: LocalModels = LocalModels(getattr(runtime.senko, "memory", None))
+    try:
+        await run_modes(runtime, models)
+    finally:
+        await models.close()
+
+
+async def run_modes(runtime: Runtime, models: LocalModels) -> None:
     await runtime.senko.history.load()
     while True:
         ModeState.changed.clear()
         mode: RuntimeMode = ModeState.mode
+        await models.transition(mode)
         ModeState.silent = mode == RuntimeMode.SILENT
         await runtime.senko.update_content("user", f"Runtime mode changed to {mode.value}.")
         if mode == RuntimeMode.SLEEP:
@@ -87,6 +108,9 @@ async def supervise_modes(runtime: Runtime) -> None:
         try:
             if mode != RuntimeMode.SLEEP:
                 jobs.append(asyncio.create_task(runtime.senko.live()))
+                if hasattr(runtime.senko, "client") and hasattr(runtime.senko, "memory"):
+                    from core.telegram.triage import worker
+                    jobs.append(asyncio.create_task(worker(runtime.senko.client, runtime.senko.memory)))
                 if hasattr(runtime.senko, "memory"):
                     jobs.append(asyncio.create_task(runtime.senko.memory.watch()))
                 if mode == RuntimeMode.ACTIVE:
@@ -125,7 +149,6 @@ async def supervise_modes(runtime: Runtime) -> None:
                     queue.get_nowait()
                     queue.task_done()
             runtime.stt = None
-            await SpeechService.shared().close()
             if ModeState.mode == RuntimeMode.SLEEP:
                 await close_terminal()
             gc.collect()
