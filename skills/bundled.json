@@ -2,6 +2,8 @@
   "communication/SKILL.md",
   "communication/references/writing-style.md",
   "memory/SKILL.md",
+  "nutrition/SKILL.md",
+  "nutrition/scripts/meals.py",
   "scheduling/SKILL.md",
   "todo/SKILL.md",
   "todo/scripts/tasks.py"
