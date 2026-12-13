@@ -1,5 +1,6 @@
 """History must stay bounded across model calls and failed compaction."""
 import asyncio
+import os
 import json
 from pathlib import Path
 import tempfile
@@ -17,6 +18,7 @@ class HistoryBudgetTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
+        self.enterContext(patch.dict(os.environ, SENKO_USAGE_DB=self.directory.name + "/usage.db"))
         root: Path = Path(self.directory.name)
         prompt: Path = root / "prompt"
         prompt.write_text("Instructions", encoding="utf-8")
@@ -97,6 +99,10 @@ class HistoryBudgetTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(len(part) <= 250 for part in parts))
         self.assertIn(content, json.loads("".join(parts))[0][0]["content"])
         self.assertEqual(self.history.get()[-1]["content"], "Compact summary")
+        assert self.history._db is not None
+        async with self.history._db.execute("SELECT data FROM archive") as cursor:
+            row: Any = await cursor.fetchone()
+            self.assertEqual(json.loads(row[0])["content"], content)
         await self.history.add({"role": "user", "content": "After compaction"})
         self.assertEqual(len(await self.rows()), 2)
 

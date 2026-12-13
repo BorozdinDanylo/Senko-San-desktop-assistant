@@ -1,6 +1,7 @@
 from senko_client.client import Client
 from senko_protocol.lifecycle import run_until_stopped
 import asyncio
+import logging
 
 
 async def main() -> None:
@@ -15,6 +16,9 @@ async def main() -> None:
 
 
 def run() -> None:
+    logging.basicConfig()
+    logging.getLogger("senko_protocol.dbus").setLevel(logging.INFO)
+    logging.getLogger("audio.output").setLevel(logging.INFO)
     print("Starting client")
     asyncio.run(run_until_stopped(main))
 

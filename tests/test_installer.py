@@ -167,6 +167,9 @@ class InstallerTests(unittest.TestCase):
             {'SENKO_WHISPER_CPU_THREADS': '0'}, {'SENKO_WHISPER_TIMEOUT': 'nan'},
             {'SENKO_WHISPER_TIMEOUT': '-1'}, {'SENKO_MEMORY_ROOT': 'relative'},
             {'SENKO_WHISPER_COMPUTE_TYPE': 'invalid-private-setting'},
+            {'SENKO_MCP_DAILY_TOKENS': '-1'}, {'SENKO_USD_PER_EUR': '0'},
+            {'SENKO_MCP_RULES': '[]'}, {'SENKO_MONTHLY_EUR': 'nan'},
+            {'SENKO_MEMORY_DEVICE': 'invalid'}, {'SENKO_MEMORY_TIMEOUT': '0'},
         ):
             with self.subTest(keys=invalid), self.assertRaises(ValueError):
                 runtime_settings(invalid)

@@ -23,6 +23,11 @@ def main() -> None:
     while line := sys.stdin.buffer.readline():
         request: dict[str, Any] = json.loads(line)
         size: int = request["size"]
+        if size == 0:
+            ready: bytes = b'{"text":""}'
+            sys.stdout.buffer.write(struct.pack("!I", len(ready)) + ready)
+            sys.stdout.buffer.flush()
+            continue
         if not 0 < size <= 25 * 1024 * 1024:
             raise ValueError("Invalid speech input size")
         audio: bytes = sys.stdin.buffer.read(size)

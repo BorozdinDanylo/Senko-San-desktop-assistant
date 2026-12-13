@@ -1,5 +1,6 @@
 """Offline Telegram transport, authorization, persistence and wake-up contracts."""
 import asyncio
+import os
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import importlib
@@ -31,6 +32,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
+        self.enterContext(patch.dict(os.environ, SENKO_USAGE_DB=self.directory.name + "/usage.db"))
         self.config: TelegramConfig = TelegramConfig(
             bot_token="999:test-secret", owner_id=42, api_id=123, api_hash="test-hash",
             account_enabled=True, directory=Path(self.directory.name),
@@ -535,6 +537,114 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         account.image.assert_awaited_once_with(-100123, 9)
         account.get_history.assert_awaited_once_with(-100123, 4, 10, None)
         self.assertTrue({"telegrambot_send_message", "telegramaccount_send_message", "telegramaccount_mark_read", "telegramaccount_get_history"} <= module.Tool.tools.keys())
+
+
+    async def test_mcp_rechecks_inbox_and_exceptions_before_wake(self) -> None:
+        self.enterContext(patch.object(Queues, "account", asyncio.Queue()))
+        self.enterContext(patch.object(ModeState, "account_wake", False))
+        self.enterContext(patch.dict(os.environ, SENKO_MCP_RULES=json.dumps(
+            {"-100123": {"ignore": True, "senders": {"55": {"notify": True}}}})))
+        account: TelegramAccount = self.service.account
+        account.ready = True
+        for chat, sender in [(42, 55), (999, 55), (-100123, 42), (-100123, 999), (-100123, 72)]:
+            event: Any = self.account_event(chat)
+            event.sender_id = sender
+            event.message.id = sender
+            await account.receive(event)
+            self.service.inbox.add("account", f"old-{chat}-{sender}",
+                                   {"chat_id": chat, "owner_id": 42, "sender_id": sender})
+        self.assertEqual(ModeState.mode, RuntimeMode.SLEEP)
+        await account.receive(self.account_event())
+        await account.receive(self.account_event())
+        task: asyncio.Task[None] = asyncio.create_task(self.service.deliver())
+        await asyncio.sleep(.01)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        self.assertTrue(self.queue.empty())
+        self.assertEqual(Queues.account.qsize(), 1)
+        self.assertEqual(Queues.account.get_nowait().payload["sender_id"], 55)
+        Queues.account.task_done()
+
+    async def test_exhaustion_preserves_bot_and_does_not_replay_account(self) -> None:
+        self.service.account.ready = True
+        with patch.dict(os.environ, SENKO_MCP_DAILY_TOKENS="0"):
+            await self.service.account.receive(self.account_event())
+            self.assertFalse(self.service.inbox.pending())
+            self.assertEqual(ModeState.mode, RuntimeMode.SLEEP)
+            for _ in range(2):
+                self.service.bot.receive({"update_id": 1, "message": self.message()})
+            task: asyncio.Task[None] = asyncio.create_task(self.service.deliver())
+            await asyncio.sleep(.01)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.assertEqual(self.queue.qsize(), 1)
+            message: Any = self.queue.get_nowait()
+            self.assertEqual(message.trace.source, "bot")
+            message.acknowledge()
+            self.queue.task_done()
+        await self.service.account.receive(self.account_event())
+        self.assertFalse(self.service.inbox.pending())
+
+    async def test_mcp_skip_is_one_call_and_malformed_is_not_skip(self) -> None:
+        from core import meter
+        from core.telegram.triage import Delivery, assess
+        delivery: Delivery = Delivery({"chat_id": 77, "sender_id": 99, "text": "ordinary"},
+                                      meter.Trace("account"), Mock())
+        meter.current.set(delivery.trace)
+        memory: Any = SimpleNamespace(search=AsyncMock(return_value=[{"text": "word " * 3000}]))
+        response: Any = SimpleNamespace(status="completed", output_text="0", output=[])
+        create: AsyncMock = AsyncMock(return_value=response)
+        client: Any = SimpleNamespace(responses=SimpleNamespace(create=create))
+        await assess(client, memory, delivery)
+        create.assert_awaited_once()
+        self.assertNotIn("tools", create.call_args.kwargs)
+        self.assertLess(str(create.call_args.kwargs).count("word "), 513)
+        response.status = "incomplete"
+        with self.assertRaises(ValueError):
+            await assess(client, memory, delivery)
+        response.status = "completed"
+        response.output_text = ""
+        with self.assertRaises(ValueError):
+            await assess(client, memory, delivery)
+
+
+    async def test_isolated_assessment_limits_chat_and_delivers_one_notice(self) -> None:
+        from core import meter
+        from core.telegram.triage import Delivery, assess
+
+        delivery: Delivery = Delivery({"chat_id": 77, "sender_id": 99, "text": "Decision?"},
+                                      meter.Trace("account"), Mock())
+        meter.activate(delivery.trace)
+        memory: Any = SimpleNamespace(search=AsyncMock(return_value=[]))
+        history: Any = SimpleNamespace(type="function_call", call_id="abc", name="telegramaccount_get_history",
+                                       arguments='{"chat_id":77}')
+        decide: Any = SimpleNamespace(status="completed", output_text="1", output=[])
+        lookup: Any = SimpleNamespace(status="completed", output_text="", output=[history])
+        notice: Any = SimpleNamespace(status="completed", output_text="Потрібне рішення.", output=[])
+        create: AsyncMock = AsyncMock(side_effect=[decide, lookup, notice])
+        client: Any = SimpleNamespace(responses=SimpleNamespace(create=create))
+        tools: Any = SimpleNamespace(tools_shamas=[{"name": name} for name in (
+            "telegramaccount_get_history", "telegramaccount_send_message", "terminal_command")],
+            execute=AsyncMock(return_value={"output": '{"success":true}'}))
+        self.enterContext(patch.dict("sys.modules", {"tools": SimpleNamespace(Tool=tools)}))
+        self.enterContext(patch.object(TelegramService, "current", self.service))
+        send: AsyncMock = self.enterContext(patch.object(self.service.bot, "send", new_callable=AsyncMock))
+        await assess(client, memory, delivery)
+        tools.execute.assert_awaited_once_with(history)
+        send.assert_awaited_once_with("Потрібне рішення.", None)
+        self.assertEqual({schema["name"] for schema in create.call_args.kwargs["tools"]},
+                         {"telegramaccount_get_history", "search_memory"})
+        with meter.database() as db:
+            self.assertEqual(db.execute("SELECT count(*),count(DISTINCT event) FROM calls WHERE source='account'").fetchone(),
+                             (3, 1))
+        for name, chat in (("telegramaccount_get_history", 78), ("telegramaccount_send_message", 77)):
+            history.arguments = json.dumps({"chat_id": chat})
+            history.name = name
+            create.side_effect = [decide, lookup]
+            with self.assertRaises(ValueError):
+                await assess(client, memory, delivery)
+        self.assertEqual(tools.execute.await_count, 1)
+        self.assertEqual(send.await_count, 1)
 
 
 if __name__ == "__main__":

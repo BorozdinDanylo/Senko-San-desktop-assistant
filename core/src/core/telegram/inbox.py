@@ -31,6 +31,14 @@ class TelegramInbox:
             if offset is not None:
                 self.db.execute("INSERT OR REPLACE INTO state VALUES(?, ?)", (offset_key, offset))
 
+    def seen(self, key: str) -> bool:
+        return self.db.execute("SELECT 1 FROM inbox WHERE source='account' AND event_key=?", (key,)).fetchone() is not None
+
+    def discard(self, key: str) -> None:
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO inbox(source,event_key,payload,accepted) VALUES('account',?,'{}',1)",
+                            (key,))
+
     def set_offset(self, offset: int, key: str = "bot_offset") -> None:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO state VALUES(?, ?)", (key, offset))
@@ -46,9 +54,9 @@ class TelegramInbox:
             if row[0] not in self.queued
         ]
 
-    def acknowledge(self, event_id: int) -> None:
+    def acknowledge(self, event_id: int, status: int = 1) -> None:
         with self.db:
-            self.db.execute("UPDATE inbox SET accepted=1 WHERE id=?", (event_id,))
+            self.db.execute("UPDATE inbox SET accepted=? WHERE id=?", (status, event_id))
         self.queued.discard(event_id)
 
     def close(self) -> None:

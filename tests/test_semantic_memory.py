@@ -125,7 +125,8 @@ class MemoryServiceTests(unittest.IsolatedAsyncioTestCase):
         process: AsyncMock = AsyncMock()
         process.returncode = None
         process.kill = unittest.mock.Mock()
-        process.communicate.side_effect = asyncio.CancelledError
+        process.stdin.write = unittest.mock.Mock()
+        process.stdout.readline.side_effect = asyncio.CancelledError
         with patch.object(Path, "is_dir", return_value=True), patch("asyncio.create_subprocess_exec", return_value=process):
             with self.assertRaises(asyncio.CancelledError):
                 await service.retrieve("query")

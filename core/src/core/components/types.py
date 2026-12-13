@@ -6,9 +6,11 @@ from openai.types.responses import ResponseInputParam, EasyInputMessageParam, Re
 from openai import AsyncOpenAI
 from openai.types.shared_params import Reasoning, ResponsesModel
 from openai.types.responses import Response
-from typing import overload, Self
+from typing import Any, overload, Self
 from pathlib import Path
 import aiosqlite
+from core import meter
+from core.components.window import Window
 import tiktoken
 import json
 import logging
@@ -40,6 +42,7 @@ class History:
     def __init__(self) -> None:
         self._history: list[ResponseInputParam] = [self.create_first_chunk(is_program_starting=True)]
         self._encoding: tiktoken.Encoding | None = None
+        self.window: Window = Window()
 
         self.summary_client: AsyncOpenAI = AsyncOpenAI(http_client=ipv4_client())
 
@@ -49,7 +52,7 @@ class History:
 
     @property
     def encoding(self) -> tiktoken.Encoding:
-        if self._encoding is None:
+        if getattr(self, "_encoding", None) is None:
             self._encoding = tiktoken.encoding_for_model("gpt-5.6-luna")
         return self._encoding
 
@@ -57,7 +60,8 @@ class History:
         """Drop the optional tokenizer and its global registry reference in Sleep."""
         import tiktoken.registry
 
-        encoding: tiktoken.Encoding | None = getattr(self, "_encoding", None)
+        self.window = Window()
+        encoding: tiktoken.Encoding | None = getattr(self, "_encoding", None) or tiktoken.registry.ENCODINGS.get("o200k_base")
         self._encoding = None
         if encoding is not None:
             with tiktoken.registry._lock:
@@ -65,6 +69,7 @@ class History:
                     del tiktoken.registry.ENCODINGS[encoding.name]
 
     async def load(self) -> Self:
+        self.window = Window()
         self._db = await aiosqlite.connect(HISTORY_DB_PATH)
 
         assert self._db is not None
@@ -78,6 +83,9 @@ class History:
             )
         """)
 
+        await self._db.execute("""CREATE TABLE IF NOT EXISTS archive (
+            id INTEGER PRIMARY KEY, batch INTEGER NOT NULL, chunk_id INTEGER NOT NULL, data TEXT NOT NULL
+        )""")
         await self._db.commit()
 
         async with self._db.execute(
@@ -220,7 +228,7 @@ class History:
 
     def size(self, start: int | None = None, end: int | None = None) -> int:
         if start is None and end is None:
-            text: str = get_text_from_history_part(self._history)
+            return sum(self.window.block(chunk).count for chunk in self._history)
 
         elif start is not None and end is not None:
             start = 0 if start < 0 else start
@@ -236,8 +244,10 @@ class History:
 
         history_tokens: list[int] = self.encoding.encode(text, disallowed_special=())
 
-        print(f"Token size is: {len(history_tokens)}")
         return len(history_tokens)
+
+    def request(self, schemas: list[Any], references: str, images: int) -> tuple[ResponseInputParam, int]:
+        return self.window.select(self._history, schemas, references, images, MAX_TOKEN_SIZE)
 
     def get(self) -> ResponseInputParam:
         return [
@@ -277,6 +287,8 @@ class History:
         summary: str = ""
         part: str
         for part in self._summary_parts(get_text_from_history_part(compressed)):
+            meter.begin("summary", SUMMARY_MODEL, inputs=SUMMARY_BATCH_TOKENS + SUMMARY_OUTPUT_TOKENS + 128,
+                        outputs=SUMMARY_OUTPUT_TOKENS)
             response: Response = await self.summary_client.responses.create(
                 model=SUMMARY_MODEL,
                 instructions=(
@@ -290,6 +302,7 @@ class History:
                 max_output_tokens=SUMMARY_OUTPUT_TOKENS,
                 stream=False,
             )
+            meter.finish(response)
             if response.status != "completed" or not response.output_text.strip():
                 raise ValueError("History summarization did not complete; original history retained")
             summary = redact_history(response.output_text)
@@ -303,13 +316,14 @@ class History:
         if not retained:
             self._history.append([])
         try:
-            await self._save_history()
+            await self._save_history(len(compressed))
+            self.window = Window()
         except BaseException:
             self._history = original
             raise
         logger.info("Compressed %s history chunks with bounded summary requests", len(compressed))
 
-    async def _save_history(self) -> None:
+    async def _save_history(self, archive_chunks: int = 0) -> None:
         rows: list[tuple[int, int, str]] = []
         position: int = 0
 
@@ -327,6 +341,13 @@ class History:
         await self._db.execute("BEGIN IMMEDIATE")
 
         try:
+            if archive_chunks:
+                await self._db.execute("""
+                    INSERT INTO archive(batch, chunk_id, data)
+                    SELECT (SELECT coalesce(max(batch),0)+1 FROM archive), chunk_id, data FROM messages
+                    WHERE chunk_id IN (SELECT DISTINCT chunk_id FROM messages ORDER BY chunk_id LIMIT ?)
+                    ORDER BY position
+                """, (archive_chunks,))
             await self._db.execute("DELETE FROM messages")
 
             await self._db.executemany(

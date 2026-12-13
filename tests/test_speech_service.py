@@ -170,7 +170,7 @@ class SpeechServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(process.returncode)
         self.assertIsNone(service.process)
 
-    async def test_telegram_failure_releases_worker_before_any_wake(self) -> None:
+    async def test_telegram_voice_wakes_shared_lifecycle_even_on_decode_failure(self) -> None:
         from core.telegram.service import TelegramService
         from core.components.mode import ModeState
         from senko_protocol.enum import RuntimeMode
@@ -179,9 +179,10 @@ class SpeechServiceTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(ModeState, "mode", RuntimeMode.SLEEP), patch.object(SpeechService, "shared", return_value=speech):
             with self.assertRaises(ValueError):
                 await service.transcribe(b"invalid")
-        speech.close.assert_awaited_once()
+            self.assertEqual(ModeState.mode, RuntimeMode.SILENT)
+        speech.close.assert_not_awaited()
 
-    async def test_telegram_active_reuses_model_but_silent_releases_it(self) -> None:
+    async def test_telegram_active_and_silent_reuse_model(self) -> None:
         from core.telegram.service import TelegramService
         from core.components.mode import ModeState
         from senko_protocol.enum import RuntimeMode
@@ -193,7 +194,7 @@ class SpeechServiceTests(unittest.IsolatedAsyncioTestCase):
             speech.close.assert_not_awaited()
             with patch.object(ModeState, "mode", RuntimeMode.SILENT):
                 self.assertEqual(await service.transcribe(b"encoded"), "text")
-            speech.close.assert_awaited_once()
+            speech.close.assert_not_awaited()
 
     async def test_size_validation_never_starts_model(self) -> None:
         with patch("asyncio.create_subprocess_exec") as spawn:

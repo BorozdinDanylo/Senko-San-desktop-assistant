@@ -1,6 +1,7 @@
 """Inputs that survive mode transitions and wake the dialogue worker."""
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from core.meter import Trace
 
 from core.components.mode import ModeState
 from senko_protocol.enum import RuntimeMode
@@ -12,6 +13,7 @@ class IncomingMessage:
     acknowledge: Callable[[], None] | None = None
     wake_mode: RuntimeMode = RuntimeMode.SILENT
     stored: bool = False
+    trace: Trace = field(default_factory=lambda: Trace("background"))
     is_current: Callable[[], bool] | None = None
 
 

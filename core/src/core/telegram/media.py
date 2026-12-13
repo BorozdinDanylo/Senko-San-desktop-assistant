@@ -85,6 +85,8 @@ async def describe_image(data: bytes | None) -> str:
         container.close()
     encoded: str = base64.b64encode(buffer.getvalue()).decode("ascii")
     async with AsyncOpenAI(http_client=ipv4_client(), timeout=60, max_retries=1) as client:
+        from core import meter
+        meter.begin("media", SENKO_MODEL_NAME, inputs=32768, outputs=128000)
         response: Any = await client.responses.create(
             model=SENKO_MODEL_NAME,
             input=[{"role": "user", "content": [
@@ -92,4 +94,5 @@ async def describe_image(data: bytes | None) -> str:
                 {"type": "input_image", "image_url": "data:image/png;base64," + encoded},
             ]}],
         )
+        meter.finish(response)
     return response.output_text

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import getpass
 import grp
 import math
+import json
 import os
 from pathlib import Path
 import pwd
@@ -38,6 +39,8 @@ RUNTIME_KEYS: tuple[str, ...] = (
     'SENKO_WHISPER_CPU_THREADS', 'SENKO_WHISPER_LANGUAGE', 'SENKO_WHISPER_TIMEOUT',
     'SENKO_MEMORY_ROOT', 'SENKO_MEMORY_MODEL', 'SENKO_MEMORY_DATABASE',
     'SENKO_TIMEZONE', 'SENKO_SCHEDULER_DB',
+    'SENKO_MONTHLY_EUR', 'SENKO_USD_PER_EUR', 'SENKO_MCP_DAILY_TOKENS', 'SENKO_MCP_RULES',
+    'SENKO_USAGE_DB', 'SENKO_CACHE_PAUSE', 'SENKO_MEMORY_DEVICE', 'SENKO_MEMORY_TIMEOUT', 'SENKO_MEMORY_PYTHON',
 )
 SYSTEM_UNITS: tuple[str, ...] = ('senko-bus.service', 'senka-core.service')
 CLIENT_UNIT: str = 'senka-client.service'
@@ -105,6 +108,23 @@ def runtime_settings(values: dict[str, str]) -> dict[str, str]:
     for key, default in defaults.items():
         if not result.get(key, '').strip():
             result[key] = default
+    for key in ('SENKO_MONTHLY_EUR', 'SENKO_USD_PER_EUR', 'SENKO_CACHE_PAUSE', 'SENKO_MEMORY_TIMEOUT'):
+        if key in result:
+            try:
+                amount: float = float(result[key])
+            except ValueError:
+                raise ValueError(f'Invalid {key}, value hidden') from None
+            if not math.isfinite(amount) or amount < 0 or (amount == 0 and key != 'SENKO_MONTHLY_EUR'):
+                raise ValueError(f'Invalid {key}, value hidden')
+    if not result.get('SENKO_MCP_DAILY_TOKENS', '0').isdecimal():
+        raise ValueError('Invalid SENKO_MCP_DAILY_TOKENS')
+    if result.get('SENKO_MEMORY_DEVICE', 'cpu') not in {'cpu', 'cuda'}:
+        raise ValueError('Invalid SENKO_MEMORY_DEVICE')
+    for key in ('SENKO_MEMORY_PYTHON', 'SENKO_USAGE_DB'):
+        if key in result and not Path(result[key]).is_absolute():
+            raise ValueError(f'{key} requires an absolute path')
+    if not isinstance(json.loads(result.get('SENKO_MCP_RULES', '{}')), dict):
+        raise ValueError('SENKO_MCP_RULES requires a JSON object')
     device: str = result['SENKO_WHISPER_DEVICE']
     if device not in {'cpu', 'cuda', 'auto'}:
         raise ValueError('SENKO_WHISPER_DEVICE must be cpu, cuda or auto')

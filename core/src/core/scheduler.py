@@ -13,6 +13,7 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from core.meter import Trace
 from core.components.incoming import IncomingMessage, submit_incoming
 
 
@@ -168,7 +169,7 @@ class Scheduler:
                 + json.dumps({"schedule_id": row["schedule_id"], "revision": row["revision"], "event_id": event_id, "due_utc": datetime.fromtimestamp(row["due"], timezone.utc).isoformat(), "context": row["text"]}, ensure_ascii=False)
             )
             self.queued.add(event_id)
-            submit_incoming(IncomingMessage(text=text, acknowledge=partial(self.acknowledge, event_id), is_current=partial(self.is_current, event_id)))
+            submit_incoming(IncomingMessage(text=text, trace=Trace("scheduler"), acknowledge=partial(self.acknowledge, event_id), is_current=partial(self.is_current, event_id)))
 
     async def run(self) -> None:
         while True:

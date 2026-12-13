@@ -1,0 +1,13 @@
+import unittest
+
+from evaluation.optimization.phrases import first_clause
+
+
+class ClauseTests(unittest.TestCase):
+    def test_preserve_abbreviations_numbers_and_partial_stream_deltas(self) -> None:
+        text: str = "У м. Київ о 12:45 було 23,5 градуса і 3.14 км"
+        for index in range(len(text)):
+            self.assertEqual(first_clause(text[:index], 1), text[:index])
+        self.assertEqual(first_clause(text + ", ще частина", 1), text + ", ")
+        self.assertEqual(first_clause(text + ","), text + ",")
+        self.assertEqual(first_clause(text + " — продовження", 1), text + " — ")

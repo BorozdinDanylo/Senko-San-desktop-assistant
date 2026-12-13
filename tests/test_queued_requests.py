@@ -1,5 +1,6 @@
 """Persist replies and accept queued input at safe tool boundaries."""
 import asyncio
+import os
 from collections.abc import AsyncIterator
 import importlib
 from pathlib import Path
@@ -26,6 +27,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
+        self.enterContext(patch.dict(os.environ, SENKO_USAGE_DB=self.directory.name + "/usage.db"))
         root: Path = Path(self.directory.name)
         prompt: Path = root / "prompt.md"
         prompt.write_text("Instructions")
@@ -65,6 +67,33 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         self.speaker.history = self.history
         NewMessage.clear()
         self.addCleanup(NewMessage.clear)
+
+    async def test_natural_pause_starts_speech_before_stream_finishes(self) -> None:
+        first: str = ("У м. Київ о 12:45 було 23,5 градуса і 3.14 км до наступної станції міської електрички, ")
+        rest: str = "тому рухаємося далі."
+        release: asyncio.Event = asyncio.Event()
+
+        async def deltas() -> AsyncIterator[Any]:
+            for character in first:
+                yield SimpleNamespace(type="response.output_text.delta", delta=character)
+            await release.wait()
+            yield SimpleNamespace(type="response.output_text.delta", delta=rest)
+
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=deltas())))
+        task: asyncio.Task[bool] = asyncio.create_task(self.speaker.generate_response())
+        try:
+            response: str
+            text: str
+            response, text = await asyncio.wait_for(self.tts_queue.get(), 2)
+            self.assertEqual(text, first)
+            self.assertFalse(task.done())
+            release.set()
+            await task
+            self.assertEqual(self.tts_queue.get_nowait(), (response, rest))
+            self.assertEqual(self.history.get()[-1]["content"], first + rest)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def test_screenshot_is_sent_once_and_never_stored_in_database(self) -> None:
         call: ResponseFunctionToolCall = ResponseFunctionToolCall(

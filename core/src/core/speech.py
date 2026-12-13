@@ -34,6 +34,8 @@ class SpeechService:
     def __init__(self) -> None:
         self.process: asyncio.subprocess.Process | None = None
         self.lock: asyncio.Lock = asyncio.Lock()
+        self.pending: set[asyncio.Task[str]] = set()
+        self.ready: asyncio.Event = asyncio.Event()
         self.epoch: int = 0
         self.closing: int = 0
 
@@ -46,6 +48,23 @@ class SpeechService:
     async def transcribe(self, audio: bytes, *, encoded: bool) -> str:
         if not audio or len(audio) > MAX_SPEECH_BYTES:
             raise ValueError("Speech input must contain at most 25 MiB")
+        if not self.ready.is_set():
+            return await self._exchange(audio, encoded)
+        # Drain a frame already handed to a warm child even if its caller goes away.
+        task: asyncio.Task[str] = asyncio.create_task(self._exchange(audio, encoded))
+        self.pending.add(task)
+        task.add_done_callback(self._finished)
+        return await asyncio.shield(task)
+
+    def _finished(self, task: asyncio.Task[str]) -> None:
+        self.pending.discard(task)
+        if not task.cancelled():
+            task.exception()
+
+    async def warm(self) -> None:
+        await self._exchange(b"", False)
+
+    async def _exchange(self, audio: bytes, encoded: bool) -> str:
         if self.closing:
             raise ValueError("Speech service is releasing resources")
         generation: int = self.epoch
@@ -53,6 +72,10 @@ class SpeechService:
             if generation != self.epoch:
                 raise ValueError("Speech request cancelled by mode transition")
             try:
+                if self.process is not None and self.process.returncode is not None:
+                    await self._terminate()
+                if not audio and self.ready.is_set():
+                    return ""
                 if self.process is None:
                     self.process = await asyncio.create_subprocess_exec(
                         sys.executable, "-m", "listener.whisper.process_worker",
@@ -75,6 +98,7 @@ class SpeechService:
                     response: dict[str, str] = json.loads(await process.stdout.readexactly(length))
                 if "error" in response:
                     raise ValueError("Local speech worker failed: " + response["error"])
+                self.ready.set()
                 return response["text"]
             except asyncio.IncompleteReadError as error:
                 await self._terminate()
@@ -86,6 +110,7 @@ class SpeechService:
 
     async def _terminate(self) -> None:
         process: asyncio.subprocess.Process | None = self.process
+        self.ready.clear()
         self.process = None
         if process is not None:
             if process.returncode is None:
