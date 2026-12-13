@@ -1,22 +1,15 @@
 """Measure natural clause boundaries without changing Senko's delivery policy."""
 import argparse
 import asyncio
-import re
 from time import monotonic
 
 from dotenv import dotenv_values
 from fishaudio.client import AsyncFishAudio
+from senko.phrases import boundary
 
 
 def first_clause(text: str, minimum: int = 80) -> str:
-    # Clause punctuation must be followed by whitespace, including across stream deltas.
-    # Decimal commas, time separators, periods in abbreviations and URLs stay intact.
-    boundary: re.Match[str]
-    for boundary in re.finditer(r"[,;:]\s+|\s+—\s+", text):
-        if boundary.start() < minimum:
-            continue
-        return text[:boundary.end()]
-    return text
+    return text[:boundary(text, minimum)]
 
 
 async def main() -> None:

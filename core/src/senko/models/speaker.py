@@ -1,4 +1,5 @@
 from core.components.openai_http import ipv4_client
+from senko.phrases import boundary
 from senko import SENKO_PROMPT, SENKO_MODEL_NAME, SENKO_REASONING_MODE, NewMessage
 from core.components import Queues, Events, History
 from tools import Tool
@@ -231,12 +232,13 @@ class Speaker:
                                 # Persist model text independently of asynchronous speech tracking.
                                 pending_text += delta_event.delta
                                 buffer += emoji.replace_emoji(delta_event.delta)
-                                if any(char in buffer for char in ".!?…"):
+                                stop: int | None
+                                while (stop := boundary(buffer)) is not None:
                                     if not speech_started and not ModeState.silent:
                                         await Events.on_voice_phase.emit(response_id, "synthesizing")
                                         speech_started = True
-                                    await self.speech_chunk(response_id, buffer)
-                                    buffer = ""
+                                    await self.speech_chunk(response_id, buffer[:stop])
+                                    buffer = buffer[stop:]
 
                             case "response.output_item.done":
                                 done_event: ResponseOutputItemDoneEvent = cast(ResponseOutputItemDoneEvent, event)
@@ -276,7 +278,7 @@ class Speaker:
                     closer: Callable[[], Awaitable[None]] = getattr(stream, "close", None) or getattr(stream, "aclose")
                     await closer()
 
-            if buffer:
+            if buffer.strip():
                 if not speech_started and not ModeState.silent:
                     await Events.on_voice_phase.emit(response_id, "synthesizing")
                 await self.speech_chunk(response_id, buffer)
