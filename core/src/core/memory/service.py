@@ -24,6 +24,7 @@ class MemoryService:
         self.pending: set[asyncio.Task[dict[str, Any]]] = set()
         self.start_lock: asyncio.Lock = asyncio.Lock()
         self.warned: bool = False
+        self.snapshot: tuple[tuple[str, int, int], ...] | None = None
 
     async def search(self, text: str) -> list[dict[str, Any]]:
         result: dict[str, Any] | None = await self._run(text[:16000])
@@ -44,7 +45,6 @@ class MemoryService:
 
     async def watch(self, interval: float = 30.0) -> None:
         """Poll cheaply while awake; supervisor must cancel this task in Sleep."""
-        previous: tuple[tuple[str, int, int], ...] | None = None
         while True:
             try:
                 entries: list[tuple[str, int, int]] = []
@@ -54,9 +54,8 @@ class MemoryService:
                         info: os.stat_result = path.stat()
                         entries.append((str(path), info.st_mtime_ns, info.st_size))
                 current: tuple[tuple[str, int, int], ...] = tuple(entries)
-                if current != previous:
-                    await self.refresh()
-                    previous = current
+                if current != self.snapshot and await self._run("") is not None:
+                    self.snapshot = current
             except OSError:
                 logger.warning("Cannot inspect local memory directory")
             await asyncio.sleep(interval)
@@ -134,6 +133,7 @@ class MemoryService:
     async def close(self) -> None:
         self.context = ""
         self.ready.clear()
+        self.snapshot = None
         process: asyncio.subprocess.Process | None = self.process
         self.process = None
         if process:

@@ -46,7 +46,7 @@ class TelegramAccount:
         key: str = f"{self.config.owner_id}:{chat_id}:{event.message.id}"
         if self.inbox.seen(key):
             return
-        if not self.eligible(chat_id, event.sender_id) or not meter.allowed("account"):
+        if not self.eligible(chat_id, event.sender_id) or not meter.allowed("account", 256):
             self.inbox.discard(key)
             return
         if self.notifications is not None:

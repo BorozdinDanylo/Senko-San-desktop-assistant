@@ -24,7 +24,7 @@ class Trace:
     event: str = field(default_factory=lambda: uuid4().hex)
     start: float = field(default_factory=monotonic)
     queued: float = field(default_factory=monotonic)
-    phase: str = "active"
+    phase: str = ""
     round: int = 0
 
 
@@ -62,6 +62,14 @@ def database() -> Iterator[sqlite3.Connection]:
               PRIMARY KEY(event,stage));
         """)
         yield db
+
+
+def activate(trace: Trace) -> None:
+    global phase
+    if not trace.phase:
+        trace.phase = phase
+        phase = "active"
+    current.set(trace)
 
 
 def mark(stage: str, since: float | None = None) -> None:

@@ -72,3 +72,25 @@ class MeterTests(unittest.IsolatedAsyncioTestCase):
                      cache_write_tokens_details={"ttl_30m_tokens": 5000, "ttl_12h_tokens": 2000}))))
         with meter.database() as db:
             self.assertAlmostEqual(db.execute("SELECT usd FROM calls").fetchone()[0], .001265)
+
+    def test_week_projection_and_joined_audio_timing(self) -> None:
+        from contextlib import redirect_stdout
+        from datetime import date
+        from io import StringIO
+        from core.usage_report import report
+
+        with meter.database() as db:
+            for day in range(1, 8):
+                db.execute("INSERT INTO calls(day,source,event,eur) VALUES(?,?,?,?)",
+                           (f"2026-12-0{day}", "voice", str(day), .25))
+            db.execute("INSERT INTO playback VALUES('response','7',8.5)")
+            db.execute("INSERT INTO delays VALUES('2026-12-07','7','voice','cold','queue',50)")
+        output: StringIO = StringIO()
+        with redirect_stdout(output):
+            report(["speech_end event=7 monotonic=8.0 detected=8.5",
+                    "audio_start response=response monotonic=9.0",
+                    "audio_start response=response monotonic=10.0"], date(2026, 12, 7), .25)
+        self.assertIn("audio n median p95 (ms) 1 1000.0", output.getvalue())
+        self.assertIn("endpoint n median p95 (ms) 1 500.0", output.getvalue())
+        self.assertIn("30 day EUR forecast 7.5", output.getvalue())
+        self.assertIn("minus billing 0.0", output.getvalue())

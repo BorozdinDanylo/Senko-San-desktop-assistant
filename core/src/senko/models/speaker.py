@@ -78,13 +78,11 @@ class Speaker:
         while True:
             text: str | IncomingMessage = await Queues.text_analiz.get()
             trace: meter.Trace = getattr(text, "trace", None) or meter.Trace("background")
-            trace.phase = meter.phase
-            meter.phase = "active"
-            meter.current.set(trace)
+            meter.activate(trace)
             meter.mark("queue", trace.queued)
             ModeState.input_generation += 1
             if trace.source == "background" and isinstance(text, str) and text.startswith("[Background Codex Task"):
-                text = IncomingMessage(text=text)
+                text = IncomingMessage(text=text, trace=trace)
             try:
                 if isinstance(text, IncomingMessage) and not text.stored and text.is_current is not None and not text.is_current():
                     ModeState.background_pending = max(0, ModeState.background_pending - 1)
@@ -267,8 +265,8 @@ class Speaker:
                                         "cached_tokens=%s reasoning_tokens=%s",
                                         event.response.id, event.response.status,
                                         usage.input_tokens, usage.output_tokens,
-                                        usage.input_tokens_details.cached_tokens,
-                                        usage.output_tokens_details.reasoning_tokens,
+                                        getattr(getattr(usage, "input_tokens_details", None), "cached_tokens", None),
+                                        getattr(getattr(usage, "output_tokens_details", None), "reasoning_tokens", None),
                                     )
                                 if event.type == "response.incomplete":
                                     raise ValueError("Response incomplete; automatic continuation disabled")

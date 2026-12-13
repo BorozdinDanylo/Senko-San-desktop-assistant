@@ -132,6 +132,8 @@ async def assess(client: Any, memory: MemoryService, delivery: Delivery) -> None
             return
         call: Any
         for call in calls:
+            if not delivery.valid():
+                raise meter.BudgetExceeded()
             args: dict[str, Any] = json.loads(call.arguments)
             result: str
             if call.name == "search_memory":
@@ -143,8 +145,6 @@ async def assess(client: Any, memory: MemoryService, delivery: Delivery) -> None
                     if not history_checked or sent or not scope.reply or scope != rule(chat, sender):
                         raise ValueError("Unauthorized reply")
                     delivery.acted = sent = True
-                if not delivery.valid():
-                    raise meter.BudgetExceeded()
                 result = (await Tool.execute(call))["output"]
                 if call.name == "telegramaccount_get_history":
                     history_checked = bool(json.loads(result).get("success"))
@@ -157,7 +157,7 @@ async def assess(client: Any, memory: MemoryService, delivery: Delivery) -> None
 async def worker(client: Any, memory: MemoryService) -> None:
     while True:
         delivery: Delivery = await Queues.account.get()
-        meter.current.set(delivery.trace)
+        meter.activate(delivery.trace)
         meter.mark("queue", delivery.trace.queued)
         try:
             async with asyncio.timeout(180):

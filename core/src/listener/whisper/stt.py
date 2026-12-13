@@ -18,7 +18,7 @@ class SpeechToText:
         while True:
             audio: AudioArray = await Queues.audio_queue.get()
             trace: meter.Trace = getattr(audio, "trace", None) or meter.Trace("voice")
-            meter.current.set(trace)
+            meter.activate(trace)
             meter.mark("audio_queue")
             started: float = monotonic()
             ModeState.input_generation += 1

@@ -36,7 +36,10 @@ class TelegramService:
         from core.speech import SpeechService
 
         ModeState.wake_for_event(RuntimeMode.SILENT)
-        return await SpeechService.shared().transcribe(audio, encoded=True)
+        started: float = monotonic()
+        result: str = await SpeechService.shared().transcribe(audio, encoded=True)
+        meter.mark("stt", started)
+        return result
 
     async def deliver(self) -> None:
         while True:
@@ -52,7 +55,7 @@ class TelegramService:
                     or payload.get("owner_id") != self.config.owner_id
                     or not self.account.eligible(payload["chat_id"], payload.get("sender_id"))
                     or payload.get("received_day", meter.today().isoformat()) != meter.today().isoformat()
-                    or not meter.allowed("account")
+                    or not meter.allowed("account", 256)
                 ):
                     self.inbox.acknowledge(event_id)
                     continue
