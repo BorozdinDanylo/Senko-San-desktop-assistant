@@ -9,6 +9,7 @@ from openai.types.responses import Response
 from typing import overload, Self
 from pathlib import Path
 import aiosqlite
+from core import meter
 import tiktoken
 import json
 import logging
@@ -277,6 +278,7 @@ class History:
         summary: str = ""
         part: str
         for part in self._summary_parts(get_text_from_history_part(compressed)):
+            meter.begin("summary", SUMMARY_MODEL)
             response: Response = await self.summary_client.responses.create(
                 model=SUMMARY_MODEL,
                 instructions=(
@@ -290,6 +292,7 @@ class History:
                 max_output_tokens=SUMMARY_OUTPUT_TOKENS,
                 stream=False,
             )
+            meter.finish(response)
             if response.status != "completed" or not response.output_text.strip():
                 raise ValueError("History summarization did not complete; original history retained")
             summary = redact_history(response.output_text)

@@ -1,4 +1,5 @@
 import asyncio
+from core import meter
 from contextlib import AsyncExitStack
 from functools import partial
 import json
@@ -53,6 +54,8 @@ class TelegramService:
                     or (self.config.chat_ids and payload["chat_id"] not in self.config.chat_ids)
                 ):
                     continue
+                trace: meter.Trace = meter.Trace(source, f"telegram-{source}-{event_id}")
+                meter.current.set(trace)
                 try:
                     text: str = await self.format_message(source, payload)
                 except Exception as error:
@@ -62,7 +65,7 @@ class TelegramService:
                         continue
                     text = self.format_metadata(source, payload) + "\n[Message decoding failed; ask the owner to resend as text.]"
                 self.inbox.queued.add(event_id)
-                submit_incoming(IncomingMessage(text=text, acknowledge=partial(self.inbox.acknowledge, event_id)))
+                submit_incoming(IncomingMessage(text=text, trace=trace, acknowledge=partial(self.inbox.acknowledge, event_id)))
             await asyncio.sleep(1)
 
     def format_metadata(self, source: str, payload: dict[str, Any]) -> str:

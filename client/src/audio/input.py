@@ -1,6 +1,7 @@
 from senko_client.components import Events
 from senko_protocol.enum import MicrophoneActions
 from threading import RLock
+from senko_protocol.dbus import speech_end
 from time import monotonic
 from typing import Self, Literal
 import sounddevice as sd
@@ -169,7 +170,7 @@ class Microphone:
                 and self.sound_buffer
                 and len(self.sound_buffer) > MIN_SPEECH_CHUNKS_LENGTH
         ):
-            print("Silent Detected")
+            speech_end.set(self.start_silent_at)
             asyncio.run_coroutine_threadsafe(
                 Events.on_audio_complete.emit(np.concatenate(self.sound_buffer)),
                 self.loop,

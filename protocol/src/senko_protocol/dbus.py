@@ -11,6 +11,9 @@ import math
 import os
 from pathlib import Path
 import secrets
+from contextvars import ContextVar
+from hashlib import sha256
+from time import monotonic
 from typing import Any
 from urllib.parse import quote
 
@@ -134,6 +137,13 @@ class OperationService(ServiceInterface):
         await asyncio.sleep(0)
 
 
+speech_end: ContextVar[float | None] = ContextVar("speech_end", default=None)
+
+
+def audio_id(operation: str) -> str:
+    return sha256(operation.encode()).hexdigest()[:32]
+
+
 class BusClient:
     """Supervise public MessageBus instances; never implement another router."""
 
@@ -233,6 +243,9 @@ class BusClient:
         assert task is not None
         self._calls.add(task)
         operation: str = secrets.token_hex(32)
+        if member == "SubmitAudio":
+            logging.getLogger(__name__).info("speech_end event=%s monotonic=%.6f detected=%.6f",
+                                            audio_id(operation), speech_end.get() or monotonic(), monotonic())
         # Capabilities and deadlines belong to the business contract, while
         # dbus-fast continues to allocate and correlate transport serials.
         args: list[Any] = list(body or [])

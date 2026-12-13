@@ -19,6 +19,8 @@ from openai.types.responses import (
 from uuid import uuid4
 import asyncio
 import emoji
+from core import meter
+from time import monotonic
 import logging
 from openai import OpenAIError
 from core.components.mode import ModeState
@@ -74,6 +76,9 @@ class Speaker:
         print("Senko-San is ready")
         while True:
             text: str | IncomingMessage = await Queues.text_analiz.get()
+            trace: meter.Trace = getattr(text, "trace", None) or meter.Trace("background")
+            meter.current.set(trace)
+            meter.mark("queue", trace.queued)
             ModeState.input_generation += 1
             if isinstance(text, str) and text.startswith("[Background Codex Task"):
                 text = IncomingMessage(text=text)
@@ -103,6 +108,9 @@ class Speaker:
         """Let queued input revise the plan after the current tool has finished."""
         round_index: int
         for round_index in range(MAX_TOOL_ROUNDS):
+            trace: meter.Trace | None = meter.current.get()
+            if trace:
+                trace.round = round_index
             has_tools: bool = await self.generate_response()
             if has_tools and not Queues.text_analiz.empty():
                 # Persist tool results in the old chunk. The live loop will take
@@ -127,7 +135,9 @@ class Speaker:
 
     async def accept_input(self, text: str | IncomingMessage) -> None:
         ModeState.pending_voice = None
+        started: float = monotonic()
         await self.memory.retrieve(text.text if isinstance(text, IncomingMessage) else text)
+        meter.mark("memory", started)
         if isinstance(text, IncomingMessage):
             accepting: asyncio.Task[None] = asyncio.create_task(self.accept_incoming(text))
             try:
@@ -151,6 +161,7 @@ class Speaker:
         ModeState.background_pending = max(0, ModeState.background_pending - 1)
 
     async def generate_response(self) -> bool:
+        started: float = monotonic()
         await self.history.prepare_request()
         ModeState.set_work("generating")
         messages: list[ResponseInputItemParam] = [
@@ -160,7 +171,12 @@ class Speaker:
         ]
         if self.memory.context:
             messages.append(EasyInputMessageParam(role="user", content=self.memory.context))
+        meter.mark("history", started)
+        trace: meter.Trace | None = meter.current.get()
         response_id: str = uuid4().hex
+        if trace and not ModeState.silent:
+            with meter.database() as db:
+                db.execute("INSERT INTO playback VALUES(?,?,?)", (response_id, trace.event, trace.start))
         if not ModeState.silent:
             await Events.on_response_started.emit(response_id)
 
@@ -178,6 +194,9 @@ class Speaker:
         citation_token: Token[CitationRegistry | None] = current_citations.set(self.citations)
         try:
             async with asyncio.timeout(RESPONSE_TIMEOUT_SECONDS):
+                meter.begin("dialogue", SENKO_MODEL_NAME)
+                first: bool = True
+                sent: float = monotonic()
                 stream: AsyncStream[ResponseStreamEvent] = await self.client.responses.create(
                     model=SENKO_MODEL_NAME,
                     input=messages,
@@ -196,6 +215,9 @@ class Speaker:
                             case "response.web_search_call.completed":
                                 ModeState.set_work("generating")
                             case "response.output_text.delta":
+                                if first:
+                                    meter.mark("first_token", sent)
+                                    first = False
                                 delta_event: ResponseTextDeltaEvent = cast(ResponseTextDeltaEvent, event)
                                 # Persist model text independently of asynchronous speech tracking.
                                 pending_text += delta_event.delta
@@ -221,6 +243,7 @@ class Speaker:
                                         name=tool_call.name, arguments=tool_call.arguments,
                                     ))
                             case "response.completed" | "response.incomplete":
+                                meter.finish(event.response)
                                 completed_item: object
                                 for completed_item in getattr(event.response, "output", []):
                                     self.citations.remember_item(completed_item)
@@ -302,5 +325,6 @@ class Speaker:
     @staticmethod
     async def speech_chunk(response_id: str, text: str) -> None:
         NewMessage.add_text(text)
+        meter.mark("first_fragment")
         if not ModeState.silent:
             await Queues.tts_queue.put((response_id, text))
