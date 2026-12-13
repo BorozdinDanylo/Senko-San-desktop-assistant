@@ -1,5 +1,6 @@
 """Persist replies and accept queued input at safe tool boundaries."""
 import asyncio
+import os
 from collections.abc import AsyncIterator
 import importlib
 from pathlib import Path
@@ -26,6 +27,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
+        self.enterContext(patch.dict(os.environ, SENKO_USAGE_DB=self.directory.name + "/usage.db"))
         root: Path = Path(self.directory.name)
         prompt: Path = root / "prompt.md"
         prompt.write_text("Instructions")

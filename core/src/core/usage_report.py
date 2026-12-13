@@ -7,7 +7,7 @@ from statistics import median
 import sys
 from typing import Iterable
 
-from core.meter import database
+from core.meter import database, remaining
 
 
 def report(lines: Iterable[str], day: date, billed: float | None = None) -> None:
@@ -21,6 +21,7 @@ def report(lines: Iterable[str], day: date, billed: float | None = None) -> None
         if match := re.search(r"audio_start response=(\w+) monotonic=([\d.]+)", line):
             audio.setdefault(match[1], float(match[2]))
     with database() as db:
+        print("Available EUR (negative means overrun), MCP tokens", remaining(db, day))
         for row in db.execute("""SELECT source,kind,count(*),count(DISTINCT event),sum(input),sum(cached),
                              sum(output),sum(reasoning),sum(searches),sum(eur),count(*)-count(eur)
                              FROM calls WHERE day=? GROUP BY source,kind""", (day.isoformat(),)):

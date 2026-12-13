@@ -5,6 +5,7 @@ from senko_protocol.enum import RuntimeMode
 
 
 class ModeState:
+    account_wake: bool = False
     generation: int = 0
     mode: RuntimeMode = RuntimeMode.SLEEP
     changed: asyncio.Event = asyncio.Event()
@@ -51,6 +52,8 @@ class ModeState:
         if cls.mode != mode:
             if mode != RuntimeMode.ACTIVE:
                 cls.pending_voice = None
+            if mode != RuntimeMode.SILENT:
+                cls.account_wake = False
             cls.generation += 1
             cls.mode = mode
             cls.set_work("idle", "")

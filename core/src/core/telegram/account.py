@@ -3,6 +3,8 @@ import logging
 from pathlib import Path
 from typing import Any, BinaryIO, TYPE_CHECKING
 
+from core import meter
+from core.telegram.rules import rule
 from core.telegram.config import TelegramConfig
 from core.telegram.inbox import TelegramInbox
 from core.telegram.media import attachment_metadata
@@ -24,6 +26,15 @@ class TelegramAccount:
         self.notifications: TelegramNotifications | None = None
         self.identity_ready: asyncio.Event = asyncio.Event()
 
+    def eligible(self, chat: int, sender: int | None) -> bool:
+        excluded: set[int] = {self.config.owner_id}
+        bot: str = self.config.bot_token.partition(":")[0]
+        if bot.isdigit():
+            excluded.add(int(bot))
+        return (chat not in excluded and sender not in excluded
+                and (not self.config.chat_ids or chat in self.config.chat_ids)
+                and not rule(chat, sender).ignore)
+
     async def receive(self, event: Any) -> None:
         # Updates may arrive during connect/get_me. Hold them until identity is
         # verified rather than dropping the first messages after reconnect.
@@ -32,11 +43,12 @@ class TelegramAccount:
         chat_id: int | None = event.chat_id
         if not self.ready or event.out or chat_id is None:
             return
-        if self.config.chat_ids and chat_id not in self.config.chat_ids:
+        key: str = f"{self.config.owner_id}:{chat_id}:{event.message.id}"
+        if self.inbox.seen(key):
             return
-        bot_id_text: str = self.config.bot_token.partition(":")[0]
-        if bot_id_text.isdigit() and event.sender_id == int(bot_id_text):
-            return  # The separate bot transport already receives this conversation.
+        if not self.eligible(chat_id, event.sender_id) or not meter.allowed("account"):
+            self.inbox.discard(key)
+            return
         if self.notifications is not None:
             try:
                 if not await self.notifications.allows(event):
@@ -55,6 +67,7 @@ class TelegramAccount:
             logger.warning("Telegram sender metadata unavailable (%s)", type(error).__name__)
         message: Any = event.message
         payload: dict[str, Any] = {
+            "received_day": meter.today().isoformat(),
             "owner_id": self.config.owner_id,
             "chat_id": chat_id,
             "chat_type": "channel" if event.is_channel and not event.is_group else "group" if event.is_group else "private",
@@ -70,7 +83,7 @@ class TelegramAccount:
             "sticker_emoji": getattr(getattr(message, "sticker", None), "alt", None),
             "attachment": attachment_metadata(message),
         }
-        self.inbox.add("account", f"{self.config.owner_id}:{chat_id}:{message.id}", payload)
+        self.inbox.add("account", key, payload)
 
     @staticmethod
     def display_name(entity: Any) -> str:

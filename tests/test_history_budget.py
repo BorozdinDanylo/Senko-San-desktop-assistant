@@ -1,5 +1,6 @@
 """History must stay bounded across model calls and failed compaction."""
 import asyncio
+import os
 import json
 from pathlib import Path
 import tempfile
@@ -17,6 +18,7 @@ class HistoryBudgetTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
+        self.enterContext(patch.dict(os.environ, SENKO_USAGE_DB=self.directory.name + "/usage.db"))
         root: Path = Path(self.directory.name)
         prompt: Path = root / "prompt"
         prompt.write_text("Instructions", encoding="utf-8")

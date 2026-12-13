@@ -4,6 +4,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date
 import os
+import logging
+from calendar import monthrange
 from pathlib import Path
 import sqlite3
 from time import monotonic
@@ -50,6 +52,9 @@ def database() -> Iterator[sqlite3.Connection]:
               day TEXT,event TEXT,source TEXT,kind TEXT,round INTEGER,model TEXT,retry INTEGER,
               input INTEGER,cached INTEGER,output INTEGER,reasoning INTEGER,searches INTEGER,
               usd REAL,eur REAL,held INTEGER DEFAULT 0,risk REAL DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS call_day ON calls(day);
+            CREATE TABLE IF NOT EXISTS writes(call INTEGER PRIMARY KEY,short INTEGER,long INTEGER);
+            CREATE TABLE IF NOT EXISTS notices(day TEXT,reason TEXT,PRIMARY KEY(day,reason));
             CREATE TABLE IF NOT EXISTS playback(response TEXT PRIMARY KEY,event TEXT,start REAL);
             CREATE TABLE IF NOT EXISTS delays(
               day TEXT,event TEXT,source TEXT,phase TEXT,stage TEXT,ms REAL,
@@ -68,35 +73,97 @@ def mark(stage: str, since: float | None = None) -> None:
                    (date.today().isoformat(), trace.event, trace.source, trace.phase, stage, elapsed * 1000))
 
 
-def cost(model: str, tokens: int, cached: int, output: int, searches: int) -> float:
+def cost(model: str, tokens: int, cached: int, output: int, searches: int,
+         short: int = 0, long: int = 0) -> float:
     full: float
     hit: float
     generated: float
     full, hit, generated = RATES[model]
-    return ((tokens - cached) * full + cached * hit + output * generated) / 1e6 + searches * .01
+    return ((tokens - cached + .25 * short + 1.5 * long) * full + cached * hit + output * generated) / 1e6 + searches * .01
 
 
 def euros(usd: float) -> float:
     return usd / float(os.getenv("SENKO_USD_PER_EUR", "1.0820"))
 
 
-def begin(kind: str, model: str, retry: int = 0) -> None:
+class BudgetExceeded(ValueError):
+    """The next paid background request cannot be reserved."""
+
+
+def today() -> date:
+    return date.today()
+
+
+def remaining(db: sqlite3.Connection, day: date) -> tuple[float, int]:
+    month: str = day.replace(day=1).isoformat()
+    prior: float = db.execute(
+        "SELECT coalesce(sum(coalesce(eur,risk)),0) FROM calls WHERE day>=? AND day<?",
+        (month, day.isoformat())).fetchone()[0]
+    spent: float
+    used: int
+    spent, used = db.execute("""
+        SELECT coalesce(sum(coalesce(eur,risk)),0),
+               coalesce(sum(CASE WHEN source='account' THEN coalesce(input+output,held) ELSE 0 END),0)
+        FROM calls WHERE day=?""", (day.isoformat(),)).fetchone()
+    days: int = monthrange(day.year, day.month)[1] - day.day + 1
+    daily: float = max(0., float(os.getenv("SENKO_MONTHLY_EUR", "10")) - prior) / days
+    balance: float = daily - spent
+    # Even uncached output must fit the remaining shared allocation.
+    tokens: int = int(balance * 1e6 / euros(max(RATES["gpt-6-luna"])))
+    return balance, min(tokens, int(os.getenv("SENKO_MCP_DAILY_TOKENS", "600000")) - used)
+
+
+def warn(db: sqlite3.Connection, day: date, reason: str) -> None:
+    if db.execute("INSERT OR IGNORE INTO notices VALUES(?,?)", (day.isoformat(), reason)).rowcount:
+        from core.components.mode import ModeState
+        notice: str = f"Вичерпано денний бюджет {reason}. Прямі запити доступні."
+        logging.getLogger(__name__).warning(notice)
+        ModeState.set_work(goal=notice)
+
+
+def allowed(source: str, tokens: int = 1, risk: float = 0., *, db: sqlite3.Connection | None = None) -> bool:
+    if source in {"text", "voice", "bot"}:
+        return True
+    if db is None:
+        with database() as connection:
+            return allowed(source, tokens, risk, db=connection)
+    day: date = today()
+    balance: float
+    left: int
+    balance, left = remaining(db, day)
+    if balance <= 0 or risk > balance:
+        warn(db, day, "фону")
+        return False
+    if source == "account" and left < tokens:
+        warn(db, day, "Telegram MCP")
+        return False
+    return True
+
+
+def begin(kind: str, model: str, retry: int = 0, *, inputs: int = 0, outputs: int = 0, searches: int = 0) -> None:
     trace: Trace = current.get() or Trace("background")
+    held: int = inputs + outputs
+    risk: float = euros(cost(model, inputs, 0, outputs, searches, short=inputs))
     with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not allowed(trace.source, max(1, held), risk, db=db):
+            db.commit()
+            raise BudgetExceeded("Background budget unavailable")
         row: sqlite3.Cursor = db.execute(
-            "INSERT INTO calls(day,event,source,kind,round,model,retry) VALUES(?,?,?,?,?,?,?)",
-            (date.today().isoformat(), trace.event, trace.source, kind, trace.round, model, retry))
+            "INSERT INTO calls(day,event,source,kind,round,model,retry,held,risk) VALUES(?,?,?,?,?,?,?,?,?)",
+            (today().isoformat(), trace.event, trace.source, kind, trace.round, model, retry, held, risk))
         attempt.set(row.lastrowid)
+        reservation.set((kind, model, inputs, outputs, searches))
+
+
+reservation: ContextVar[tuple[str, str, int, int, int] | None] = ContextVar("reservation", default=None)
 
 
 async def on_request(request: Any) -> None:
     retry: int = int(request.headers.get("x-stainless-retry-count", 0))
-    if retry and attempt.get() is not None:
-        with database() as db:
-            kind: str
-            model: str
-            kind, model = db.execute("SELECT kind,model FROM calls WHERE rowid=?", (attempt.get(),)).fetchone()
-        begin(kind, model, retry)
+    previous: tuple[str, str, int, int, int] | None = reservation.get()
+    if retry and previous:
+        begin(previous[0], previous[1], retry, inputs=previous[2], outputs=previous[3], searches=previous[4])
 
 
 def finish(response: Any) -> None:
@@ -110,8 +177,21 @@ def finish(response: Any) -> None:
         model: str = db.execute("SELECT model FROM calls WHERE rowid=?", (attempt.get(),)).fetchone()[0]
         usd: float | None = None
         if model in RATES and cached is not None:
-            usd = cost(model, usage.input_tokens, cached, usage.output_tokens, searches)
+            details: Any = usage.input_tokens_details
+            split: Any = getattr(details, "cache_write_tokens_details", None)
+            long: int = (split.get("ttl_12h_tokens", 0) if isinstance(split, dict)
+                         else getattr(split, "ttl_12h_tokens", 0)) or 0
+            short: int = (getattr(details, "cache_write_tokens", 0) or 0) - long
+            db.execute("INSERT OR REPLACE INTO writes VALUES(?,?,?)", (attempt.get(), short, long))
+            usd = cost(model, usage.input_tokens, cached, usage.output_tokens, searches, short, long)
         db.execute("""UPDATE calls SET input=?,cached=?,output=?,reasoning=?,searches=?,usd=?,eur=?,
-                   held=0,risk=0 WHERE rowid=?""",
+                   held=0,risk=CASE WHEN ? IS NULL THEN risk ELSE 0 END WHERE rowid=?""",
                    (usage.input_tokens, cached, usage.output_tokens, reasoning, searches, usd,
-                    euros(usd) if usd is not None else None, attempt.get()))
+                    euros(usd) if usd is not None else None, usd, attempt.get()))
+        balance: float
+        left: int
+        balance, left = remaining(db, today())
+        if balance <= 0:
+            warn(db, today(), "фону")
+        elif left <= 0:
+            warn(db, today(), "Telegram MCP")

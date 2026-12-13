@@ -1,5 +1,10 @@
 import asyncio
 from core import meter
+from core.components.mode import ModeState
+from core.components.queues import Queues
+from core.telegram.triage import Delivery
+from senko_protocol.enum import RuntimeMode
+from time import monotonic
 from contextlib import AsyncExitStack
 from functools import partial
 import json
@@ -29,8 +34,6 @@ class TelegramService:
 
     async def transcribe(self, audio: bytes) -> str:
         from core.speech import SpeechService
-        from core.components.mode import ModeState
-        from senko_protocol.enum import RuntimeMode
 
         ModeState.wake_for_event(RuntimeMode.SILENT)
         return await SpeechService.shared().transcribe(audio, encoded=True)
@@ -47,10 +50,22 @@ class TelegramService:
                 if source == "account" and (
                     not self.config.account_enabled
                     or payload.get("owner_id") != self.config.owner_id
-                    or (self.config.chat_ids and payload["chat_id"] not in self.config.chat_ids)
+                    or not self.account.eligible(payload["chat_id"], payload.get("sender_id"))
+                    or payload.get("received_day", meter.today().isoformat()) != meter.today().isoformat()
+                    or not meter.allowed("account")
                 ):
+                    self.inbox.acknowledge(event_id)
                     continue
                 trace: meter.Trace = meter.Trace(source, f"telegram-{source}-{event_id}")
+                if source == "account":
+                    self.inbox.queued.add(event_id)
+                    Queues.account.put_nowait(Delivery(payload, trace, partial(self.inbox.acknowledge, event_id)))
+                    if ModeState.mode == RuntimeMode.SLEEP:
+                        ModeState.account_wake = True
+                    ModeState.wake_for_event()
+                    continue
+                if source != "bot":
+                    continue
                 meter.current.set(trace)
                 try:
                     text: str = await self.format_message(source, payload)
@@ -61,6 +76,7 @@ class TelegramService:
                         continue
                     text = self.format_metadata(source, payload) + "\n[Message decoding failed; ask the owner to resend as text.]"
                 self.inbox.queued.add(event_id)
+                trace.queued = monotonic()
                 submit_incoming(IncomingMessage(text=text, trace=trace, acknowledge=partial(self.inbox.acknowledge, event_id)))
             await asyncio.sleep(1)
 

@@ -25,6 +25,10 @@ class MemoryService:
         self.start_lock: asyncio.Lock = asyncio.Lock()
         self.warned: bool = False
 
+    async def search(self, text: str) -> list[dict[str, Any]]:
+        result: dict[str, Any] | None = await self._run(text[:16000])
+        return result.get("matches", []) if result else []
+
     async def retrieve(self, text: str) -> None:
         self.context = ""
         result: dict[str, Any] | None = await self._run(text[:16000])

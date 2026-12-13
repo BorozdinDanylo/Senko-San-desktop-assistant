@@ -37,6 +37,14 @@ MAX_TOOL_ROUNDS: int = 12
 RESPONSE_TIMEOUT_SECONDS: float = 180.0
 
 
+def estimate(messages: list[ResponseInputItemParam], tools: list) -> int:
+    import json
+    import tiktoken
+
+    encoding: tiktoken.Encoding = tiktoken.get_encoding("o200k_base")
+    return 256 + len(encoding.encode_ordinary(json.dumps([messages, tools], ensure_ascii=False)))
+
+
 class Speaker:
     def __init__(self) -> None:
         self.history: History = History()
@@ -82,7 +90,7 @@ class Speaker:
             meter.current.set(trace)
             meter.mark("queue", trace.queued)
             ModeState.input_generation += 1
-            if isinstance(text, str) and text.startswith("[Background Codex Task"):
+            if trace.source == "background" and isinstance(text, str) and text.startswith("[Background Codex Task"):
                 text = IncomingMessage(text=text)
             try:
                 if isinstance(text, IncomingMessage) and not text.stored and text.is_current is not None and not text.is_current():
@@ -151,7 +159,7 @@ class Speaker:
                 raise
             return
         await self.update_content("user", text)
-        if text.startswith("[Background Codex Task"):
+        if not isinstance(text, meter.Input) and text.startswith("[Background Codex Task"):
             ModeState.background_pending = max(0, ModeState.background_pending - 1)
 
     async def accept_incoming(self, message: IncomingMessage) -> None:
@@ -196,7 +204,8 @@ class Speaker:
         citation_token: Token[CitationRegistry | None] = current_citations.set(self.citations)
         try:
             async with asyncio.timeout(RESPONSE_TIMEOUT_SECONDS):
-                meter.begin("dialogue", SENKO_MODEL_NAME)
+                meter.begin("dialogue", SENKO_MODEL_NAME, inputs=estimate(messages, Tool.tools_shamas),
+                            outputs=MAX_RESPONSE_TOKENS, searches=1)
                 first: bool = True
                 sent: float = monotonic()
                 stream: AsyncStream[ResponseStreamEvent] = await self.client.responses.create(

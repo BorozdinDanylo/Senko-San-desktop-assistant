@@ -278,7 +278,8 @@ class History:
         summary: str = ""
         part: str
         for part in self._summary_parts(get_text_from_history_part(compressed)):
-            meter.begin("summary", SUMMARY_MODEL)
+            meter.begin("summary", SUMMARY_MODEL, inputs=SUMMARY_BATCH_TOKENS + SUMMARY_OUTPUT_TOKENS + 128,
+                        outputs=SUMMARY_OUTPUT_TOKENS)
             response: Response = await self.summary_client.responses.create(
                 model=SUMMARY_MODEL,
                 instructions=(

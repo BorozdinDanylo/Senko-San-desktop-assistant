@@ -26,3 +26,49 @@ class MeterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[1][1], 1)
         self.assertAlmostEqual(rows[1][2], .010155)
         self.assertAlmostEqual(rows[1][3], .0050775)
+
+    async def test_daily_mcp_limit_is_atomic_and_resets_locally(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from datetime import date
+
+        self.enterContext(patch.dict(os.environ, SENKO_MCP_DAILY_TOKENS="100"))
+
+        def reserve(index: int) -> bool:
+            meter.current.set(meter.Trace("account"))
+            try:
+                meter.begin("triage", "gpt-6-luna", inputs=30, outputs=20)
+                return True
+            except meter.BudgetExceeded:
+                return False
+
+        with patch.object(meter, "today", return_value=date(2026, 12, 12)):
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                self.assertEqual(sum(executor.map(reserve, range(8))), 2)
+            self.assertFalse(meter.allowed("account"))
+            self.assertTrue(meter.allowed("bot"))
+            with meter.database() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM notices").fetchone()[0], 1)
+        with patch.object(meter, "today", return_value=date(2026, 12, 13)):
+            self.assertTrue(meter.allowed("account"))
+
+    async def test_actual_usage_replaces_reservation_and_direct_overrun_stays_available(self) -> None:
+        self.enterContext(patch.dict(os.environ, SENKO_MCP_DAILY_TOKENS="100"))
+        meter.current.set(meter.Trace("account"))
+        meter.begin("triage", "gpt-6-luna", inputs=80, outputs=20)
+        meter.finish(SimpleNamespace(usage=SimpleNamespace(input_tokens=20, output_tokens=5,
+                      input_tokens_details=SimpleNamespace(cached_tokens=10))))
+        self.assertTrue(meter.allowed("account", 75))
+        self.assertFalse(meter.allowed("account", 76))
+        with patch.dict(os.environ, SENKO_MONTHLY_EUR="0"):
+            self.assertFalse(meter.allowed("scheduler"))
+            meter.current.set(meter.Trace("bot"))
+            meter.begin("media", "gpt-6-luna", inputs=100000)
+            self.assertTrue(meter.allowed("voice"))
+
+    def test_write_lifetimes_are_exclusive(self) -> None:
+        meter.begin("dialogue", "gpt-6-luna")
+        meter.finish(SimpleNamespace(usage=SimpleNamespace(input_tokens=12000, output_tokens=0,
+                     input_tokens_details=SimpleNamespace(cached_tokens=4000, cache_write_tokens=7000,
+                     cache_write_tokens_details={"ttl_30m_tokens": 5000, "ttl_12h_tokens": 2000}))))
+        with meter.database() as db:
+            self.assertAlmostEqual(db.execute("SELECT usd FROM calls").fetchone()[0], .001265)
