@@ -608,5 +608,44 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             await assess(client, memory, delivery)
 
 
+    async def test_isolated_assessment_limits_chat_and_delivers_one_notice(self) -> None:
+        from core import meter
+        from core.telegram.triage import Delivery, assess
+
+        delivery: Delivery = Delivery({"chat_id": 77, "sender_id": 99, "text": "Decision?"},
+                                      meter.Trace("account"), Mock())
+        meter.activate(delivery.trace)
+        memory: Any = SimpleNamespace(search=AsyncMock(return_value=[]))
+        history: Any = SimpleNamespace(type="function_call", call_id="abc", name="telegramaccount_get_history",
+                                       arguments='{"chat_id":77}')
+        decide: Any = SimpleNamespace(status="completed", output_text="1", output=[])
+        lookup: Any = SimpleNamespace(status="completed", output_text="", output=[history])
+        notice: Any = SimpleNamespace(status="completed", output_text="Потрібне рішення.", output=[])
+        create: AsyncMock = AsyncMock(side_effect=[decide, lookup, notice])
+        client: Any = SimpleNamespace(responses=SimpleNamespace(create=create))
+        tools: Any = SimpleNamespace(tools_shamas=[{"name": name} for name in (
+            "telegramaccount_get_history", "telegramaccount_send_message", "terminal_command")],
+            execute=AsyncMock(return_value={"output": '{"success":true}'}))
+        self.enterContext(patch.dict("sys.modules", {"tools": SimpleNamespace(Tool=tools)}))
+        self.enterContext(patch.object(TelegramService, "current", self.service))
+        send: AsyncMock = self.enterContext(patch.object(self.service.bot, "send", new_callable=AsyncMock))
+        await assess(client, memory, delivery)
+        tools.execute.assert_awaited_once_with(history)
+        send.assert_awaited_once_with("Потрібне рішення.", None)
+        self.assertEqual({schema["name"] for schema in create.call_args.kwargs["tools"]},
+                         {"telegramaccount_get_history", "search_memory"})
+        with meter.database() as db:
+            self.assertEqual(db.execute("SELECT count(*),count(DISTINCT event) FROM calls WHERE source='account'").fetchone(),
+                             (3, 1))
+        for name, chat in (("telegramaccount_get_history", 78), ("telegramaccount_send_message", 77)):
+            history.arguments = json.dumps({"chat_id": chat})
+            history.name = name
+            create.side_effect = [decide, lookup]
+            with self.assertRaises(ValueError):
+                await assess(client, memory, delivery)
+        self.assertEqual(tools.execute.await_count, 1)
+        self.assertEqual(send.await_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
