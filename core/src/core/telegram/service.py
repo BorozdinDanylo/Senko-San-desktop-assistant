@@ -32,12 +32,8 @@ class TelegramService:
         from core.components.mode import ModeState
         from senko_protocol.enum import RuntimeMode
 
-        try:
-            return await SpeechService.shared().transcribe(audio, encoded=True)
-        finally:
-            # Bot voice can be decoded before its text wakes the dialogue supervisor.
-            if ModeState.mode != RuntimeMode.ACTIVE:
-                await SpeechService.shared().close()
+        ModeState.wake_for_event(RuntimeMode.SILENT)
+        return await SpeechService.shared().transcribe(audio, encoded=True)
 
     async def deliver(self) -> None:
         while True:

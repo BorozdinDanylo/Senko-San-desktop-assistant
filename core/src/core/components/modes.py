@@ -11,7 +11,7 @@ from typing import Any, TYPE_CHECKING
 from core.components.mode import ModeState
 from core.components.queues import Queues
 from core.components.runtime import close_terminal
-from core.speech import SpeechService
+from core.models import LocalModels
 from senko_protocol.enum import RuntimeMode
 from senko_protocol.path import BASE_DIR
 
@@ -72,10 +72,19 @@ async def silent_tasks(path: Path = Path("/home/Senka/todo.md"), interval: float
 
 
 async def supervise_modes(runtime: Runtime) -> None:
+    models: LocalModels = LocalModels(getattr(runtime.senko, "memory", None))
+    try:
+        await run_modes(runtime, models)
+    finally:
+        await models.close()
+
+
+async def run_modes(runtime: Runtime, models: LocalModels) -> None:
     await runtime.senko.history.load()
     while True:
         ModeState.changed.clear()
         mode: RuntimeMode = ModeState.mode
+        await models.transition(mode)
         ModeState.silent = mode == RuntimeMode.SILENT
         await runtime.senko.update_content("user", f"Runtime mode changed to {mode.value}.")
         if mode == RuntimeMode.SLEEP:
@@ -125,7 +134,6 @@ async def supervise_modes(runtime: Runtime) -> None:
                     queue.get_nowait()
                     queue.task_done()
             runtime.stt = None
-            await SpeechService.shared().close()
             if ModeState.mode == RuntimeMode.SLEEP:
                 await close_terminal()
             gc.collect()

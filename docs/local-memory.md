@@ -1,9 +1,9 @@
 # Local semantic memory
 
-Memory is embedded locally on CPU. No memory or query is sent to an embedding API.
-The model runs in a short-lived child process; normal shutdown, cancellation and timeout
-kill and reap it. Core never imports torch or sentence-transformers. CPU loading per
-request trades latency for complete release of model memory between requests and in Sleep.
+Whisper and the offline embedding worker start concurrently when Senko wakes.
+They stay resident in Active and Silent. A single 120-second Sleep deadline
+releases both workers. Returning earlier cancels that deadline. Shutdown releases
+both immediately. Core never imports torch or sentence-transformers.
 
 ## Installation (owner action)
 
@@ -22,7 +22,7 @@ model: SentenceTransformer = SentenceTransformer("sentence-transformers/paraphra
 model.save("/home/Senka/models/memory-embedding")
 ```
 
-The runtime uses `local_files_only=True`, disables Hub/Transformers networking, hides CUDA
+The runtime uses `local_files_only=True`, disables Hub/Transformers networking, defaults to CPU
 and refuses custom remote model code. Release dependency metadata resolved successfully,
 including CPython 3.14 Linux CPU PyTorch wheels in the lock. The complete optional stack
 and real model have not been installed or inference-tested in this development session;
@@ -41,7 +41,7 @@ Configuration: `SENKO_MEMORY_ROOT` (default `/home/Senka/memory`),
 
 ## Index and retrieval
 
-Each incoming dialogue input refreshes changed/deleted Markdown files before retrieval.
+An awake background watcher indexes changes separately from retrieval.
 `MemoryService.refresh()` is also available for an awake-mode polling task; do not run it
 in Sleep. SHA-256 content hashes avoid re-embedding unchanged files; model file metadata
 changes invalidate vectors. Store a versioned immutable model directory when deploying.
@@ -62,7 +62,7 @@ of its runtime directory. Back up the Markdown source; the index is rebuildable.
 ## Resource limits
 
 No GPU is needed. The worker uses batch size 8, two OpenMP CPU threads and a 120-second
-request timeout. Its actual peak RSS, cold-load latency and semantic quality have not been
+startup timeout. Retrieval waits up to `SENKO_MEMORY_TIMEOUT` seconds (default 3) after startup. Set `SENKO_MEMORY_DEVICE=cuda` with a CUDA-enabled PyTorch environment selected via `SENKO_MEMORY_PYTHON` containing this Core package. Unavailable CUDA or exhausted VRAM falls back to CPU. Its actual peak RSS, cold-load latency and semantic quality have not been
 measured here because the optional model has not been installed. Do not size a VPS from
 unit-test RSS; measure this real model on the intended hardware. All vectors are scanned
 for cosine matching, so large stores may require an ANN backend later.

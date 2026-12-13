@@ -35,6 +35,7 @@ class Input(str):
         return item
 
 
+phase: str = "active"
 current: ContextVar[Trace | None] = ContextVar("event", default=None)
 attempt: ContextVar[int | None] = ContextVar("attempt", default=None)
 

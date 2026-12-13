@@ -1,4 +1,4 @@
-"""One-shot CPU embedding worker. No memory data leaves this process/machine."""
+"""Persistent offline embedding worker. No memory data leaves this process/machine."""
 import hashlib
 import json
 import os
@@ -11,7 +11,7 @@ from core.memory.index import MemoryIndex
 
 
 def main() -> None:
-    request: dict[str, Any] = json.loads(sys.stdin.read())
+    request: dict[str, Any] = json.loads(sys.stdin.readline())
     model_path: Path = Path(request["model"])
     if not model_path.is_dir():
         raise ValueError("Local memory model not installed; see docs/local-memory.md")
@@ -19,7 +19,20 @@ def main() -> None:
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     from sentence_transformers import SentenceTransformer
 
-    model: Any = SentenceTransformer(str(model_path), device="cpu", local_files_only=True, trust_remote_code=False)
+    import torch
+
+    device: str = "cuda" if request.get("device") == "cuda" and torch.cuda.is_available() else "cpu"
+
+    def load(target: str) -> Any:
+        return SentenceTransformer(str(model_path), device=target, local_files_only=True, trust_remote_code=False)
+
+    model: Any
+    try:
+        model = load(device)
+    except torch.cuda.OutOfMemoryError:
+        device = "cpu"
+        model = load(device)
+        torch.cuda.empty_cache()
     # Model file changes invalidate persisted vectors even when the path stays the same.
     fingerprint: Any = hashlib.sha256()
     model_file: Path
@@ -29,13 +42,24 @@ def main() -> None:
             fingerprint.update(f"{model_file.relative_to(model_path)}:{stat.st_size}:{stat.st_mtime_ns}".encode())
 
     def embed(texts: Sequence[str]) -> list[list[float]]:
-        return model.encode(list(texts), normalize_embeddings=True, show_progress_bar=False, batch_size=8).tolist()
+        nonlocal device
+        try:
+            return model.encode(list(texts), normalize_embeddings=True, show_progress_bar=False, batch_size=8).tolist()
+        except torch.cuda.OutOfMemoryError:
+            device = "cpu"
+            model.to(device)
+            torch.cuda.empty_cache()
+            return model.encode(list(texts), normalize_embeddings=True, show_progress_bar=False, batch_size=8).tolist()
 
     index: MemoryIndex = MemoryIndex(Path(request["root"]), Path(request["database"]), embed, fingerprint.hexdigest())
     try:
-        changed: int = index.refresh()
-        matches: list[dict[str, object]] = index.search(request["query"]) if request.get("query") else []
-        print(json.dumps({"changed": changed, "matches": matches}, ensure_ascii=False))
+        print(json.dumps({"ready": device}), flush=True)
+        line: str
+        for line in sys.stdin:
+            query: str = json.loads(line)["query"]
+            changed: int = 0 if query else index.refresh()
+            matches: list[dict[str, object]] = index.search(query) if query else []
+            print(json.dumps({"changed": changed, "matches": matches, "device": device}, ensure_ascii=False), flush=True)
     finally:
         index.close()
 

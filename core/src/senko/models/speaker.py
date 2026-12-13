@@ -77,6 +77,8 @@ class Speaker:
         while True:
             text: str | IncomingMessage = await Queues.text_analiz.get()
             trace: meter.Trace = getattr(text, "trace", None) or meter.Trace("background")
+            trace.phase = meter.phase
+            meter.phase = "active"
             meter.current.set(trace)
             meter.mark("queue", trace.queued)
             ModeState.input_generation += 1
