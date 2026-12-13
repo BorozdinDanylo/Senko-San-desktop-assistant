@@ -20,6 +20,7 @@ from uuid import uuid4
 import asyncio
 import emoji
 from core import meter
+from core.components.window import tokens
 from time import monotonic
 import logging
 from openai import OpenAIError
@@ -35,14 +36,6 @@ logger: logging.Logger = logging.getLogger(__name__)
 MAX_RESPONSE_TOKENS: int = 8_192
 MAX_TOOL_ROUNDS: int = 12
 RESPONSE_TIMEOUT_SECONDS: float = 180.0
-
-
-def estimate(messages: list[ResponseInputItemParam], tools: list) -> int:
-    import json
-    import tiktoken
-
-    encoding: tiktoken.Encoding = tiktoken.get_encoding("o200k_base")
-    return 256 + len(encoding.encode_ordinary(json.dumps([messages, tools], ensure_ascii=False)))
 
 
 class Speaker:
@@ -174,10 +167,17 @@ class Speaker:
         started: float = monotonic()
         await self.history.prepare_request()
         ModeState.set_work("generating")
+        source: list[ResponseInputItemParam]
+        estimate: int
+        if isinstance(self.history, History):
+            source, estimate = self.history.request(Tool.tools_shamas, self.memory.context, len(self.vision_outputs))
+        else:
+            source = self.history.get()
+            estimate = tokens(source) + tokens(Tool.tools_shamas) + 256
         messages: list[ResponseInputItemParam] = [
             self.vision_outputs.get(item["call_id"], item)
             if item.get("type") == "function_call_output" else item
-            for item in self.history.get()
+            for item in source
         ]
         if self.memory.context:
             messages.append(EasyInputMessageParam(role="user", content=self.memory.context))
@@ -204,7 +204,7 @@ class Speaker:
         citation_token: Token[CitationRegistry | None] = current_citations.set(self.citations)
         try:
             async with asyncio.timeout(RESPONSE_TIMEOUT_SECONDS):
-                meter.begin("dialogue", SENKO_MODEL_NAME, inputs=estimate(messages, Tool.tools_shamas),
+                meter.begin("dialogue", SENKO_MODEL_NAME, inputs=estimate,
                             outputs=MAX_RESPONSE_TOKENS, searches=1)
                 first: bool = True
                 sent: float = monotonic()
@@ -259,6 +259,8 @@ class Speaker:
                                 for completed_item in getattr(event.response, "output", []):
                                     self.citations.remember_item(completed_item)
                                 usage: ResponseUsage | None = event.response.usage
+                                if usage is not None and isinstance(self.history, History):
+                                    self.history.window.usage(usage)
                                 if usage is not None:
                                     logger.info(
                                         "OpenAI response=%s status=%s input_tokens=%s output_tokens=%s "
@@ -337,5 +339,7 @@ class Speaker:
     async def speech_chunk(response_id: str, text: str) -> None:
         NewMessage.add_text(text)
         meter.mark("first_fragment")
+        if not ModeState.silent:
+            meter.mark("first_phrase")
         if not ModeState.silent:
             await Queues.tts_queue.put((response_id, text))

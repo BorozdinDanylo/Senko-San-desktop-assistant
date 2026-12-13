@@ -53,6 +53,7 @@ def database() -> Iterator[sqlite3.Connection]:
               input INTEGER,cached INTEGER,output INTEGER,reasoning INTEGER,searches INTEGER,
               usd REAL,eur REAL,held INTEGER DEFAULT 0,risk REAL DEFAULT 0);
             CREATE INDEX IF NOT EXISTS call_day ON calls(day);
+            CREATE TABLE IF NOT EXISTS reuse(gap REAL, ratio REAL);
             CREATE TABLE IF NOT EXISTS writes(call INTEGER PRIMARY KEY,short INTEGER,long INTEGER);
             CREATE TABLE IF NOT EXISTS notices(day TEXT,reason TEXT,PRIMARY KEY(day,reason));
             CREATE TABLE IF NOT EXISTS playback(response TEXT PRIMARY KEY,event TEXT,start REAL);

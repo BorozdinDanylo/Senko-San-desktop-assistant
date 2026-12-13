@@ -12,12 +12,14 @@ from core.meter import database, remaining
 
 def report(lines: Iterable[str], day: date, billed: float | None = None) -> None:
     end: dict[str, float] = {}
+    endpoint: dict[str, float] = {}
     audio: dict[str, float] = {}
     samples: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     line: str
     for line in lines:
         if match := re.search(r"speech_end event=(\w+) monotonic=([\d.]+) detected=([\d.]+)", line):
             end[match[1]] = float(match[2])
+            endpoint[match[1]] = (float(match[3]) - float(match[2])) * 1000
         if match := re.search(r"audio_start response=(\w+) monotonic=([\d.]+)", line):
             audio.setdefault(match[1], float(match[2]))
     with database() as db:
@@ -32,7 +34,10 @@ def report(lines: Iterable[str], day: date, billed: float | None = None) -> None
                                     (day.isoformat(),)).fetchone()
         if total is not None and billed is not None:
             print("Known EUR minus billing", total - billed, "unknown calls", unknown)
-        for source, phase, stage, ms in db.execute("SELECT source,phase,stage,ms FROM delays WHERE day=?", (day.isoformat(),)):
+        for source, phase, stage, ms, event in db.execute("SELECT source,phase,stage,ms,event FROM delays WHERE day=?",
+                                                          (day.isoformat(),)):
+            if stage == "queue" and event in endpoint:
+                samples[source, phase, "endpoint"].append(endpoint[event])
             samples[source, phase, stage].append(ms)
         first: dict[str, float] = {}
         for response, event, start, source, phase in db.execute("""
