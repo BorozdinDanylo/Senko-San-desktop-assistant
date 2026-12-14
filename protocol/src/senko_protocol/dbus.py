@@ -42,6 +42,28 @@ def desktop_name(uid: int | None = None) -> str:
     return f"org.senko.Desktop.u{os.getuid() if uid is None else uid}"
 
 
+_sender: ContextVar[str | None] = ContextVar("dbus_sender", default=None)
+
+
+def track_sender(message: Message) -> None:
+    # dbus-fast schedules each async method in the dispatch context immediately
+    # after public message handlers run. Never take a destination from the body.
+    _sender.set(message.sender if message.message_type == MessageType.METHOD_CALL else None)
+
+
+async def sender_desktop(bus: MessageBus) -> str:
+    sender: str | None = _sender.get()
+    if not sender:
+        raise DBusError("org.senko.Error.Unavailable", "Missing D-Bus sender")
+    result: list[Any] = await checked_call(bus, Message(
+        destination="org.freedesktop.DBus", path="/org/freedesktop/DBus",
+        interface="org.freedesktop.DBus", member="GetConnectionUnixUser",
+        signature="s", body=[sender],
+    ))
+    # A CLI can exit after submission. Its Desktop owns the stable reply name.
+    return desktop_name(result[0])
+
+
 def socket_path() -> Path:
     return Path(os.environ.get("SENKO_SOCKET_PATH", str(SOCKET_PATH)))
 
@@ -221,6 +243,21 @@ class BusClient:
         finally:
             waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)
+
+    async def desktops(self) -> list[str]:
+        names: list[Any] = await self.call(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames",
+        )
+        return [name for name in names[0] if name.startswith("org.senko.Desktop.u")]
+
+    async def send_signal(self, destination: str, member: str, signature: str, body: list[Any]) -> None:
+        bus: MessageBus | None = self.bus
+        if bus is None or not bus.connected:
+            raise ConnectionError("Senko bus is not ready")
+        await bus.send(Message(
+            message_type=MessageType.SIGNAL, destination=destination, path=CORE_PATH,
+            interface=CORE_INTERFACE, member=member, signature=signature, body=body,
+        ))
 
     async def wait_closed(self) -> None:
         if self._worker is None:

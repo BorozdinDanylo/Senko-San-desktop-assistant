@@ -26,6 +26,17 @@ class Trace:
     queued: float = field(default_factory=monotonic)
     phase: str = ""
     round: int = 0
+    reply_to: str | None = None
+
+
+class ResponseId(str):
+    """Keep the request route with queued speech without changing the wire ID."""
+    reply_to: str | None
+
+    def __new__(cls, trace: Trace | None) -> ResponseId:
+        item: ResponseId = super().__new__(cls, uuid4().hex)
+        item.reply_to = trace.reply_to if trace else None
+        return item
 
 
 class Input(str):

@@ -84,7 +84,7 @@ def generate(destination: Path, core_user: str, desktop_users: list[str], path: 
     config: str = bus_config(core_uid, uids, path)
     destination.mkdir(mode=0o700)
     (destination / "bus.conf").write_text(config)
-    (destination / "core.env").write_text(f"SENKO_DESKTOP_UID={uids[0]}\n")
+    (destination / "core.env").write_text(f"SENKO_SOCKET_PATH={path}\n")
     os.chmod(destination / "bus.conf", 0o600)
     os.chmod(destination / "core.env", 0o600)
 

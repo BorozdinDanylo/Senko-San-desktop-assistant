@@ -69,6 +69,7 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
     async def test_core_requests_cancellable_capture_and_rejects_invalid_data(self) -> None:
         ipc: CoreIPC = CoreIPC.__new__(CoreIPC)
         ipc.connection = AsyncMock()
+        ipc.connection.desktops.return_value = ["desktop"]
         ipc.connection.call.return_value = [PNG]
         self.assertEqual(await ipc.capture_screen(), PNG)
         self.assertEqual(ipc.connection.call.call_args.args[3], "CaptureScreen")

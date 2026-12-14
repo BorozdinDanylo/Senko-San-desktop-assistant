@@ -10,9 +10,12 @@ endpoint, WebSocket, shared ticket or API credential is used for local IPC.
 | `org.senko.Core` | `/org/senko/Core` | `org.senko.Core1` | `Status`, `GetMode`, `SetMode`, `SubmitAudio`, `SubmitText`, `Cancel`; `ModeChanged`, `ResponseStarted`, `AudioOutput` signals |
 | `org.senko.Desktop.u<uid>` | `/org/senko/Desktop` | `org.senko.Desktop1` | `CaptureScreen`, `GetMicrophone`, `SetMicrophone`, `TogglePushToTalk`, `FinishPushToTalk`, `WaitPlayback`, `Interrupt`, `Cancel`, `MicrophoneChanged` signal |
 
-CLI addresses its own UID's Desktop. The Core helper uses `SENKO_DESKTOP_UID`
-(defaulting to the current UID for development); the deployment generator writes
-this variable for the primary authorized desktop account. Service names are
+The transport resolves the authenticated D-Bus sender of each submission to
+its account's Desktop name, including for short-lived CLI requests. The route
+travels through transcription, dialogue and speech queues with the request.
+An absent target never redirects to a different account. Unaddressed background
+output requires exactly one connected Desktop. Global mode changes drain all
+connected players. Service names are
 owned natively with DO_NOT_QUEUE, without replacement flags. A duplicate provider
 fails explicitly instead of stealing the existing service. A future local Bridge
 can own `org.senko.Core` and export the same typed methods/signals in place of
@@ -57,13 +60,13 @@ generation or playback. CLI exposes this as `senko send "text"`.
 Core's existing local audio event was handled/enqueued, not that transcription
 or a reply has finished. Misalignment/oversize raises `org.senko.Error.InvalidAudio`.
 Encoded reply audio remains opaque bytes in `AudioOutput(response_id: s, data: ay)` and is
-broadcast by Core to explicitly authorized desktop accounts.
+sent only to the selected Desktop, as are response and voice phase signals.
 
 `ResponseStarted(response_id: s)` is emitted before each active-mode LLM generation. Its
 UUID hex ID follows every text chunk through TTS into `AudioOutput` or `StreamPCM`; it stays
 unique across Core restarts. Desktop tracks IDs from both signals.
 
-VoiceStudio uses a cancellable Desktop method on the configured UID.
+VoiceStudio uses a cancellable Desktop method on the same Desktop.
 `StreamPCM(operation: s, deadline_ms: u, response: s, stream: s, generation: u,
 sequence: u, action: s, rate: u, channels: u, data: ay)` carries mono signed
 16-bit little-endian PCM at 24000 Hz. Each fragment has a fresh stream UUID.

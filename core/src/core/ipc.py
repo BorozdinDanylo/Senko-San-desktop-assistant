@@ -1,6 +1,5 @@
 """Core's native D-Bus methods/signals and independent local events."""
 
-import os
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
@@ -10,6 +9,7 @@ from dbus_fast.errors import DBusError
 from dbus_fast.service import method, signal
 import numpy as np
 
+from core import meter
 from core.components.events import Events
 from core.components.mode import ModeState
 from senko_protocol.enum import RuntimeMode
@@ -18,7 +18,7 @@ from senko_protocol.const import MAX_AUDIO_SIZE
 from senko_protocol.pcm import CHANNELS, RATE, Packet
 from senko_protocol.dbus import (
     BusClient, OperationService, CORE_NAME, CORE_PATH, CORE_INTERFACE,
-    DESKTOP_PATH, DESKTOP_INTERFACE, MAX_PAYLOAD_SIZE, desktop_name, request_name,
+    DESKTOP_PATH, DESKTOP_INTERFACE, MAX_PAYLOAD_SIZE, request_name, sender_desktop, track_sender,
 )
 from senko_protocol.enum import MicrophoneActions
 from senko_protocol.typing import AudioArray
@@ -28,8 +28,9 @@ type DrainResponse = Callable[[], Awaitable[None]]
 
 
 class CoreService(OperationService):
-    def __init__(self) -> None:
+    def __init__(self, bus: MessageBus) -> None:
         super().__init__(CORE_INTERFACE)
+        self.bus: MessageBus = bus
 
     @method()
     def Status(self) -> 's':
@@ -70,8 +71,8 @@ class CoreService(OperationService):
                 raise DBusError("org.senko.Error.InvalidArgument", "Text must not be empty")
             if len(text.encode("utf-8")) > MAX_PAYLOAD_SIZE:
                 raise DBusError("org.senko.Error.TooLarge", "Text exceeds the 16 MiB application limit")
-            from core.meter import Input, Trace
-            await Queues.text_analiz.put(Input(text, Trace("text")))
+            trace: meter.Trace = meter.Trace("text", reply_to=await sender_desktop(self.bus))
+            await Queues.text_analiz.put(meter.Input(text, trace))
             return "Text accepted for processing"
         return await self.perform(operation, deadline_ms, receive)
 
@@ -84,12 +85,12 @@ class CoreService(OperationService):
                 raise DBusError("org.senko.Error.InvalidAudio", "Expected at most 10 MiB of float32 audio")
             audio: AudioArray = np.frombuffer(data, dtype="<f4")
             from senko_protocol.dbus import audio_id
-            from core import meter
+
             class Recording(np.ndarray):
                 trace: meter.Trace
 
             audio = audio.view(Recording)
-            audio.trace = meter.Trace("voice", audio_id(operation))
+            audio.trace = meter.Trace("voice", audio_id(operation), reply_to=await sender_desktop(self.bus))
             await Events.on_audio_receiving.emit(audio)
             return "Audio has been processed"
         return await self.perform(operation, deadline_ms, receive)
@@ -127,7 +128,8 @@ class CoreIPC:
         Events.on_give_audio.subscribe(self.send_audio_answer)
 
     async def setup(self, bus: MessageBus) -> None:
-        self.service = CoreService()
+        bus.add_message_handler(track_sender)
+        self.service = CoreService(bus)
         ModeState.publish = self.publish_mode
         ModeState.publish_work = self.publish_work
         ModeState.request_handler = self.request_mode
@@ -150,13 +152,10 @@ class CoreIPC:
                 return
         self.pending_mode = None
         if mode != RuntimeMode.ACTIVE and ModeState.mode == RuntimeMode.ACTIVE:
-            uid: int = int(os.environ.get("SENKO_DESKTOP_UID", str(os.getuid())))
             self.pending_mode = mode
             self.preparing_transition = True
             try:
-                await self.connection.call(
-                    desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "FinishPushToTalk", timeout=3,
-                )
+                await self.all_desktops("FinishPushToTalk", timeout=3)
             except (OSError, EOFError, DBusError, TimeoutError):
                 pass
             finally:
@@ -178,11 +177,7 @@ class CoreIPC:
                 if self.drain_response is not None:
                     await self.drain_response()
                 if ModeState.mode == RuntimeMode.ACTIVE:
-                    uid: int = int(os.environ.get("SENKO_DESKTOP_UID", str(os.getuid())))
-                    await self.connection.call(
-                        desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "WaitPlayback",
-                        timeout=300, cancellable=True,
-                    )
+                    await self.all_desktops("WaitPlayback", timeout=300, cancellable=True)
                 # Input may arrive while Desktop is playing the previous reply.
                 # Drain its complete response too before suspending any workers.
                 if self.drain_response is None or (
@@ -229,10 +224,37 @@ class CoreIPC:
         Events.on_give_audio.unsubscribe(self.send_audio_answer)
         await self.connection.stop()
 
+    async def all_desktops(self, member: str, *, timeout: int, cancellable: bool = False) -> None:
+        # Mode is global. Drain every connected player before switching it.
+        async def call(name: str) -> None:
+            try:
+                await self.connection.call(
+                    name, DESKTOP_PATH, DESKTOP_INTERFACE, member, timeout=timeout, cancellable=cancellable,
+                )
+            except (OSError, EOFError, DBusError, TimeoutError) as error:
+                logging.getLogger(__name__).warning("%s failed for %s: %s", member, name, error)
+
+        await asyncio.gather(*(call(name) for name in await self.connection.desktops()))
+
+    async def destination(self, response: str = "") -> str | None:
+        if isinstance(response, meter.ResponseId):
+            return response.reply_to
+        if not response:
+            trace: meter.Trace | None = meter.current.get()
+            if trace and trace.reply_to:
+                return trace.reply_to
+        names: list[str] = await self.connection.desktops()
+        return names[0] if len(names) == 1 else None
+
+    async def require_destination(self, response: str = "") -> str:
+        name: str | None = await self.destination(response)
+        if name is None:
+            raise ConnectionError("No unambiguous Desktop for this request")
+        return name
+
     async def capture_screen(self) -> bytes:
-        uid: int = int(os.environ.get("SENKO_DESKTOP_UID", str(os.getuid())))
         result: list[bytes] = await self.connection.call(
-            desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "CaptureScreen",
+            await self.require_destination(), DESKTOP_PATH, DESKTOP_INTERFACE, "CaptureScreen",
             timeout=30, cancellable=True,
         )
         data: bytes = bytes(result[0])
@@ -241,24 +263,38 @@ class CoreIPC:
         return data
 
     async def set_microphone(self, action: MicrophoneActions) -> dict[str, bool]:
-        uid: int = int(os.environ.get("SENKO_DESKTOP_UID", str(os.getuid())))
         result: list[bool] = await self.connection.call(
-            desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "SetMicrophone",
+            await self.require_destination(), DESKTOP_PATH, DESKTOP_INTERFACE, "SetMicrophone",
             "s", [action.name.lower()], cancellable=True,
         )
         return dict(zip(("enabled", "active"), result))
 
+    async def reply_signal(self, response_id: str, member: str, signature: str, *args: str | bytes) -> None:
+        if ModeState.mode != RuntimeMode.ACTIVE or self.service is None or not self.connection.ready.is_set():
+            return
+        try:
+            # Bind background speech once, before TTS. A later login must
+            # never receive the remaining chunks of an earlier response.
+            if member == "ResponseStarted" and isinstance(response_id, meter.ResponseId) and not response_id.reply_to:
+                names: list[str] = await self.connection.desktops()
+                if len(names) == 1:
+                    response_id.reply_to = names[0]
+            name: str | None = await self.destination(response_id)
+            if name:
+                await self.connection.send_signal(name, member, signature, [str(response_id), *args])
+        except (OSError, EOFError, DBusError, TimeoutError) as error:
+            logging.getLogger(__name__).warning("Cannot deliver %s: %s", member, error)
+
     async def send_voice_phase(self, response_id: str, phase: str) -> None:
-        if self.service is not None and ModeState.mode == RuntimeMode.ACTIVE:
-            self.service.VoicePhase(response_id, phase)
+        await self.reply_signal(response_id, "VoicePhase", "ss", phase)
 
     async def send_response_started(self, response_id: str) -> None:
-        if ModeState.mode == RuntimeMode.ACTIVE and self.connection.ready.is_set() and self.service is not None:
-            self.service.ResponseStarted(response_id)
+        await self.reply_signal(response_id, "ResponseStarted", "s")
 
     async def send_audio_answer(self, response_id: str, answer: bytes) -> None:
-        if ModeState.mode == RuntimeMode.ACTIVE and self.connection.ready.is_set() and self.service is not None:
-            self.service.AudioOutput(response_id, answer)
+        if len(answer) > MAX_PAYLOAD_SIZE:
+            raise ValueError("Reply audio exceeds the 16 MiB application limit")
+        await self.reply_signal(response_id, "AudioOutput", "say", answer)
 
     async def send_pcm(self, packet: Packet) -> None:
         from senko import NewMessage
@@ -267,10 +303,9 @@ class CoreIPC:
             ModeState.mode != RuntimeMode.ACTIVE or packet.generation != NewMessage.generation
         ):
             raise ConnectionError("Stale speech")
-        uid: int = int(os.getenv("SENKO_DESKTOP_UID", str(os.getuid())))
         await self.connection.call(
-            desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "StreamPCM", "ssuusuuay",
-            [packet.response, packet.stream, packet.generation, packet.sequence,
+            await self.require_destination(packet.response), DESKTOP_PATH, DESKTOP_INTERFACE, "StreamPCM", "ssuusuuay",
+            [str(packet.response), packet.stream, packet.generation, packet.sequence,
              packet.action, RATE, CHANNELS, packet.data],
             timeout=2 if packet.action == "cancel" else 45, cancellable=True,
         )

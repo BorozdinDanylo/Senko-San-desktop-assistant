@@ -350,7 +350,10 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
             stdout, stderr = await asyncio.wait_for(process.communicate(), 10)
             self.assertEqual(process.returncode, 0, stderr.decode())
             self.assertIn(b"Text sent", stdout)
-            self.assertEqual(await asyncio.wait_for(queue.get(), 2), text)
+            from core import meter
+            submitted: meter.Input = await asyncio.wait_for(queue.get(), 2)
+            self.assertEqual(submitted, text)
+            self.assertEqual(submitted.trace.reply_to, desktop_name())
             client: BusClient = await self.connect()
             for invalid in ("", " \n", "я" * (MAX_PAYLOAD_SIZE // 2 + 1)):
                 with self.assertRaises(DBusError):
@@ -377,7 +380,9 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(CoreEvents, "on_audio_receiving", event):
             data: bytes = np.array([0.0, -0.5, 1.0], dtype="<f4").tobytes()
             await desktop.connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SubmitAudio", "ay", [data], cancellable=True)
-            np.testing.assert_array_equal(await received.get(), np.frombuffer(data, dtype="<f4"))
+            recording: np.ndarray = await received.get()
+            self.assertEqual(recording.trace.reply_to, desktop_name())
+            np.testing.assert_array_equal(recording, np.frombuffer(data, dtype="<f4"))
             for invalid in (b"abc", b"\x00" * (10 * 1024 * 1024 + 4)):
                 with self.assertRaises(DBusError) as error:
                     await desktop.connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SubmitAudio", "ay", [invalid], cancellable=True)
@@ -390,6 +395,31 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await core.send_audio_answer("reply", output + b"x")
 
+    async def test_queued_replies_keep_their_own_desktop(self) -> None:
+        from core import meter
+        from senko import NewMessage
+        from senko_protocol.pcm import Packet
+
+        core: CoreIPC = await self.active_core()
+        first: str = desktop_name(901)
+        second: str = desktop_name(902)
+        voice: meter.ResponseId = meter.ResponseId(meter.Trace("voice", reply_to=first))
+        text: meter.ResponseId = meter.ResponseId(meter.Trace("text", reply_to=second))
+        with patch.object(core.connection, "desktops", return_value=[first, second]), patch.object(
+            core.connection, "call",
+        ) as call, patch.object(core.connection, "send_signal") as send:
+            await core.send_audio_answer(text, b"private")
+            send.assert_awaited_once_with(second, "AudioOutput", "say", [str(text), b"private"])
+            await core.send_pcm(Packet(voice, "one", NewMessage.generation, 0, "start"))
+            self.assertEqual(call.await_args.args[0], first)
+            background: meter.ResponseId = meter.ResponseId(meter.Trace("background"))
+            await core.send_response_started(background)
+            await core.send_audio_answer(background, b"ambiguous")
+            send.assert_awaited_once()
+            with self.assertRaises(ConnectionError):
+                await core.send_pcm(Packet(background, "two", NewMessage.generation, 0, "start"))
+            call.assert_awaited_once()
+
     async def test_pcm_stream_and_interrupt_reach_both_ends(self) -> None:
         from senko import NewMessage
         from senko_protocol.pcm import Packet
@@ -401,8 +431,11 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(Queues, "audio_queue", asyncio.Queue()), patch("audio.output.sd.stop"), patch.object(
             CoreEvents.on_interrupt, "emit", new_callable=AsyncMock,
         ) as interrupt:
-            await core.send_pcm(Packet("streamed", "one", generation, 0, "start"))
-            await core.send_pcm(Packet("streamed", "one", generation, 1, "chunk", b"12"))
+            from core import meter
+            response: meter.ResponseId = meter.ResponseId(meter.Trace("voice", reply_to=desktop_name()))
+            with patch.dict(os.environ, {"SENKO_DESKTOP_UID": "99999"}):
+                await core.send_pcm(Packet(response, "one", generation, 0, "start"))
+                await core.send_pcm(Packet(response, "one", generation, 1, "chunk", b"12"))
             assert desktop.player.pcm
             self.assertEqual(len(desktop.player.pcm.blocks), 1)
             await client.call(desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, "Interrupt")
@@ -410,7 +443,7 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(desktop.player.pcm)
             await asyncio.wait_for(Queues.audio_queue.join(), 1)
             with self.assertRaises(DBusError):
-                await core.send_pcm(Packet("streamed", "one", generation, 2, "chunk", b"34"))
+                await core.send_pcm(Packet(response, "one", generation, 2, "chunk", b"34"))
 
     async def test_desktop_interrupt_rejects_late_audio_and_accepts_new_response(self) -> None:
         core: CoreIPC = CoreIPC()
