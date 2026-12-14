@@ -8,6 +8,25 @@ mode. To return to Fish, set `SENKO_TTS_PROVIDER=fish`, supply
 automatic cloud fallback. The choice affects speech synthesis only. The
 dialogue model and tools keep their existing network behavior.
 
+## Switch an existing installation
+
+The checkout and the system service have separate configuration files.
+For development, change the single `SENKO_TTS_PROVIDER` line in the checkout's
+private `.env` and restart the development Core. For the installed service,
+use `sudoedit /etc/senka/core.env`. Keep both Fish credentials in place
+and change only the provider line.
+
+| Provider line | Speech path |
+| --- | --- |
+| `SENKO_TTS_PROVIDER=voicestudio` | Local runtime under the Core account |
+| `SENKO_TTS_PROVIDER=fish` | Fish Audio receives reply text for synthesis |
+
+Wait for an idle session, check `senko mode`, then run
+`sudo systemctl restart senka-core.service` and `senko status`.
+Core starts in Sleep. Use `senko mode active` when ready to resume.
+Once both components support streaming, switching providers requires no
+Desktop reinstall, profile import or model removal.
+
 ## Local prerequisites
 
 This integration targets Arch Linux, bubblewrap, CUDA and the prepared lab
