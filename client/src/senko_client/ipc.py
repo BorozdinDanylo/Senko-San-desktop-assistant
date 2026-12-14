@@ -12,6 +12,7 @@ from audio import Microphone
 from audio.output import Player
 from senko_client.components import Events
 from senko_protocol.const import MAX_AUDIO_SIZE
+from senko_protocol.pcm import RATE, CHANNELS, Packet
 from senko_protocol.dbus import (
     BusClient, OperationService, CORE_NAME, CORE_PATH, CORE_INTERFACE,
     DESKTOP_PATH, DESKTOP_INTERFACE, MAX_PAYLOAD_SIZE, desktop_name, request_name,
@@ -77,6 +78,22 @@ class DesktopService(OperationService):
             return await self.microphone.finish_push_to_talk(restore=False)
 
     @method()
+    async def StreamPCM(
+        self, operation: 's', deadline_ms: 'u', response: 's', stream: 's', generation: 'u',
+        sequence: 'u', action: 's', rate: 'u', channels: 'u', data: 'ay',
+    ) -> '':
+        async def receive() -> None:
+            if self.mode != RuntimeMode.ACTIVE and action != "cancel":
+                raise DBusError("org.senko.Error.Sleeping", "Playback inactive")
+            if rate != RATE or channels != CHANNELS:
+                raise DBusError("org.senko.Error.InvalidAudio", "Expected PCM16 LE mono 24 kHz")
+            try:
+                await Player().receive_pcm(Packet(response, stream, generation, sequence, action, data))
+            except ValueError as error:
+                raise DBusError("org.senko.Error.InvalidAudio", str(error)) from None
+        await self.perform(operation, deadline_ms, receive)
+
+    @method()
     async def WaitPlayback(self, operation: 's', deadline_ms: 'u') -> '':
         async def wait() -> None:
             from senko_client.components import Queues
@@ -102,9 +119,16 @@ class DesktopIPC:
         self.mode_worker: asyncio.Task[None] | None = None
         self.mode_lock: asyncio.Lock = asyncio.Lock()
         self.mode_wakeup: asyncio.Event = asyncio.Event()
-        Events.on_interrupt.subscribe(self.player.interrupt)
+        Events.on_interrupt.subscribe(self.interrupt_speech)
         Events.on_audio_complete.subscribe(self.send_audio)
         Events.on_microphone_changed.subscribe(self.publish_microphone)
+
+    async def interrupt_speech(self) -> None:
+        await self.player.interrupt()
+        try:
+            await self.connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "InterruptSpeech", timeout=2)
+        except (DBusError, OSError, EOFError, TimeoutError):
+            logging.getLogger(__name__).warning("Could not interrupt Core speech")
 
     async def setup(self, bus: MessageBus) -> None:
         self.service = DesktopService(self.microphone, self.connection)
@@ -214,7 +238,7 @@ class DesktopIPC:
             self.mode_worker.cancel()
             await asyncio.gather(self.mode_worker, return_exceptions=True)
             self.mode_worker = None
-        Events.on_interrupt.unsubscribe(self.player.interrupt)
+        Events.on_interrupt.unsubscribe(self.interrupt_speech)
         Events.on_audio_complete.unsubscribe(self.send_audio)
         Events.on_microphone_changed.unsubscribe(self.publish_microphone)
         await self.connection.stop()

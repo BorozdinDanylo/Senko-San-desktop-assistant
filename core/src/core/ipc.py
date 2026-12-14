@@ -15,6 +15,7 @@ from core.components.mode import ModeState
 from senko_protocol.enum import RuntimeMode
 from core.components.queues import Queues
 from senko_protocol.const import MAX_AUDIO_SIZE
+from senko_protocol.pcm import CHANNELS, RATE, Packet
 from senko_protocol.dbus import (
     BusClient, OperationService, CORE_NAME, CORE_PATH, CORE_INTERFACE,
     DESKTOP_PATH, DESKTOP_INTERFACE, MAX_PAYLOAD_SIZE, desktop_name, request_name,
@@ -55,6 +56,10 @@ class CoreService(OperationService):
         ModeState.requested = None
         await ModeState.request(requested)
         return requested.value
+
+    @method()
+    async def InterruptSpeech(self) -> '':
+        await Events.on_interrupt.emit()
 
     @method()
     async def SubmitText(self, operation: 's', deadline_ms: 'u', text: 's') -> 's':
@@ -254,3 +259,18 @@ class CoreIPC:
     async def send_audio_answer(self, response_id: str, answer: bytes) -> None:
         if ModeState.mode == RuntimeMode.ACTIVE and self.connection.ready.is_set() and self.service is not None:
             self.service.AudioOutput(response_id, answer)
+
+    async def send_pcm(self, packet: Packet) -> None:
+        from senko import NewMessage
+
+        if packet.action != "cancel" and (
+            ModeState.mode != RuntimeMode.ACTIVE or packet.generation != NewMessage.generation
+        ):
+            raise ConnectionError("Stale speech")
+        uid: int = int(os.getenv("SENKO_DESKTOP_UID", str(os.getuid())))
+        await self.connection.call(
+            desktop_name(uid), DESKTOP_PATH, DESKTOP_INTERFACE, "StreamPCM", "ssuusuuay",
+            [packet.response, packet.stream, packet.generation, packet.sequence,
+             packet.action, RATE, CHANNELS, packet.data],
+            timeout=2 if packet.action == "cancel" else 45, cancellable=True,
+        )

@@ -35,6 +35,7 @@ TELEGRAM_KEYS: tuple[str, ...] = (
     'TELEGRAM_ACCOUNT_ENABLED', 'TELEGRAM_ACCOUNT_CHAT_IDS', 'TELEGRAM_STATE_DIR',
 )
 RUNTIME_KEYS: tuple[str, ...] = (
+    'SENKO_TTS_PROVIDER', 'SENKO_VS_RUNTIME_DIR', 'SENKO_VS_PROFILE_ID',
     'SENKO_WHISPER_MODEL', 'SENKO_WHISPER_DEVICE', 'SENKO_WHISPER_COMPUTE_TYPE',
     'SENKO_WHISPER_CPU_THREADS', 'SENKO_WHISPER_LANGUAGE', 'SENKO_WHISPER_TIMEOUT',
     'SENKO_MEMORY_ROOT', 'SENKO_MEMORY_MODEL', 'SENKO_MEMORY_DATABASE',
@@ -181,6 +182,13 @@ def telegram_account_configured(values: dict[str, str]) -> bool:
     return bool(owner and api_id and api_hash)
 
 
+def required_keys(values: dict[str, str]) -> tuple[str, ...]:
+    provider: str = values.get("SENKO_TTS_PROVIDER", "fish")
+    if provider not in ("fish", "voicestudio"):
+        raise ValueError("Invalid SENKO_TTS_PROVIDER")
+    return ("OPENAI_API_KEY",) if provider == "voicestudio" else KEYS
+
+
 def credential_text(values: dict[str, str]) -> str:
     telegram_account_configured(values)
     lines: list[str] = []
@@ -191,7 +199,7 @@ def credential_text(values: dict[str, str]) -> str:
             raise ValueError(f'{key} must be a single-line value')
         escaped: str = value.replace('\\', '\\\\').replace('"', '\\"')
         lines.append(f'{key}="{escaped}"\n')
-    if any(not values.get(key, '').strip() for key in KEYS):
+    if any(not values.get(key, '').strip() for key in required_keys(values)):
         raise ValueError('Required Core credentials are missing; values hidden')
     return ''.join(lines)
 
@@ -217,7 +225,7 @@ def collect_credentials(layout: Layout) -> str:
                 values.pop(key, None)
     values.update(protected)
     print('Telegram settings are optional; leave their fields empty to skip an unconfigured integration.')
-    for key in (*KEYS, *TELEGRAM_CREDENTIAL_KEYS):
+    for key in (*required_keys(values), *TELEGRAM_CREDENTIAL_KEYS):
         suffix: str = ' (key detected in existing environment; press Enter to keep): ' if values.get(key) else ': '
         replacement: str = getpass.getpass(key + suffix)
         if replacement:

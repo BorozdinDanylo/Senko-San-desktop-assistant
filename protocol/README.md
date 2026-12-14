@@ -60,8 +60,18 @@ Encoded reply audio remains opaque bytes in `AudioOutput(response_id: s, data: a
 broadcast by Core to explicitly authorized desktop accounts.
 
 `ResponseStarted(response_id: s)` is emitted before each active-mode LLM generation. Its
-UUID hex ID follows every text chunk through TTS into `AudioOutput`; it stays
+UUID hex ID follows every text chunk through TTS into `AudioOutput` or `StreamPCM`; it stays
 unique across Core restarts. Desktop tracks IDs from both signals.
+
+VoiceStudio uses a cancellable Desktop method on the configured UID.
+`StreamPCM(operation: s, deadline_ms: u, response: s, stream: s, generation: u,
+sequence: u, action: s, rate: u, channels: u, data: ay)` carries mono signed
+16-bit little-endian PCM at 24000 Hz. Each fragment has a fresh stream UUID.
+Start with `start` at sequence zero, send ordered `chunk` calls (up to 9600 bytes
+each), then `end`. Control calls carry no audio. `cancel` aborts only the matching
+stream even when the last acknowledged sequence is uncertain. Desktop applies
+backpressure at five blocks. `WaitPlayback` includes the entire stream until
+PortAudio drains it or it is interrupted. Upgrade both components together.
 
 `Interrupt()` emits the Desktop's local `on_interrupt` event. The player stops
 current audio, clears its queue, and rejects subsequent chunks for all response
@@ -69,7 +79,8 @@ IDs observed so far, including generations with no audio yet. Future response
 IDs remain playable. CLI exposes this as `senko interrupt`. The enabled
 microphone emits the same event once two seconds of a recording are buffered;
 recording and submission continue. This is separate from operation cancellation
-and does not cancel Core's generation. Interrupted IDs live for the Desktop
+and calls Core's `InterruptSpeech()` to invalidate pending voice fragments and
+cancel the current synthesis request. Text generation and storage continue. Interrupted IDs live for the Desktop
 process lifetime. Signals are not replayed after reconnect. Core and Desktop
 must be upgraded together for the changed `AudioOutput` signature (`say`).
 

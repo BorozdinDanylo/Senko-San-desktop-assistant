@@ -108,12 +108,13 @@ class Speaker:
 
     async def respond(self) -> None:
         """Let queued input revise the plan after the current tool has finished."""
+        generation: int = NewMessage.generation
         round_index: int
         for round_index in range(MAX_TOOL_ROUNDS):
             trace: meter.Trace | None = meter.current.get()
             if trace:
                 trace.round = round_index
-            has_tools: bool = await self.generate_response()
+            has_tools: bool = await self.generate_response(generation)
             if has_tools and not Queues.text_analiz.empty():
                 # Persist tool results in the old chunk. The live loop will take
                 # the next input into a new chunk before asking the model again.
@@ -162,7 +163,9 @@ class Speaker:
             message.stored = True
         ModeState.background_pending = max(0, ModeState.background_pending - 1)
 
-    async def generate_response(self) -> bool:
+    async def generate_response(self, generation: int | None = None) -> bool:
+        if generation is None:
+            generation = NewMessage.generation
         started: float = monotonic()
         await self.history.prepare_request()
         ModeState.set_work("generating")
@@ -234,10 +237,10 @@ class Speaker:
                                 buffer += emoji.replace_emoji(delta_event.delta)
                                 stop: int | None
                                 while (stop := boundary(buffer)) is not None:
-                                    if not speech_started and not ModeState.silent:
+                                    if generation == NewMessage.generation and not speech_started and not ModeState.silent:
                                         await Events.on_voice_phase.emit(response_id, "synthesizing")
                                         speech_started = True
-                                    await self.speech_chunk(response_id, buffer[:stop])
+                                    await self.speech_chunk(response_id, buffer[:stop], generation)
                                     buffer = buffer[stop:]
 
                             case "response.output_item.done":
@@ -279,10 +282,10 @@ class Speaker:
                     await closer()
 
             if buffer.strip():
-                if not speech_started and not ModeState.silent:
+                if generation == NewMessage.generation and not speech_started and not ModeState.silent:
                     await Events.on_voice_phase.emit(response_id, "synthesizing")
-                await self.speech_chunk(response_id, buffer)
-            elif not speech_started and not ModeState.silent:
+                await self.speech_chunk(response_id, buffer, generation)
+            elif generation == NewMessage.generation and not speech_started and not ModeState.silent:
                 await Events.on_voice_phase.emit(response_id, "idle")
             if pending_text:
                 output_items.append(EasyInputMessageParam(role="assistant", content=pending_text))
@@ -336,7 +339,9 @@ class Speaker:
             NewMessage.clear()
 
     @staticmethod
-    async def speech_chunk(response_id: str, text: str) -> None:
+    async def speech_chunk(response_id: str, text: str, generation: int) -> None:
+        if generation != NewMessage.generation:
+            return
         NewMessage.add_text(text)
         meter.mark("first_fragment")
         if not ModeState.silent:

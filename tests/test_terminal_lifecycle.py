@@ -82,7 +82,7 @@ class TerminalLifecycleTests(unittest.TestCase):
                 second: Any = TerminalTool.process
                 runtime: Any = SimpleNamespace(
                     senko=SimpleNamespace(history=SimpleNamespace(close=AsyncMock()), client=SimpleNamespace(close=AsyncMock())),
-                    voice=SimpleNamespace(client=SimpleNamespace(close=AsyncMock())), ipc=SimpleNamespace(close=AsyncMock()),
+                    voice=SimpleNamespace(close=AsyncMock()), ipc=SimpleNamespace(close=AsyncMock()),
                 )
                 await Runtime.close(runtime)
                 assert TerminalTool.process is None and not second.isalive()

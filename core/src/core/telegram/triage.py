@@ -15,7 +15,7 @@ from core.components.mode import ModeState
 from core.components.queues import Queues
 from core.memory.service import MemoryService
 from core.telegram.rules import Rule, rule
-from senko import SENKO_MODEL_NAME, SENKO_REASONING_MODE
+from senko import NewMessage, SENKO_MODEL_NAME, SENKO_REASONING_MODE
 from senko_protocol.enum import RuntimeMode
 
 
@@ -75,6 +75,7 @@ async def request(client: Any, delivery: Delivery, messages: list[dict[str, Any]
 
 
 async def assess(client: Any, memory: MemoryService, delivery: Delivery) -> None:
+    generation: int = NewMessage.generation
     data: dict[str, Any] = delivery.payload
     chat: int = data["chat_id"]
     sender: int | None = data.get("sender_id")
@@ -124,7 +125,8 @@ async def assess(client: Any, memory: MemoryService, delivery: Delivery) -> None
                 from core.telegram.service import TelegramService
                 delivery.acted = True
                 if ModeState.mode == RuntimeMode.ACTIVE:
-                    await Queues.tts_queue.put((uuid4().hex, notice))
+                    if generation == NewMessage.generation:
+                        await Queues.tts_queue.put((uuid4().hex, notice))
                 elif TelegramService.current:
                     await TelegramService.current.bot.send(notice, None)
                 else:
