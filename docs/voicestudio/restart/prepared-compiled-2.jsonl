@@ -1,0 +1,6 @@
+{"ready": 4.122526496000319, "rss": 791, "vram": 128}
+{"wake": 15.123709388000862, "profile": "selected", "lang": "uk", "steps": 16, "i": 0, "rep": 2, "fmt": "plain", "first": 10.981933160000153, "total": 11.053286860999833, "dur": 2.3095416666666666, "rss": 2256, "vram": 2430}
+{"wake": 15.661534231000587, "profile": "selected", "lang": "uk", "steps": 16, "i": 0, "rep": 3, "fmt": "plain", "first": 0.4483245789997454, "total": 0.5159090449997166, "dur": 2.3095416666666666, "rss": 2256, "vram": 2430}
+{"wake": 16.19173867600057, "profile": "selected", "lang": "uk", "steps": 16, "i": 0, "rep": 4, "fmt": "plain", "first": 0.44371107000006305, "total": 0.5115127219996793, "dur": 2.3095416666666666, "rss": 2256, "vram": 2430}
+{"wake": 23.207745096000508, "profile": "selected", "lang": "uk", "steps": 16, "i": 1, "rep": 6, "fmt": "plain", "first": 6.92990331800047, "total": 7.071326331000819, "dur": 5.7095, "rss": 2349, "vram": 2500}
+{"exit": 1.115062461000889, "code": -15}
