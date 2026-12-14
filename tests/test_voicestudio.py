@@ -1,0 +1,198 @@
+"""Offline speech transport and cancellation tests."""
+import asyncio
+from collections.abc import AsyncIterator
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+import unittest
+import wave
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import numpy as np
+import sounddevice as sd
+
+from audio.output import Player
+from core.components import Queues
+from senko import NewMessage
+from senko_client.components import Queues as DesktopQueues
+from senko_protocol.pcm import Packet
+from voice.model.senko import SenkoVoice
+from voice.model.studio import VoiceStudio
+
+
+class Body(httpx.AsyncByteStream):
+    def __init__(self, blocks: list[bytes]) -> None:
+        self.blocks: list[bytes] = blocks
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        block: bytes
+        for block in self.blocks:
+            yield block
+
+
+class StudioTests(unittest.IsolatedAsyncioTestCase):
+    async def synthesize(self, blocks: list[bytes], status: int = 200, mime: str = "audio/pcm") -> bytes:
+        def reply(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(request.url.path, "/v1/audio/speech")
+            self.assertEqual(json.loads(request.content), {
+                "input": "Привіт", "voice": "id", "language": "uk", "model": "omnivoice",
+                "stream_format": "audio", "response_format": "pcm", "num_step": 16,
+            })
+            return httpx.Response(status, headers={"content-type": mime}, stream=Body(blocks))
+
+        studio: VoiceStudio = VoiceStudio()
+        studio.profile = "id"
+        async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(reply)) as client:
+            studio.http = client
+            parts: list[bytes] = [part async for part in studio.stream("Привіт")]
+            self.assertTrue(all(0 < len(part) <= 9600 and not len(part) % 2 for part in parts))
+            return b"".join(parts)
+
+    async def test_buffered_wav(self) -> None:
+        def reply(request: httpx.Request) -> httpx.Response:
+            self.assertNotIn("stream_format", json.loads(request.content))
+            return httpx.Response(200, headers={"content-type": "audio/pcm"}, content=b"1234")
+
+        studio: VoiceStudio = VoiceStudio()
+        studio.profile = "id"
+        async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(reply)) as client:
+            studio.http = client
+            with wave.open(BytesIO(await studio.wav("Test"))) as audio:
+                self.assertEqual(audio.getparams()[:4], (1, 2, 24000, 2))
+                self.assertEqual(audio.readframes(2), b"1234")
+
+    async def test_pcm_framing_and_errors(self) -> None:
+        self.assertEqual(await self.synthesize([b"a", b"bc", b"d" * 9999]), b"abc" + b"d" * 9999)
+        status: int
+        for status in (302, 403, 409, 500):
+            with self.assertRaises(httpx.HTTPStatusError):
+                await self.synthesize([], status)
+        with self.assertRaises(ValueError):
+            await self.synthesize([b"abc"])
+        with self.assertRaises(ValueError):
+            await self.synthesize([])
+        with self.assertRaises(ValueError):
+            await self.synthesize([b"{}"], mime="application/json")
+
+    async def test_concurrent_warm_uses_one_server_and_one_discarded_request(self) -> None:
+        studio: VoiceStudio = VoiceStudio()
+        calls: list[str] = []
+
+        def reply(request: httpx.Request) -> httpx.Response:
+            calls.append(request.url.path)
+            return httpx.Response(200, headers={"content-type": "audio/pcm"}, content=b"12")
+
+        async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(reply)) as client:
+            studio.http = client
+            studio.directory = TemporaryDirectory()
+            Path(studio.directory.name, "api.cuda").touch()
+            with patch.object(studio, "launch", AsyncMock(return_value=client)) as launch, patch.object(
+                studio, "verify_profile", AsyncMock(return_value="id"),
+            ):
+                await asyncio.gather(studio.warm(), studio.warm())
+                launch.assert_awaited_once()
+                self.assertEqual(calls, ["/v1/audio/speech"])
+                self.assertTrue(studio.ready)
+                await studio.close()
+                self.assertFalse(studio.ready)
+
+    async def test_unaccepted_model_stops_before_profile_or_speech(self) -> None:
+        def reply(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(request.method, "GET")
+            self.assertTrue(request.url.path.startswith("/models/licenses/details/"))
+            return httpx.Response(200, json={"acceptance": {"accepted": False}})
+
+        async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(reply)) as client:
+            with self.assertRaises(PermissionError):
+                await VoiceStudio().verify_profile(client, install=True)
+
+    async def test_cancel_during_startup_releases_resources(self) -> None:
+        studio: VoiceStudio = VoiceStudio()
+        started: asyncio.Event = asyncio.Event()
+
+        async def launch() -> httpx.AsyncClient:
+            studio.http = httpx.AsyncClient()
+            started.set()
+            await asyncio.Event().wait()
+            return studio.http
+
+        with patch.object(studio, "launch", launch), patch.dict(os.environ, {"SENKO_TTS_PROVIDER": "voicestudio"}):
+            voice: SenkoVoice = SenkoVoice()
+            voice.studio = studio
+            task: asyncio.Task[None] = asyncio.create_task(voice.tts_worker())
+            await asyncio.wait_for(started.wait(), 2)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.assertIsNone(studio.http)
+            await voice.close()
+
+    async def test_no_fish_keys_interrupt_stream_and_reuse_worker(self) -> None:
+        packets: list[Packet] = []
+        first: asyncio.Event = asyncio.Event()
+        closed: asyncio.Event = asyncio.Event()
+
+        async def deliver(packet: Packet) -> None:
+            packets.append(packet)
+            if packet.action == "chunk":
+                first.set()
+
+        async def stream(text: str) -> AsyncIterator[bytes]:
+            try:
+                yield b"12"
+                if text == "old":
+                    await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+        with patch.dict(os.environ, {"SENKO_TTS_PROVIDER": "voicestudio"}, clear=True):
+            voice: SenkoVoice = SenkoVoice(deliver)
+        assert voice.studio
+        with patch.object(Queues, "tts_queue", asyncio.Queue()), patch.object(
+            voice.studio, "warm", AsyncMock(),
+        ), patch.object(voice.studio, "stream", stream):
+            task: asyncio.Task[None] = asyncio.create_task(voice.tts_worker())
+            try:
+                await Queues.tts_queue.put(("a", "old"))
+                await Queues.tts_queue.put(("a", "queued"))
+                await asyncio.wait_for(first.wait(), 1)
+                await voice.stop_talking()
+                await voice.stop_talking()
+                await asyncio.wait_for(Queues.tts_queue.join(), 1)
+                self.assertTrue(closed.is_set())
+                await Queues.tts_queue.put(("b", "new"))
+                await asyncio.wait_for(Queues.tts_queue.join(), 1)
+                self.assertEqual([p.action for p in packets], ["start", "chunk", "cancel", "start", "chunk", "end"])
+                self.assertEqual(packets[-1].generation, NewMessage.generation)
+                self.assertFalse(task.done())
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                await voice.close()
+
+    async def test_play_before_end_and_reject_late_packets(self) -> None:
+        player: Player = Player.__new__(Player)
+        Player.__init__(player)
+        output: Any = np.zeros((3, 1), dtype=np.float32)
+        with patch.object(DesktopQueues, "audio_queue", asyncio.Queue()), patch("audio.output.sd.stop"):
+            await player.receive_pcm(Packet("a", "s", 4, 0, "start"))
+            with self.assertRaises(ValueError):
+                await player.receive_pcm(Packet("a", "s", 3, 1, "chunk", b"ab"))
+            with self.assertRaises(ValueError):
+                await player.receive_pcm(Packet("a", "s", 4, 2, "chunk", b"ab"))
+            await player.receive_pcm(Packet("a", "s", 4, 1, "chunk", b"\x00\x40"))
+            assert player.pcm
+            player.pcm.render(output, 3, None, 100)
+            self.assertEqual(output[:, 0].tolist(), [.5, 0, 0])
+            await player.receive_pcm(Packet("a", "s", 4, 2, "chunk", b"\x00\xc0"))
+            await player.receive_pcm(Packet("a", "s", 4, 3, "end"))
+            with self.assertRaises(sd.CallbackStop):
+                player.pcm.render(output, 3, None, 100)
+            self.assertEqual(output[:, 0].tolist(), [-.5, 0, 0])
+            await player.interrupt()
+            with self.assertRaises(ValueError):
+                await player.receive_pcm(Packet("a", "s", 4, 4, "chunk", b"ab"))
+            await asyncio.wait_for(DesktopQueues.audio_queue.join(), 1)

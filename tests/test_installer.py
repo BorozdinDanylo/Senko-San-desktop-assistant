@@ -17,6 +17,13 @@ from deployment.install import (
 
 
 class InstallerTests(unittest.TestCase):
+    def test_local_provider_needs_no_fish_credentials(self) -> None:
+        values: dict[str, str] = {"OPENAI_API_KEY": "example", "SENKO_TTS_PROVIDER": "voicestudio"}
+        self.assertIn("voicestudio", credential_text(values))
+        values["SENKO_TTS_PROVIDER"] = "fish"
+        with self.assertRaises(ValueError):
+            credential_text(values)
+
     def test_credentials_preserve_literals_and_reject_multiline(self) -> None:
         values: dict[str, str] = dict.fromkeys(KEYS, 'example')
         values['OPENAI_API_KEY'] = 'a"b\\c$HOME`command`'

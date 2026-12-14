@@ -390,6 +390,28 @@ class DbusIntegrationTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await core.send_audio_answer("reply", output + b"x")
 
+    async def test_pcm_stream_and_interrupt_reach_both_ends(self) -> None:
+        from senko import NewMessage
+        from senko_protocol.pcm import Packet
+
+        core: CoreIPC = await self.active_core()
+        desktop: DesktopIPC = await self.desktop(active=True)
+        client: BusClient = await self.connect()
+        generation: int = NewMessage.generation
+        with patch.object(Queues, "audio_queue", asyncio.Queue()), patch("audio.output.sd.stop"), patch.object(
+            CoreEvents.on_interrupt, "emit", new_callable=AsyncMock,
+        ) as interrupt:
+            await core.send_pcm(Packet("streamed", "one", generation, 0, "start"))
+            await core.send_pcm(Packet("streamed", "one", generation, 1, "chunk", b"12"))
+            assert desktop.player.pcm
+            self.assertEqual(len(desktop.player.pcm.blocks), 1)
+            await client.call(desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, "Interrupt")
+            interrupt.assert_awaited_once()
+            self.assertIsNone(desktop.player.pcm)
+            await asyncio.wait_for(Queues.audio_queue.join(), 1)
+            with self.assertRaises(DBusError):
+                await core.send_pcm(Packet("streamed", "one", generation, 2, "chunk", b"34"))
+
     async def test_desktop_interrupt_rejects_late_audio_and_accepts_new_response(self) -> None:
         core: CoreIPC = CoreIPC()
         core.connection = BusClient(core.setup, core.cleanup, path=self.daemon.socket)

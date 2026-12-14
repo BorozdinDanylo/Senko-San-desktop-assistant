@@ -30,9 +30,9 @@ class Runtime(metaclass=SingletonMeta):
 
         self.stt: SpeechToText | None = None
         self.senko: Speaker = Speaker()
-        self.voice: SenkoVoice = SenkoVoice()
 
         self.ipc: CoreIPC = CoreIPC(self.finish_response)
+        self.voice: SenkoVoice = SenkoVoice(self.ipc.send_pcm)
         self.ipc.start()
 
 
@@ -48,8 +48,8 @@ class Runtime(metaclass=SingletonMeta):
             resources.push_async_callback(close_terminal)
             resources.push_async_callback(self.senko.history.close)
             resources.push_async_callback(self.senko.client.close)
-            resources.push_async_callback(self.voice.client.close)
             resources.push_async_callback(self.ipc.close)
+            resources.push_async_callback(self.voice.close)
 
 
     @staticmethod

@@ -19,6 +19,7 @@ def run() -> None:
     logging.basicConfig()
     logging.getLogger("senko_protocol.dbus").setLevel(logging.INFO)
     logging.getLogger("audio.output").setLevel(logging.INFO)
+    logging.getLogger("audio.pcm").setLevel(logging.INFO)
     print("Starting client")
     asyncio.run(run_until_stopped(main))
 

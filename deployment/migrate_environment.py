@@ -14,7 +14,8 @@ REQUIRED_KEYS: tuple[str, ...] = (
 
 def environment_text(source: Path) -> str:
     values: dict[str, str | None] = dict(dotenv_values(source, interpolate=False))
-    if any(not values.get(key) for key in REQUIRED_KEYS):
+    required: tuple[str, ...] = ("OPENAI_API_KEY",) if values.get("SENKO_TTS_PROVIDER") == "voicestudio" else REQUIRED_KEYS
+    if any(not values.get(key) for key in required):
         raise ValueError("Required Core credentials are missing; values were not printed")
 
     lines: list[str] = []
