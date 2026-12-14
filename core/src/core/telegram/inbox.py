@@ -15,6 +15,7 @@ class TelegramInbox:
                 payload TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(source, event_key)
             );
+            CREATE INDEX IF NOT EXISTS pending_events ON inbox(id) WHERE accepted=0;
             CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
         """)
         self.queued: set[int] = set()
@@ -58,6 +59,19 @@ class TelegramInbox:
         with self.db:
             self.db.execute("UPDATE inbox SET accepted=? WHERE id=?", (status, event_id))
         self.queued.discard(event_id)
+
+    def acknowledge_batch(self, ids: list[int], status: int) -> None:
+        with self.db:
+            self.db.executemany("UPDATE inbox SET accepted=? WHERE id=?", [(status, key) for key in ids])
+        self.queued.difference_update(ids)
+
+    def mark_viewed(self, owner: int, chat: int, boundary: int) -> None:
+        with self.db:
+            self.db.execute("""
+                UPDATE inbox SET accepted=1 WHERE source='account' AND accepted=0
+                AND json_extract(payload,'$.owner_id')=? AND json_extract(payload,'$.chat_id')=?
+                AND json_extract(payload,'$.chat_type')!='channel' AND json_extract(payload,'$.message_id')<=?
+            """, (owner, chat, boundary))
 
     def close(self) -> None:
         self.db.close()
