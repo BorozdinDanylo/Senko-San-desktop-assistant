@@ -218,8 +218,81 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         return SimpleNamespace(
             chat_id=chat_id, sender_id=55, out=False, is_channel=True, is_group=True,
             chat=SimpleNamespace(title="Test group"), sender=SimpleNamespace(first_name="Alice", username="alice"),
-            message=SimpleNamespace(id=9, raw_text="Тест", post_author=None, reply_to_msg_id=7),
+            message=SimpleNamespace(id=9, date=datetime.now(timezone.utc), raw_text="Тест", post_author=None, reply_to_msg_id=7),
         )
+
+    async def test_unread_windows_and_partial_read(self) -> None:
+        self.enterContext(patch.object(Queues, "account", asyncio.Queue()))
+        account: TelegramAccount = self.service.account
+        account.ready = True
+        account.read_boundary = AsyncMock(return_value=9)
+        for number, received in [(9, 0), (10, 30), (11, 40)]:
+            event: Any = self.account_event()
+            event.message.id = number
+            with patch("core.telegram.account.time", return_value=received):
+                await account.receive(event)
+        with patch("core.telegram.service.time", return_value=300):
+            await self.service.dispatch([(key, row) for key, _, row in self.service.inbox.pending()])
+        self.assertTrue(Queues.account.empty())
+        self.assertEqual(len(self.service.inbox.pending()), 2)
+        with patch("core.telegram.service.time", return_value=330):
+            await self.service.dispatch([(key, row) for key, _, row in self.service.inbox.pending()])
+        delivery: Any = Queues.account.get_nowait()
+        self.assertEqual([row["message_id"] for row in delivery.payload["messages"]], [10, 11])
+        delivery.acknowledge(1)
+        self.assertFalse(self.service.inbox.pending())
+
+    async def test_read_update_only_cancels_matching_chat(self) -> None:
+        account: TelegramAccount = self.service.account
+        account.ready = True
+        await account.receive(self.account_event(-100123))
+        await account.receive(self.account_event(-100124))
+        await account.viewed(SimpleNamespace(peer=types.PeerChat(100123), max_id=9))
+        self.assertEqual([row["chat_id"] for _, _, row in self.service.inbox.pending()], [-100124])
+
+    async def test_channel_folder_and_discussion_threads(self) -> None:
+        event: Any = self.account_event()
+        event.is_group = False
+        peer: types.InputPeerChat = types.InputPeerChat(100123)
+        event.get_input_chat = AsyncMock(return_value=peer)
+        folder: types.DialogFilter = types.DialogFilter(2, types.TextWithEntities("Senko", []), [], [], [])
+        client: AsyncMock = AsyncMock(side_effect=[
+            types.PeerNotifySettings(mute_until=datetime.fromtimestamp(0, timezone.utc)),
+            SimpleNamespace(filters=[folder]),
+        ])
+        notifications: TelegramNotifications = TelegramNotifications(client)
+        self.assertIsNone(await notifications.delay(event))
+        folder.include_peers.append(peer)
+        self.assertEqual(await notifications.delay(event), 0)
+        event.is_group = True
+        self.assertEqual(await notifications.delay(event), 60)
+        account: TelegramAccount = self.service.account
+        account.ready = True
+        event.chat.has_link = True
+        event.message.chat = event.chat
+        event.message.reply_to = SimpleNamespace(reply_to_top_id=4, reply_to_msg_id=7)
+        root: Any = SimpleNamespace(fwd_from=SimpleNamespace(saved_from_peer=types.PeerChannel(123)))
+        account.client = SimpleNamespace(get_messages=AsyncMock(return_value=root))
+        await account.receive(event)
+        account.client.get_messages.assert_awaited_once_with(event.chat_id, ids=4)
+        self.assertFalse(self.service.inbox.pending())
+
+    async def test_channel_research_skips_classifier_and_writes_searchable_note(self) -> None:
+        from core import meter
+        from core.telegram.triage import Delivery, assess
+
+        delivery: Delivery = Delivery({"message_id": 2, "chat_type": "channel", "chat_id": -77,
+                                       "text": "Technology"}, meter.Trace("account"), Mock())
+        meter.activate(delivery.trace)
+        memory: Any = SimpleNamespace(root=Path(self.directory.name), search=AsyncMock(return_value=[]))
+        call: Any = SimpleNamespace(type="function_call", call_id="abc", name="save_note",
+                                    arguments='{"kind":"technology","text":"# New technology"}')
+        create: AsyncMock = AsyncMock(side_effect=[SimpleNamespace(status="completed", output=[call]),
+                                                  SimpleNamespace(status="completed", output=[], output_text="0")])
+        self.enterContext(patch.dict("sys.modules", {"tools": SimpleNamespace(Tool=SimpleNamespace(tools_shamas=[]))}))
+        await assess(SimpleNamespace(responses=SimpleNamespace(create=create)), memory, delivery)
+        self.assertIn({"type": "web_search"}, create.call_args_list[0].kwargs["tools"])
+        self.assertIn("# New technology", (memory.root / "telegram-technologies/-77-2.md").read_text())
 
     async def test_muted_chat_requires_senko_folder_and_tracks_changes(self) -> None:
         account: TelegramAccount = self.service.account
@@ -256,21 +329,21 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(filters=[folder]),
         ])
         notifications: TelegramNotifications = TelegramNotifications(client)
-        self.assertTrue(await notifications.allows(event))
+        self.assertTrue(await notifications.delay(event))
         folder.exclude_peers = [peer]
-        self.assertFalse(await notifications.allows(event))
+        self.assertFalse(await notifications.delay(event))
         folder.exclude_peers = []
         folder.exclude_muted = True
-        self.assertFalse(await notifications.allows(event))
+        self.assertFalse(await notifications.delay(event))
         folder.pinned_peers = [peer]
-        self.assertTrue(await notifications.allows(event))
+        self.assertTrue(await notifications.delay(event))
 
-    async def test_expired_mute_does_not_require_folder(self) -> None:
+    async def test_expired_mute_checks_folder(self) -> None:
         event: Any = self.account_event()
         event.get_input_chat = AsyncMock(return_value=types.InputPeerChat(100123))
-        client: AsyncMock = AsyncMock(return_value=types.PeerNotifySettings(mute_until=datetime.fromtimestamp(0, timezone.utc)))
-        self.assertTrue(await TelegramNotifications(client).allows(event))
-        self.assertEqual(client.await_count, 1)
+        client: AsyncMock = AsyncMock(side_effect=[types.PeerNotifySettings(mute_until=datetime.fromtimestamp(0, timezone.utc)), SimpleNamespace(filters=[])])
+        self.assertEqual(await TelegramNotifications(client).delay(event), 300)
+        self.assertEqual(client.await_count, 2)
 
     async def test_account_receives_sender_and_group_metadata_without_marking_read(self) -> None:
         account: TelegramAccount = self.service.account
@@ -540,6 +613,8 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_mcp_rechecks_inbox_and_exceptions_before_wake(self) -> None:
+        self.enterContext(patch("core.telegram.service.time", return_value=9999999999))
+        self.service.account.read_boundary = AsyncMock(return_value=0)
         self.enterContext(patch.object(Queues, "account", asyncio.Queue()))
         self.enterContext(patch.object(ModeState, "account_wake", False))
         self.enterContext(patch.dict(os.environ, SENKO_MCP_RULES=json.dumps(
@@ -588,16 +663,29 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
     async def test_mcp_skip_is_one_call_and_malformed_is_not_skip(self) -> None:
         from core import meter
         from core.telegram.triage import Delivery, assess
-        delivery: Delivery = Delivery({"chat_id": 77, "sender_id": 99, "text": "ordinary"},
+        delivery: Delivery = Delivery({"message_id": 1, "chat_id": 77, "sender_id": 99, "text": "ordinary"},
                                       meter.Trace("account"), Mock())
         meter.current.set(delivery.trace)
-        memory: Any = SimpleNamespace(search=AsyncMock(return_value=[{"text": "word " * 3000}]))
+        memory: Any = SimpleNamespace(root=Path(self.directory.name), search=AsyncMock(return_value=[{"text": "word " * 3000}]))
+        from core.telegram import notes
+
+        notes.save_note(notes.paths(memory.root, 77, 1), "context", "Release coordination", "77/1")
+        delivery.payload["messages"] = [
+            dict(delivery.payload, sent_at="10:00", sender_name="Alice"),
+            dict(delivery.payload, message_id=2, sender_id=100, sent_at="10:01", sender_name="Bob"),
+        ]
         response: Any = SimpleNamespace(status="completed", output_text="0", output=[])
         create: AsyncMock = AsyncMock(return_value=response)
         client: Any = SimpleNamespace(responses=SimpleNamespace(create=create))
         await assess(client, memory, delivery)
         create.assert_awaited_once()
         self.assertNotIn("tools", create.call_args.kwargs)
+        self.assertIn(notes.IMPORTANCE, create.call_args.kwargs["instructions"])
+        inputs: list[dict[str, str]] = create.call_args.kwargs["input"]
+        self.assertEqual(len(inputs), 1)
+        batch: dict[str, Any] = json.loads(inputs[0]["content"].split("\nReferences:")[0])
+        self.assertEqual(batch["messages"], delivery.payload["messages"])
+        self.assertIn("Release coordination", batch["chat_notes"]["context"])
         self.assertLess(str(create.call_args.kwargs).count("word "), 513)
         response.status = "incomplete"
         with self.assertRaises(ValueError):
@@ -612,10 +700,10 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         from core import meter
         from core.telegram.triage import Delivery, assess
 
-        delivery: Delivery = Delivery({"chat_id": 77, "sender_id": 99, "text": "Decision?"},
+        delivery: Delivery = Delivery({"message_id": 1, "chat_id": 77, "sender_id": 99, "text": "Decision?"},
                                       meter.Trace("account"), Mock())
         meter.activate(delivery.trace)
-        memory: Any = SimpleNamespace(search=AsyncMock(return_value=[]))
+        memory: Any = SimpleNamespace(root=Path(self.directory.name), search=AsyncMock(return_value=[]))
         history: Any = SimpleNamespace(type="function_call", call_id="abc", name="telegramaccount_get_history",
                                        arguments='{"chat_id":77}')
         decide: Any = SimpleNamespace(status="completed", output_text="1", output=[])
@@ -633,7 +721,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         tools.execute.assert_awaited_once_with(history)
         send.assert_awaited_once_with("Потрібне рішення.", None)
         self.assertEqual({schema["name"] for schema in create.call_args.kwargs["tools"]},
-                         {"telegramaccount_get_history", "search_memory"})
+                         {"telegramaccount_get_history", "search_memory", "save_note"})
         with meter.database() as db:
             self.assertEqual(db.execute("SELECT count(*),count(DISTINCT event) FROM calls WHERE source='account'").fetchone(),
                              (3, 1))

@@ -81,7 +81,7 @@ class TelegramMediaTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_received_account_photo_is_metadata_only(self) -> None:
         message: Any = SimpleNamespace(
-            id=9, raw_text="Caption", photo=True, media=True,
+            id=9, date=Mock(), raw_text="Caption", photo=True, media=True,
             file=SimpleNamespace(size=1234, width=640, height=480, mime_type="image/jpeg"),
         )
         event: Any = SimpleNamespace(
@@ -89,6 +89,7 @@ class TelegramMediaTests(unittest.IsolatedAsyncioTestCase):
             chat=None, sender=SimpleNamespace(first_name="Alice"), message=message,
             get_chat=AsyncMock(return_value=SimpleNamespace(first_name="Alice")),
         )
+        message.date.isoformat.return_value = "2026-01-01T00:00:00Z"
         self.service.account.image = AsyncMock()
         await self.service.account.receive(event)
         payload: dict[str, Any] = self.service.inbox.pending()[0][2]

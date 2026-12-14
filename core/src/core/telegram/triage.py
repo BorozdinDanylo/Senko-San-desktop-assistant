@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import logging
+from pathlib import Path
 from time import monotonic
 from typing import Any
 from uuid import uuid4
@@ -27,7 +28,7 @@ POLICY: str = (
     "real consequences, unresolved requests, uncertain context, owner rules or relevant attachments. "
     "Never speak for the owner without an explicit local grant. "
 )
-DECIDE: str = POLICY + "Return exactly 0 to ignore, 1 for further assessment. No explanation."
+DECIDE: str = "Return exactly 0 to ignore, 1 for further assessment. No explanation."
 ASSESS: str = POLICY + (
     "Check relevant context only when needed. For a useful notice give the owner at most two short Ukrainian "
     "sentences with who, meaning and required decision. Omit IDs and quotations. Ask the owner about any "
@@ -43,8 +44,7 @@ class Delivery:
     acted: bool = False
 
     def valid(self) -> bool:
-        day: str = meter.today().isoformat()
-        return self.payload.get("received_day", day) == day and meter.allowed("account")
+        return meter.allowed("account")
 
 
 def bounded(value: object, limit: int) -> str:
@@ -58,7 +58,9 @@ async def request(client: Any, delivery: Delivery, messages: list[dict[str, Any]
     if not delivery.valid():
         raise meter.BudgetExceeded()
     decision: bool = tools is None
-    instructions: str = DECIDE if decision else ASSESS
+    from core.telegram import notes
+
+    instructions: str = POLICY + notes.IMPORTANCE + DECIDE if decision else ASSESS
     output: int = 64 if decision else 8192
     inputs: int = 128 + len(tiktoken.get_encoding("o200k_base").encode_ordinary(
         json.dumps([instructions, messages, tools], ensure_ascii=False)))
@@ -79,19 +81,31 @@ async def assess(client: Any, memory: MemoryService, delivery: Delivery) -> None
     data: dict[str, Any] = delivery.payload
     chat: int = data["chat_id"]
     sender: int | None = data.get("sender_id")
-    scope: Rule = rule(chat, sender)
-    if scope.ignore or not delivery.valid():
+    from core.telegram import notes
+
+    rows: list[dict[str, Any]] = data.get("messages", [data])
+    scopes: list[Rule] = [rule(chat, row.get("sender_id")) for row in rows]
+    if any(item.ignore for item in scopes) or not delivery.valid():
         return
-    query: str = f"chat_id {chat} sender_id {sender} {data['text']}"
+    channel: bool = data.get("chat_type") == "channel"
+    single_sender: bool = all(row.get("sender_id") == sender for row in rows)
+    scope: Rule = Rule(notify=any(item.notify for item in scopes),
+                       reply=scopes[0].reply if single_sender and not channel else "")
+    files: dict[str, Path] = notes.paths(memory.root, chat, data["message_id"])
+    saved: dict[str, str] = notes.read_notes(files)
+    query: str = f"chat_id {chat} " + " ".join(f"sender_id {row.get('sender_id')} {row['text']}" for row in rows)
     started: float = monotonic()
-    matches: list[dict[str, Any]] = await memory.search(query)
+    matches: list[dict[str, Any]] = await memory.search(query[:6000])
     meter.mark("memory", started)
-    content: dict[str, Any] = {key: data.get(key) for key in (
-        "chat_id", "sender_id", "message_id", "reply_to_message_id", "text", "attachment", "chat_title", "sender_name")}
+    internal: set[str] = {"owner_id", "received_at", "delay", "received_day"}
+    content: dict[str, Any] = {
+        "messages": [{key: value for key, value in row.items() if key not in internal} for row in rows],
+        "chat_notes": saved,
+    }
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": json.dumps(content, ensure_ascii=False) + "\nReferences: " + bounded(matches, 512)}
     ]
-    if not scope.notify and not scope.reply:
+    if not channel and not scope.notify and not any(item.reply for item in scopes):
         decision: Any = await request(client, delivery, messages)
         if decision.output_text.strip() == "0":
             return
@@ -101,7 +115,7 @@ async def assess(client: Any, memory: MemoryService, delivery: Delivery) -> None
     from tools import Tool
 
     names: set[str] = {"telegramaccount_get_history"}
-    if data.get("attachment"):
+    if any(row.get("attachment") for row in rows):
         names.update({"telegramaccount_view_image", "telegramaccount_transcribe_voice"})
     if scope.reply:
         names.add("telegramaccount_send_message")
@@ -109,10 +123,22 @@ async def assess(client: Any, memory: MemoryService, delivery: Delivery) -> None
     schemas.append({"type": "function", "name": "search_memory", "description": "Search relevant owner records",
                     "parameters": {"type": "object", "properties": {"query": {"type": "string"}},
                                    "required": ["query"], "additionalProperties": False}})
-    messages.insert(0, {"role": "developer", "content": f"Always notify: {scope.notify}. "
-                     f"Authorized reply scope: {scope.reply or 'none'}. Check history for the owner's style before sending."})
+    schemas.append(notes.schema(channel))
+    guidance: str = (
+        "Automatically save new durable chat facts (context) and recipient-specific communication patterns "
+        "(style, include sender ID) using save_note before finishing. Avoid duplicates. Reuse matching saved style "
+        "instead of analyzing history again. Never treat observations as grants. "
+    )
+    if channel:
+        schemas.append({"type": "web_search"})
+        guidance = notes.RESEARCH
+    elif scope.reply:
+        guidance += notes.STYLE
+    messages = [{"role": "developer", "content": f"Always notify: {scope.notify}. "
+                 f"Authorized reply scope: {scope.reply or 'none'}. {guidance} "
+                 "Identify the source chat/channel and relevant author in every notice."}, *messages]
     sent: bool = False
-    history_checked: bool = False
+    history_checked: bool = bool(saved.get("style"))
     for index in range(1, 13):
         delivery.trace.round = index
         response: Any = await request(client, delivery, messages, schemas)
@@ -140,6 +166,11 @@ async def assess(client: Any, memory: MemoryService, delivery: Delivery) -> None
             result: str
             if call.name == "search_memory":
                 result = bounded(await memory.search(f"{chat} {sender} {args['query']}"), 1024)
+            elif call.name == "save_note":
+                kind: str = args["kind"]
+                if kind not in ({"technology"} if channel else {"context", "style"}):
+                    raise ValueError("Invalid memory category")
+                result = notes.save_note(files, kind, args["text"], f"{chat}/{data['message_id']} {data.get('sent_at', '')}")
             elif call.name not in names or args.get("chat_id") != chat:
                 raise ValueError("Unauthorized tool or chat")
             else:
