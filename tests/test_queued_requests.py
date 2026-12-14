@@ -476,7 +476,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
 
                 runtime: Any = SimpleNamespace(voice=SimpleNamespace(audio_queue=asyncio.Queue()))
                 core: CoreIPC = CoreIPC(lambda: Runtime.finish_response(runtime))
-                core.connection = SimpleNamespace(call=AsyncMock(side_effect=call_desktop), ready=asyncio.Event())
+                core.connection = SimpleNamespace(desktops=AsyncMock(return_value=["desktop"]), call=AsyncMock(side_effect=call_desktop), ready=asyncio.Event())
                 self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(
                     side_effect=[first(), stream_text("Закінчення відповіді.")],
                 )))

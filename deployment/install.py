@@ -515,7 +515,7 @@ def install(desktop_user: str, credentials: str, layout: Layout, *, offline: boo
     write_config(layout.path('/etc/senko-bus/bus.conf'),
                  bus_config(core.pw_uid, uids, Path('/run/senko/senko.sock')), ipc_gid, backup)
     write_config(layout.path('/etc/senko-bus/core.env'),
-                 f'SENKO_DESKTOP_UID={desktop.pw_uid}\nSENKO_SOCKET_PATH=/run/senko/senko.sock\n', core.pw_gid, backup)
+                 'SENKO_SOCKET_PATH=/run/senko/senko.sock\n', core.pw_gid, backup)
     write_config(layout.path('/etc/senka/core.env'), credentials, 0, backup)
     configure_telegram(layout, core)
     for directory in ('/etc/systemd/system', '/etc/systemd/user'):

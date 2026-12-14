@@ -17,7 +17,6 @@ from openai.types.responses import (
     ResponseFunctionToolCallParam,
     ResponseUsage,
 )
-from uuid import uuid4
 import asyncio
 import emoji
 from core import meter
@@ -185,7 +184,7 @@ class Speaker:
             messages.append(EasyInputMessageParam(role="user", content=self.memory.context))
         meter.mark("history", started)
         trace: meter.Trace | None = meter.current.get()
-        response_id: str = uuid4().hex
+        response_id: str = meter.ResponseId(trace)
         if trace and not ModeState.silent:
             with meter.database() as db:
                 db.execute("INSERT INTO playback VALUES(?,?,?)", (response_id, trace.event, trace.start))
