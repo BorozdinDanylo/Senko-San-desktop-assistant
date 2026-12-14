@@ -1,0 +1,10 @@
+{"ready": 4.104153857000028, "rss": 792, "vram": 128}
+{"profile": "long", "lang": "uk", "steps": 32, "i": 1, "rep": 0, "fmt": "audio", "first": 17.766792403000068, "total": 17.767825052000035, "dur": 5.70975, "rss": 2435, "vram": 2368}
+{"profile": "long", "lang": "uk", "steps": 8, "i": 0, "rep": 1, "fmt": "audio", "first": 0.31611876399995253, "total": 0.31656269400002657, "dur": 2.3085833333333334, "rss": 2442, "vram": 2370}
+{"profile": "long", "lang": "uk", "steps": 8, "i": 0, "rep": 1, "fmt": "after", "first": 0.8404970799999774, "total": 0.921273901999939, "dur": 2.3085833333333334, "rss": 2443, "vram": 2536}
+{"profile": "long", "lang": "uk", "steps": 8, "i": 0, "rep": 2, "fmt": "audio", "first": 0.8111129129999881, "total": 0.8116209319999825, "dur": 2.3085833333333334, "rss": 2443, "vram": 2536}
+{"profile": "long", "lang": "uk", "steps": 8, "i": 0, "rep": 2, "fmt": "after", "first": 0.8355919790000144, "total": 0.9220422479999115, "dur": 2.3085833333333334, "rss": 2445, "vram": 2536}
+{"profile": "long", "lang": "uk", "steps": 8, "i": 0, "rep": 3, "fmt": "audio", "first": 0.794565749999947, "total": 0.7949061629999505, "dur": 2.3085833333333334, "rss": 2445, "vram": 2536}
+{"profile": "long", "lang": "uk", "steps": 8, "i": 0, "rep": 3, "fmt": "after", "first": 1.3180781940000088, "total": 1.3978101820000575, "dur": 2.3085833333333334, "rss": 2446, "vram": 2562}
+{"idle": true, "rss": 2446, "vram": 2562}
+{"exit": 1.1154684809999935, "code": -15}
