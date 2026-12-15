@@ -22,8 +22,8 @@ logger: logging.Logger = logging.getLogger(__name__)
 MODEL: str = "k2-fsa/OmniVoice"
 DETAILS: str = "/models/licenses/details/" + MODEL
 HASHES: dict[str, str] = {
-    "wav": "726dd189ea760dc9d0759fe531d8824034bad780c55e84a9f9ab5f4ee04d21b2",
-    "txt": "3174b4182d61626ab41b0ba6a563d8f96d6a983ace9b0475d15fa4c14d2d942f",
+    "wav": "d66ba6bf619d25030bee3086a606aae78c21c997bc65aa5d9999635ae39526b1",
+    "txt": "73e3c3723d71b22c6f0ef9458a44851c39372c7ccb6fb76b96a181ee3c1d1bfa",
 }
 
 
@@ -152,7 +152,7 @@ class VoiceStudio:
             profiles: list[dict[str, Any]] = (await http.get("/profiles")).raise_for_status().json()
             if any(row["id"] != "demo0001" for row in profiles):
                 raise ValueError("Nonempty profile database. Verify SENKO_VS_PROFILE_ID")
-            ref: Path = self.root.parent / "vs-test/prepared-long"
+            ref: Path = self.root.parent / "vs-test/prepared-evening"
             pair: dict[str, bytes] = {ext: (ref / f"selected.{ext}").read_bytes() for ext in HASHES}
             if any(hashlib.sha256(pair[key]).hexdigest() != digest for key, digest in HASHES.items()):
                 raise ValueError("Reference checksum mismatch")

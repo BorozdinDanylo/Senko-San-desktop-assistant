@@ -38,8 +38,9 @@ Its parent must contain the following resources.
 - `omni` holds the local k2-fsa/OmniVoice weights and audio_tokenizer
   (lab revision `3fc979d1cd72492cd679c5ac2611e0d7ac047ba1`).
 - `env` holds the lab's Python 3.12 GPU base with PyTorch and torchaudio 2.11.
-- `vs-test/prepared-long` holds the original prepared pair, selected.wav
-  and selected.txt. The importer checks both SHA-256 digests before upload.
+- `vs-test/prepared-evening` holds the four clips joined in timestamp order
+  with their original pauses (8.88 s, mono PCM16, 24 kHz) as selected.wav
+  and the Japanese transcript as selected.txt. The importer checks both SHA-256 digests before upload.
 - `vs-test/report` contains the separate package inventories and original
   benchmark notes. No lab assets or environments are distributed here.
 
