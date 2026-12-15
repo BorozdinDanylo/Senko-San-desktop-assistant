@@ -1,7 +1,7 @@
 """Offline VoiceStudio process and prepared OmniVoice profile."""
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import suppress
+from collections.abc import AsyncIterator, Iterator
+from contextlib import aclosing, suppress
 import hashlib
 from io import BytesIO
 import json
@@ -15,12 +15,18 @@ from tempfile import TemporaryDirectory
 from typing import Any
 import wave
 
+import av
 import httpx
 from senko_protocol.pcm import BLOCK_BYTES, CHANNELS, RATE
 
 logger: logging.Logger = logging.getLogger(__name__)
 MODEL: str = "k2-fsa/OmniVoice"
 DETAILS: str = "/models/licenses/details/" + MODEL
+PITCH_SEMITONES: float = -2.0
+TEMPO: float = 0.85
+SOURCE_RATE: int = round(RATE * 2 ** (PITCH_SEMITONES / 12))
+# Resampling lowers pitch and slows playback, so compensate during synthesis.
+SYNTHESIS_SPEED: float = TEMPO * RATE / SOURCE_RATE
 HASHES: dict[str, str] = {
     "wav": "d66ba6bf619d25030bee3086a606aae78c21c997bc65aa5d9999635ae39526b1",
     "txt": "73e3c3723d71b22c6f0ef9458a44851c39372c7ccb6fb76b96a181ee3c1d1bfa",
@@ -202,11 +208,33 @@ class VoiceStudio:
         return output.getvalue()
 
     async def stream(self, text: str, *, cold: bool = False, buffered: bool = False) -> AsyncIterator[bytes]:
+        # Keep filter history across HTTP chunks, but never across utterances.
+        resampler: av.AudioResampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
+
+        def convert(frame: av.AudioFrame | None) -> Iterator[bytes]:
+            output: av.AudioFrame
+            for output in resampler.resample(frame):
+                pcm: bytes = output.to_ndarray().tobytes()
+                for offset in range(0, len(pcm), BLOCK_BYTES):
+                    yield pcm[offset:offset + BLOCK_BYTES]
+
+        async with aclosing(self._pcm(text, cold=cold, buffered=buffered)) as source:
+            block: bytes
+            async for block in source:
+                frame: av.AudioFrame = av.AudioFrame(format="s16", layout="mono", samples=len(block) // 2)
+                frame.sample_rate = SOURCE_RATE
+                frame.planes[0].update(block)
+                for data in convert(frame):
+                    yield data
+        for data in convert(None):
+            yield data
+
+    async def _pcm(self, text: str, *, cold: bool = False, buffered: bool = False) -> AsyncIterator[bytes]:
         if not self.http or not self.profile:
             raise RuntimeError("VoiceStudio unavailable")
-        body: dict[str, str | int] = {
+        body: dict[str, str | int | float] = {
             "model": "omnivoice", "voice": self.profile, "input": text, "language": "uk",
-            "response_format": "pcm", "num_step": 16,
+            "response_format": "pcm", "num_step": 16, "speed": SYNTHESIS_SPEED,
         }
         if not buffered:
             body["stream_format"] = "audio"
