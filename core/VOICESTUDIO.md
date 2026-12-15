@@ -87,6 +87,11 @@ outside the checkout. Never copy a licence receipt from another database.
 
 ## Operation
 
+Local speech targets 85% tempo and a pitch two semitones lower. Core requests
+a compensated speed from OmniVoice and resamples each utterance to 24 kHz
+with PyAV. Both streaming and WAV output use the same filter. The Japanese
+reference stays unchanged. Adjust TEMPO and PITCH_SEMITONES in voice/model/studio.py.
+
 Start the usual private bus and Desktop, then launch Core with
 `SENKO_TTS_PROVIDER=voicestudio .venv/bin/python -m pipeline.main`.
 Switch to Active. Core starts one isolated Uvicorn process alongside the

@@ -21,7 +21,7 @@ from senko import NewMessage
 from senko_client.components import Queues as DesktopQueues
 from senko_protocol.pcm import Packet
 from voice.model.senko import SenkoVoice
-from voice.model.studio import VoiceStudio
+from voice.model.studio import SYNTHESIS_SPEED, VoiceStudio
 
 
 class Body(httpx.AsyncByteStream):
@@ -40,7 +40,7 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, "/v1/audio/speech")
             self.assertEqual(json.loads(request.content), {
                 "input": "Привіт", "voice": "id", "language": "uk", "model": "omnivoice",
-                "stream_format": "audio", "response_format": "pcm", "num_step": 16,
+                "stream_format": "audio", "response_format": "pcm", "num_step": 16, "speed": SYNTHESIS_SPEED,
             })
             return httpx.Response(status, headers={"content-type": mime}, stream=Body(blocks))
 
@@ -48,22 +48,35 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
         studio.profile = "id"
         async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(reply)) as client:
             studio.http = client
-            parts: list[bytes] = [part async for part in studio.stream("Привіт")]
+            parts: list[bytes] = [part async for part in studio._pcm("Привіт")]
             self.assertTrue(all(0 < len(part) <= 9600 and not len(part) % 2 for part in parts))
             return b"".join(parts)
 
     async def test_buffered_wav(self) -> None:
+        tone: bytes = (12000 * np.sin(2 * np.pi * 440 * np.arange(24000) / 24000)).astype("<i2").tobytes()
+
+        formats: list[str | None] = []
+
         def reply(request: httpx.Request) -> httpx.Response:
-            self.assertNotIn("stream_format", json.loads(request.content))
-            return httpx.Response(200, headers={"content-type": "audio/pcm"}, content=b"1234")
+            formats.append(json.loads(request.content).get("stream_format"))
+            self.assertAlmostEqual(json.loads(request.content)["speed"], 0.95407, places=5)
+            return httpx.Response(200, headers={"content-type": "audio/pcm"}, stream=Body([tone[:501], tone[501:]]))
 
         studio: VoiceStudio = VoiceStudio()
         studio.profile = "id"
         async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(reply)) as client:
             studio.http = client
             with wave.open(BytesIO(await studio.wav("Test"))) as audio:
-                self.assertEqual(audio.getparams()[:4], (1, 2, 24000, 2))
-                self.assertEqual(audio.readframes(2), b"1234")
+                self.assertEqual(audio.getparams()[:3], (1, 2, 24000))
+                samples: np.ndarray = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2")
+                self.assertAlmostEqual(SYNTHESIS_SPEED * 24000 / len(samples), 0.85, places=4)
+                peak: int = int(np.argmax(np.abs(np.fft.rfft(samples))))
+                self.assertAlmostEqual(peak * 24000 / len(samples), 440 * 2 ** (-2 / 12), delta=1)
+
+            blocks: list[bytes] = [block async for block in studio.stream("Test")]
+            self.assertTrue(all(0 < len(block) <= 9600 and not len(block) % 2 for block in blocks))
+            self.assertEqual(b"".join(blocks), samples.tobytes())
+            self.assertEqual(formats, [None, "audio"])
 
     async def test_pcm_framing_and_errors(self) -> None:
         self.assertEqual(await self.synthesize([b"a", b"bc", b"d" * 9999]), b"abc" + b"d" * 9999)
@@ -84,7 +97,7 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
 
         def reply(request: httpx.Request) -> httpx.Response:
             calls.append(request.url.path)
-            return httpx.Response(200, headers={"content-type": "audio/pcm"}, content=b"12")
+            return httpx.Response(200, headers={"content-type": "audio/pcm"}, content=b"12" * 100)
 
         async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(reply)) as client:
             studio.http = client
