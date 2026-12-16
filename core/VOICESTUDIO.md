@@ -87,7 +87,37 @@ outside the checkout. Never copy a licence receipt from another database.
 
 ## Operation
 
-Local speech targets 85% tempo and a pitch two semitones lower. Core requests
+### Clean B2 voice
+
+For a prepared Core account, create an empty file named `clean-rvc` inside
+the private VoiceStudio runtime to enable B2. Remove only this marker to
+return to the PyAV processing described below. Restart Core after changing
+the marker. The choice is local to that account and does not affect Fish.
+
+B2 requires the verified evening profile and the following private assets
+in `rvc-five` beside `voice-runtime`, readable by the Core account.
+
+- `2.zip` contains NeuroSenko RVC v2 weights and its FAISS index. The worker
+  checks the archive digest before reading either file.
+- `applio/rvc` comes from Applio revision `a8e5ad43c4c47f6251b696740bb4c1e64410a65d`.
+- `config.json` and `pytorch_model.bin` are ContentVec. `rmvpe.pt` supplies pitch.
+- `deps` contains the separate Python 3.12 RVC dependencies, including
+  transformers 4.48.3, librosa, scipy and faiss-cpu. Keep this overlay
+  separate from the VoiceStudio server environment.
+
+The installer does not provision these assets. Use only trusted packages.
+Core requests Ukrainian PCM with 32 steps, speed 1 and seed 106. A second
+network-isolated GPU worker converts each complete phrase using ContentVec,
+RMVPE and NeuroSenko (index weight 0.70, protection 0.33, no pitch offset).
+It softens bright peaks, smooths pitch and reduces noise using each phrase's
+own pauses. Both WAV and Desktop playback use the same output. Playback
+starts after the entire phrase is processed. Cancelling during conversion
+discards the worker and partial audio. The next phrase reloads the weights.
+Missing assets or conversion failures do not cause a switch to cloud TTS.
+
+### Standard voice
+
+Without the marker, local speech targets 85% tempo and a pitch two semitones lower. Core requests
 a compensated speed from OmniVoice and resamples each utterance to 24 kHz
 with PyAV. Both streaming and WAV output use the same filter. The Japanese
 reference stays unchanged. Adjust TEMPO and PITCH_SEMITONES in voice/model/studio.py.
@@ -102,7 +132,7 @@ warm-up. Look for `VoiceStudio ready` in Core logs after CUDA FP16 verification.
 Startup or synthesis failures leave text history intact. Check prerequisites,
 profile checksums and licence status, then re-enter Active to restart.
 
-OmniVoice uses eager execution, 16 steps, language uk, default sampling,
+In standard mode OmniVoice uses eager execution, 16 steps, language uk, default sampling,
 and 24 kHz mono PCM16 LE. Each existing phrase gets one request. Desktop
 starts a single output stream per phrase with up to one second of queued PCM.
 Multi-sentence requests can play before later sentences finish rendering.
@@ -116,7 +146,7 @@ drain. Interrupt first to skip the current reply. Leaving Active releases
 VoiceStudio in Silent and Sleep. Shutdown waits for the server and escalates
 only for the owned sandbox after six seconds. The profile persists.
 
-## Local checks, 2026-12-14
+## Standard mode checks, 2026-12-14
 
 RTX 5060 Ti, local Whisper large-v3 CUDA and multilingual MiniLM CPU,
 empty temporary memory, private D-Bus, PortAudio with ALSA null output.
