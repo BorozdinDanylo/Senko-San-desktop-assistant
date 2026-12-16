@@ -19,6 +19,8 @@ import av
 import httpx
 from senko_protocol.pcm import BLOCK_BYTES, CHANNELS, RATE
 
+from voice.model.rvc import RvcWorker
+
 logger: logging.Logger = logging.getLogger(__name__)
 MODEL: str = "k2-fsa/OmniVoice"
 DETAILS: str = "/models/licenses/details/" + MODEL
@@ -36,6 +38,7 @@ HASHES: dict[str, str] = {
 class VoiceStudio:
     def __init__(self) -> None:
         self.root: Path = Path(os.getenv("SENKO_VS_RUNTIME_DIR", "~/senko-lab-tts/voice-runtime")).expanduser().resolve()
+        self.rvc: RvcWorker | None = RvcWorker(self.root) if (self.root / "clean-rvc").is_file() else None
         self.process: asyncio.subprocess.Process | None = None
         self.pidfd: int | None = None
         self.server_pid: int | None = None
@@ -115,6 +118,8 @@ class VoiceStudio:
 
     async def close(self) -> None:
         async with self.lock:
+            if self.rvc:
+                await self.rvc.close()
             if self.http:
                 await self.http.aclose()
                 self.http = None
@@ -195,7 +200,8 @@ class VoiceStudio:
             if not (Path(self.directory.name) / "api.cuda").exists():
                 raise RuntimeError("CUDA FP16 not confirmed")
             self.ready = True
-            logger.info("VoiceStudio ready pid=%s (CUDA FP16, eager, 16 steps)", self.server_pid)
+            logger.info("VoiceStudio ready pid=%s (CUDA FP16, %s)", self.server_pid,
+                        "32 steps + B2 RVC" if self.rvc else "16 steps")
 
     async def wav(self, text: str) -> bytes:
         """Buffered adapter for consumers using the original AudioOutput interface."""
@@ -208,6 +214,17 @@ class VoiceStudio:
         return output.getvalue()
 
     async def stream(self, text: str, *, cold: bool = False, buffered: bool = False) -> AsyncIterator[bytes]:
+        if self.rvc:
+            # Pitch and noise estimates need a whole phrase, never arbitrary HTTP chunks.
+            audio: bytearray = bytearray()
+            async with aclosing(self._pcm(text, cold=cold, buffered=True)) as raw:
+                async for chunk in raw:
+                    audio.extend(chunk)
+            converted: bytes = await self.rvc.convert(bytes(audio))
+            for start in range(0, len(converted), BLOCK_BYTES):
+                yield converted[start:start + BLOCK_BYTES]
+            return
+
         # Keep filter history across HTTP chunks, but never across utterances.
         resampler: av.AudioResampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
 
@@ -236,6 +253,8 @@ class VoiceStudio:
             "model": "omnivoice", "voice": self.profile, "input": text, "language": "uk",
             "response_format": "pcm", "num_step": 16, "speed": SYNTHESIS_SPEED,
         }
+        if self.rvc:
+            body.update(num_step=32, speed=1.0, seed=106)
         if not buffered:
             body["stream_format"] = "audio"
         tail: bytes = b""

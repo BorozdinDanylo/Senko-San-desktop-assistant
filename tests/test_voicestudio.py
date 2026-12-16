@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 import unittest
 import wave
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import numpy as np
@@ -22,6 +22,7 @@ from senko_client.components import Queues as DesktopQueues
 from senko_protocol.pcm import Packet
 from voice.model.senko import SenkoVoice
 from voice.model.studio import SYNTHESIS_SPEED, VoiceStudio
+from voice.model.rvc import RvcWorker
 
 
 class Body(httpx.AsyncByteStream):
@@ -35,6 +36,58 @@ class Body(httpx.AsyncByteStream):
 
 
 class StudioTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        root: TemporaryDirectory[str] = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.enterContext(patch.dict(os.environ, {"SENKO_VS_RUNTIME_DIR": root.name}))
+
+    async def test_clean_voice_converts_whole_phrase_before_packetizing(self) -> None:
+        Path(os.environ["SENKO_VS_RUNTIME_DIR"], "clean-rvc").touch()
+        studio: VoiceStudio = VoiceStudio()
+        self.assertIsInstance(studio.rvc, RvcWorker)
+        studio.profile = "id"
+        converted: bytes = b"ab" * 5100
+
+        def reply(request: httpx.Request) -> httpx.Response:
+            body: dict[str, Any] = json.loads(request.content)
+            self.assertNotIn("stream_format", body)
+            self.assertEqual((body["speed"], body["num_step"], body["seed"]), (1., 32, 106))
+            return httpx.Response(200, headers={"content-type": "audio/pcm"}, stream=Body([b"a", b"bcd"]))
+
+        async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(reply)) as client:
+            studio.http = client
+            with patch.object(RvcWorker, "convert", AsyncMock(return_value=converted)) as convert:
+                blocks: list[bytes] = [part async for part in studio.stream("Тест")]
+                self.assertEqual(list(map(len, blocks)), [9600, 600])
+                self.assertEqual(b"".join(blocks), converted)
+                convert.assert_awaited_once_with(b"abcd")
+                with wave.open(BytesIO(await studio.wav("Тест"))) as reader:
+                    self.assertEqual(reader.readframes(5100), converted)
+
+    async def test_cancel_discards_rvc_pipe(self) -> None:
+        worker: RvcWorker = RvcWorker(Path("."))
+        process: Any = AsyncMock()
+        process.returncode = None
+        process.stdin.write = Mock()
+        entered: asyncio.Event = asyncio.Event()
+
+        async def stall(size: int) -> bytes:
+            entered.set()
+            await asyncio.Event().wait()
+            return b""
+
+        process.stdout.readexactly = stall
+        worker.process = process
+        with patch.object(process, "kill", new_callable=Mock) as kill:
+            task: asyncio.Task[bytes] = asyncio.create_task(worker.convert(b"ab"))
+            await asyncio.wait_for(entered.wait(), 2)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertIsNone(worker.process)
+            kill.assert_called_once()
+            process.communicate.assert_awaited_once()
+
     async def synthesize(self, blocks: list[bytes], status: int = 200, mime: str = "audio/pcm") -> bytes:
         def reply(request: httpx.Request) -> httpx.Response:
             self.assertEqual(request.url.path, "/v1/audio/speech")
