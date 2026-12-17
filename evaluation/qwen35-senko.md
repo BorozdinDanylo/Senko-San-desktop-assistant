@@ -35,3 +35,18 @@ The following reminder was appended after the runtime context for a second pass 
 The baseline switched to masculine self-reference in a response to thanks. The reminder variant once claimed to have prepared tea and music. In one speech test it changed the percentage. Warmth and short-term recall were possible, but persona and factual integrity varied across seeds.
 
 For deployment, gate delivery confirmations on successful tool results and validate numbers before speech synthesis. Retest with real tool schemas and a simulated runtime before delegating actions. The results only cover this quantization, prompt and decoding configuration.
+
+## Streaming latency with thinking enabled
+
+Measured on the same model with seed 42. Each cell is the median across seven different requests after warming the prompt cache. Timing starts before the local HTTP request and ends at the first non-whitespace content delta. It includes reasoning time and excludes model startup and speech synthesis. The template supports a thinking toggle. The levels below use explicit token limits via `thinking_budget_tokens`.
+
+| Thinking budget | Full prompt (s) | Compact prompt (s) |
+| --- | ---: | ---: |
+| Off | 0.137 | 0.109 |
+| 128 | 2.363 | 2.248 |
+| 384 | 6.766 | 6.543 |
+| 1024 | 17.807 | 17.524 |
+
+With prompt caching disabled, one identical thank-you request per configuration took 2.797 s full versus 0.568 s compact with thinking off (8198 versus 733 input tokens). At 128 tokens it took 4.995 s versus 2.656 s. Each reported zero cached tokens.
+
+The temporary variant kept the identity section and condensed delivery, speech, authority, skills and verification rules. It removed detailed workflows. At 128 tokens it suggested archiving the only project copy, while the full prompt endorsed deletion. It still left digits and Latin text in speech. At 384 tokens it invented having seen the owner work. More thinking did not consistently improve reliability. These are single samples per question and setting.
