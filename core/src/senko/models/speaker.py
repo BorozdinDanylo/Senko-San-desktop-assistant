@@ -3,7 +3,8 @@ from senko.phrases import boundary
 from senko import SENKO_PROMPT, SENKO_MODEL_NAME, SENKO_REASONING_MODE, NewMessage
 from core.components import Queues, Events, History
 from tools import Tool
-from typing import Literal, cast
+from typing import Any, Literal, cast, TYPE_CHECKING
+from core.routing import InvalidRoute, OFF, Qwen, Route, Source, enabled
 from collections.abc import Awaitable, Callable
 from openai import AsyncOpenAI, AsyncStream
 from openai.types.responses.response_input_param import FunctionCallOutput
@@ -32,6 +33,10 @@ from core.telegram.citations import CitationRegistry, current_citations
 from contextvars import Token
 
 
+if TYPE_CHECKING:
+    from tools.local import Policy
+
+
 logger: logging.Logger = logging.getLogger(__name__)
 MAX_RESPONSE_TOKENS: int = 8_192
 MAX_TOOL_ROUNDS: int = 12
@@ -39,7 +44,53 @@ RESPONSE_TIMEOUT_SECONDS: float = 180.0
 
 
 class Speaker:
+    qwen: Qwen | None = None
+    policy: Policy | None = None
+    route: Route | None = None
+    source: Source = Source.EVENT
+
+    async def select(self, text: str | IncomingMessage, trace: meter.Trace) -> None:
+        self.policy = None
+        self.route = None
+        if not self.qwen:
+            return
+        self.source = Source(trace.source) if trace.source in Source else Source.EVENT
+        if isinstance(text, IncomingMessage) and text.media:
+            self.source = Source.MEDIA
+        if self.source not in {Source.VOICE, Source.BOT, Source.TEXT}:
+            self.route = Route.LOW
+            return
+        raw: str = (text.owner_text if text.owner_text is not None else text.text) if isinstance(text, IncomingMessage) else text
+        self.route = (text.route if isinstance(text, IncomingMessage) else None) or await self.qwen.classify(raw)
+        if isinstance(text, IncomingMessage):
+            text.route = self.route
+        if self.route == Route.LOCAL:
+            from tools.local import Policy
+            if isinstance(text, IncomingMessage):
+                text.policy = text.policy or Policy(self.source, raw, self.memory)
+                self.policy = text.policy
+            else:
+                self.policy = Policy(self.source, raw, self.memory)
+
+    async def notice(self, content: str) -> None:
+        if ModeState.silent:
+            from core.telegram.service import TelegramService
+            if TelegramService.current and self.source == Source.BOT:
+                await TelegramService.current.bot.send(content, None)
+        else:
+            response_id: str = meter.ResponseId(meter.current.get())
+            await Events.on_response_started.emit(response_id)
+            await self.speech_chunk(response_id, content, NewMessage.generation)
+            NewMessage.clear()
+
+    async def finish_chunk(self) -> None:
+        if self.policy:
+            await self.history.open_new_chunk(local=True)
+        else:
+            await self.history.open_new_chunk()
+
     def __init__(self) -> None:
+        self.qwen = Qwen() if enabled() else None
         self.history: History = History()
         self.context: str = ""
         self.memory: MemoryService = MemoryService()
@@ -87,7 +138,10 @@ class Speaker:
                 if isinstance(text, IncomingMessage) and not text.stored and text.is_current is not None and not text.is_current():
                     ModeState.background_pending = max(0, ModeState.background_pending - 1)
                     continue
+                if self.qwen and trace.source in {"voice", "text", "bot"}:
+                    self.qwen.prioritize()
                 await self.accept_input(text)
+                await self.select(text, trace)
                 await self.respond()
             except asyncio.CancelledError:
                 if isinstance(text, IncomingMessage):
@@ -96,13 +150,22 @@ class Speaker:
                     Queues.text_analiz.put_nowait(text)
                     ModeState.background_pending += 1
                 raise
-            except (OpenAIError, ValueError, TimeoutError) as error:
+            except (OpenAIError, ValueError, TimeoutError, RuntimeError) as error:
                 # Do not let a bad request restart Core and resubmit it forever.
                 logger.error("Response stopped: %s", type(error).__name__)
                 ModeState.requested = None
                 ModeState.pending_voice = None
+                if self.qwen and self.route in (None, Route.LOCAL):
+                    await self.history.open_new_chunk(local=True)
+                    try:
+                        await self.notice("Уточни, будь ласка, що потрібно зробити." if isinstance(error, InvalidRoute)
+                                          else "Не змогла завершити локальний запит. Перевір доступність моделі або скороти запит.")
+                    except RuntimeError:
+                        logger.warning("Cannot deliver local failure notice")
                 await Events.on_voice_phase.emit("", "idle")
             finally:
+                if self.qwen:
+                    self.qwen.idle.set()
                 Queues.text_analiz.task_done()
 
     async def respond(self) -> None:
@@ -117,14 +180,16 @@ class Speaker:
             if has_tools and not Queues.text_analiz.empty():
                 # Persist tool results in the old chunk. The live loop will take
                 # the next input into a new chunk before asking the model again.
-                await self.history.open_new_chunk()
+                await self.finish_chunk()
                 ModeState.requested = None
                 return
             if not has_tools:
                 break
         else:
             raise ValueError("Tool round budget exhausted; wait for new user input")
-        await self.history.open_new_chunk()
+        await self.finish_chunk()
+        if self.policy and self.policy.silent and not ModeState.silent:
+            ModeState.requested = RuntimeMode.SILENT
         if ModeState.requested is not None:
             requested: RuntimeMode = ModeState.requested
             ModeState.requested = None
@@ -166,21 +231,29 @@ class Speaker:
         if generation is None:
             generation = NewMessage.generation
         started: float = monotonic()
-        await self.history.prepare_request()
+        local: Qwen | None = self.qwen if self.policy else None
+        schemas: list[Any] = Tool.tools_shamas
+        if self.qwen:
+            schemas = [schema for schema in schemas if not schema["name"].startswith("telegramaccount_")]
+        if not local:
+            await self.history.prepare_request()
         ModeState.set_work("generating")
         source: list[ResponseInputItemParam]
         estimate: int
-        if isinstance(self.history, History):
-            source, estimate = self.history.request(Tool.tools_shamas, self.memory.context, len(self.vision_outputs))
+        if local and self.policy:
+            source = self.history.local_request(self.policy.schemas, self.memory.context, local.context)
+            estimate = 0
+        elif isinstance(self.history, History):
+            source, estimate = self.history.request(schemas, self.memory.context, len(self.vision_outputs))
         else:
             source = self.history.get()
-            estimate = tokens(source) + tokens(Tool.tools_shamas) + 256
+            estimate = tokens(source) + tokens(schemas) + 256
         messages: list[ResponseInputItemParam] = [
             self.vision_outputs.get(item["call_id"], item)
-            if item.get("type") == "function_call_output" else item
+            if not local and item.get("type") == "function_call_output" else item
             for item in source
         ]
-        if self.memory.context:
+        if self.memory.context and not local:
             messages.append(EasyInputMessageParam(role="user", content=self.memory.context))
         meter.mark("history", started)
         trace: meter.Trace | None = meter.current.get()
@@ -204,20 +277,29 @@ class Speaker:
             self.citations = CitationRegistry()
         citation_token: Token[CitationRegistry | None] = current_citations.set(self.citations)
         try:
-            async with asyncio.timeout(RESPONSE_TIMEOUT_SECONDS):
-                meter.begin("dialogue", SENKO_MODEL_NAME, inputs=estimate,
-                            outputs=MAX_RESPONSE_TOKENS, searches=1)
+            async with asyncio.timeout(local.timeout if local else RESPONSE_TIMEOUT_SECONDS):
+                params: dict[str, Any]
+                client: AsyncOpenAI
+                mandatory: str = self.policy.required if self.policy and not self.policy.seen else ""
+                if local and self.policy:
+                    client = local.client
+                    params = dict(model=local.model, tools=self.policy.schemas, extra_body=OFF,
+                                  temperature=0, max_output_tokens=512)
+                    if mandatory:
+                        params["tools"] = [s for s in self.policy.schemas if s["name"] == self.policy.required]
+                        messages[0]["content"] += f"\nFirst call {self.policy.required}. No answer before its result."
+                else:
+                    client = self.client
+                    meter.begin("dialogue", SENKO_MODEL_NAME, inputs=estimate,
+                                outputs=MAX_RESPONSE_TOKENS, searches=1)
+                    params = dict(model=SENKO_MODEL_NAME, tools=[*schemas, {"type": "web_search"}],
+                                  tool_choice="auto", max_output_tokens=MAX_RESPONSE_TOKENS,
+                                  reasoning={"effort": self.route.value[4:].lower()} if self.route else SENKO_REASONING_MODE)
                 first: bool = True
+                completed: bool = False
                 sent: float = monotonic()
-                stream: AsyncStream[ResponseStreamEvent] = await self.client.responses.create(
-                    model=SENKO_MODEL_NAME,
-                    input=messages,
-                    tools=[*Tool.tools_shamas, {"type": "web_search"}],
-                    tool_choice="auto",
-                    reasoning=SENKO_REASONING_MODE,
-                    max_output_tokens=MAX_RESPONSE_TOKENS,
-                    stream=True,
-                )
+                stream: AsyncStream[ResponseStreamEvent] = await client.responses.create(
+                    input=messages, stream=True, **params)
                 try:
                     event: ResponseStreamEvent
                     async for event in stream:
@@ -227,6 +309,8 @@ class Speaker:
                             case "response.web_search_call.completed":
                                 ModeState.set_work("generating")
                             case "response.output_text.delta":
+                                if mandatory:
+                                    continue
                                 if first:
                                     meter.mark("first_token", sent)
                                     first = False
@@ -256,12 +340,16 @@ class Speaker:
                                         name=tool_call.name, arguments=tool_call.arguments,
                                     ))
                             case "response.completed" | "response.incomplete":
-                                meter.finish(event.response)
+                                completed = True
+                                if local:
+                                    meter.local("dialogue", event.response)
+                                else:
+                                    meter.finish(event.response)
                                 completed_item: object
                                 for completed_item in getattr(event.response, "output", []):
                                     self.citations.remember_item(completed_item)
                                 usage: ResponseUsage | None = event.response.usage
-                                if usage is not None and isinstance(self.history, History):
+                                if not local and usage is not None and isinstance(self.history, History):
                                     self.history.window.usage(usage)
                                 if usage is not None:
                                     logger.info(
@@ -280,6 +368,10 @@ class Speaker:
                     closer: Callable[[], Awaitable[None]] = getattr(stream, "close", None) or getattr(stream, "aclose")
                     await closer()
 
+            if mandatory and (len(tool_calls) != 1 or tool_calls[0].name != mandatory):
+                raise ValueError("Missing mandatory tool")
+            if local and (not completed or len({c.call_id for c in tool_calls}) != len(tool_calls)):
+                raise ValueError("Interrupted or duplicate local output")
             if buffer.strip():
                 if generation == NewMessage.generation and not speech_started and not ModeState.silent:
                     await Events.on_voice_phase.emit(response_id, "synthesizing")
@@ -310,7 +402,12 @@ class Speaker:
                     )
                 else:
                     ModeState.set_work(f"tool:{call.name}")
-                    result = await Tool.execute(call)
+                    if self.policy:
+                        result = await self.policy.execute(call)
+                    elif self.qwen:
+                        result = await Tool.execute(call, allowed=frozenset(s["name"] for s in schemas))
+                    else:
+                        result = await Tool.execute(call)
                 if isinstance(result["output"], list):
                     # Keep image bytes only until the next model response. SQLite
                     # receives a text marker, never the screenshot payload.
@@ -322,6 +419,10 @@ class Speaker:
                 else:
                     await self.history.add(result)
                 answered.add(result["call_id"])
+            if local and ModeState.silent and not tool_calls:
+                answer: str = "".join(str(i.get("content", "")) for i in output_items)
+                if answer.strip():
+                    await self.notice(answer)
             return bool(tool_calls)
         except asyncio.CancelledError:
             pending: ResponseFunctionToolCallParam

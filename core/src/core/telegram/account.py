@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, TYPE_CHECKING
 
 from core import meter
+from core.routing import enabled
 from core.telegram.rules import rule
 from core.telegram.config import TelegramConfig
 from core.telegram.inbox import TelegramInbox
@@ -47,7 +48,7 @@ class TelegramAccount:
         key: str = f"{self.config.owner_id}:{chat_id}:{event.message.id}"
         if self.inbox.seen(key):
             return
-        if not self.eligible(chat_id, event.sender_id) or not meter.allowed("account", 256):
+        if not self.eligible(chat_id, event.sender_id) or (not enabled() and not meter.allowed("account", 256)):
             self.inbox.discard(key)
             return
         received: float = time()

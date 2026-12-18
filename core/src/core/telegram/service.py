@@ -1,5 +1,6 @@
 import asyncio
 from core import meter
+from core.routing import enabled
 from core.components.mode import ModeState
 from core.components.queues import Queues
 from core.telegram.triage import Delivery
@@ -89,7 +90,7 @@ class TelegramService:
                     ):
                         continue
                     if source == "account" and budget is None:
-                        budget = meter.allowed("account", 256)
+                        budget = enabled() or meter.allowed("account", 256)
                     if source == "account" and (
                         not self.config.account_enabled
                         or payload.get("owner_id") != self.config.owner_id
@@ -120,7 +121,11 @@ class TelegramService:
                         text = self.format_metadata(source, payload) + "\n[Message decoding failed; ask the owner to resend as text.]"
                     self.inbox.queued.add(event_id)
                     trace.queued = monotonic()
-                    submit_incoming(IncomingMessage(text=text, trace=trace, acknowledge=partial(self.inbox.acknowledge, event_id)))
+                    submit_incoming(IncomingMessage(
+                        text=text, trace=trace, acknowledge=partial(self.inbox.acknowledge, event_id),
+                        owner_text=text.partition("\nMessage content:\n")[2],
+                        media=bool(payload.get("photo") or payload.get("sticker")),
+                    ))
                 chat: int
                 batch: Batch
                 for chat, batch in batches.items():

@@ -215,3 +215,16 @@ def finish(response: Any) -> None:
             warn(db, today(), "фону")
         elif left <= 0:
             warn(db, today(), "Telegram MCP")
+
+
+def local(kind: str, response: Any) -> None:
+    """Keep local usage out of every paid reservation, cache and quota query."""
+    trace: Trace | None = current.get()
+    usage: Any = getattr(response, "usage", None)
+    with database() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS local_calls(
+            day TEXT,event TEXT,kind TEXT,input INTEGER,output INTEGER)""")
+        db.execute("INSERT INTO local_calls VALUES(?,?,?,?,?)", (
+            today().isoformat(), trace.event if trace else "", kind,
+            getattr(usage, "input_tokens", getattr(usage, "prompt_tokens", None)),
+            getattr(usage, "output_tokens", getattr(usage, "completion_tokens", None))))

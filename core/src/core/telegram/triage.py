@@ -10,8 +10,10 @@ from typing import Any
 from uuid import uuid4
 
 import tiktoken
+from openai import APIConnectionError, InternalServerError
 
 from core import meter
+from core.routing import Qwen, enabled
 from core.components.mode import ModeState
 from core.components.queues import Queues
 from core.memory.service import MemoryService
@@ -44,7 +46,7 @@ class Delivery:
     acted: bool = False
 
     def valid(self) -> bool:
-        return meter.allowed("account")
+        return enabled() or meter.allowed("account")
 
 
 def bounded(value: object, limit: int) -> str:
@@ -193,8 +195,17 @@ async def worker(client: Any, memory: MemoryService) -> None:
         meter.activate(delivery.trace)
         meter.mark("queue", delivery.trace.queued)
         try:
-            async with asyncio.timeout(180):
-                await assess(client, memory, delivery)
+            async with asyncio.timeout(None if isinstance(client, Qwen) else 180):
+                if isinstance(client, Qwen):
+                    from core.telegram.local import process
+                    await process(client, memory, delivery)
+                    if ModeState.review_pending and ModeState.mode == RuntimeMode.ACTIVE:
+                        await Queues.text_analiz.join()
+                        if Queues.audio_queue.empty() and Queues.text_analiz.empty():
+                            ModeState.review_pending = False
+                            await ModeState.request(RuntimeMode.SILENT)
+                else:
+                    await assess(client, memory, delivery)
             delivery.acknowledge(1)
         except meter.BudgetExceeded:
             delivery.acknowledge(1)
@@ -206,6 +217,10 @@ async def worker(client: Any, memory: MemoryService) -> None:
             raise
         except Exception as error:
             logger.warning("Telegram assessment failed event=%s error=%s", delivery.trace.event, type(error).__name__)
-            delivery.acknowledge(-1)
+            if isinstance(client, Qwen) and not delivery.acted and isinstance(error, (TimeoutError, ConnectionError, APIConnectionError, InternalServerError)):
+                Queues.account.put_nowait(delivery)
+                await asyncio.sleep(10)
+            else:
+                delivery.acknowledge(-1)
         finally:
             Queues.account.task_done()

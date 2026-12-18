@@ -10,7 +10,7 @@ from typing import Any, overload, Self
 from pathlib import Path
 import aiosqlite
 from core import meter
-from core.components.window import Window
+from core.components.window import Window, tokens
 import tiktoken
 import json
 import logging
@@ -207,8 +207,41 @@ class History:
         await self._db.commit()
         self._position += 1
 
-    async def open_new_chunk(self) -> None:
-        await self.prepare_request()
+    def local_request(self, schemas: list[Any], references: str, context: int) -> ResponseInputParam:
+        prompt: str = (BASE_DIR / "local_prompt.md").read_text()
+        budget: int = (context - 640) * 2 // 3 - tokens([prompt, schemas])
+        current: ResponseInputParam = []
+        previous: ResponseInputParam = []
+        chunk: ResponseInputParam
+        for chunk in reversed(self._history[1:]):
+            block: ResponseInputParam = []
+            item: ResponseInputItemParam
+            for item in chunk:
+                if item.get("role") in {"user", "assistant"} and isinstance(item.get("content"), str):
+                    block.append({**item, "type": "message"})
+                elif not current and item.get("type") == "function_call":
+                    block.append(item)
+                elif not current and item.get("type") == "function_call_output" and isinstance(item["output"], str):
+                    block.append({**item, "output": item["output"][:1200]})
+            if not block:
+                continue
+            budget -= tokens(block)
+            if budget < 0:
+                if not current:
+                    raise ValueError("Local context exhausted")
+                break
+            if not current:
+                current = block
+                if references and tokens(references[:600]) < budget:
+                    previous.append(EasyInputMessageParam(type="message", role="user", content=references[:600]))
+                    budget -= tokens(references[:600])
+            else:
+                previous = block + previous
+        return [EasyInputMessageParam(type="message", role="system", content=prompt), *previous, *current]
+
+    async def open_new_chunk(self, *, local: bool = False) -> None:
+        if not local:
+            await self.prepare_request()
 
         self._history.append([])
         self._chunk_id += 1

@@ -80,3 +80,7 @@ Follow explicit requests to correct or delete stored information. Locate all rel
 When meaningful recurring problems emerge—poor retrieval, excessive traversal, duplicates, broken links, or inefficient search—optionally create `~/memory/system/improvements.md`. Record the problem, consequences, workaround, and possible improvement as useful; add navigation only then. Do not create it speculatively or treat proposed changes as implemented.
 
 Use the installed FileSystem and terminal capabilities. Runtime-managed local embeddings and SQLite indexing are derived infrastructure, not an instruction to install new services or change assistant code during memory maintenance. Do not introduce external embedding APIs, autonomous skill editing, or unrelated application changes. Record proposals requiring new tools or runtime changes for future work.
+
+## Local tools
+
+When available, use memory_search and memory_read for retrieval. Use memory_create for a new top-level Markdown note and the exact memory_read revision for memory_update or memory_delete. Core refreshes the semantic index after writes. Never substitute shell commands when a local capability is missing. Avoid partial edits based on truncated output.

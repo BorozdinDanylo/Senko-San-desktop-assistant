@@ -48,6 +48,8 @@ class Runtime(metaclass=SingletonMeta):
             resources.push_async_callback(close_terminal)
             resources.push_async_callback(self.senko.history.close)
             resources.push_async_callback(self.senko.client.close)
+            if getattr(self.senko, "qwen", None):
+                resources.push_async_callback(self.senko.qwen.client.close)
             resources.push_async_callback(self.ipc.close)
             resources.push_async_callback(self.voice.close)
 

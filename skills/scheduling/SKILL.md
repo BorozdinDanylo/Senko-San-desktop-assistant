@@ -37,3 +37,7 @@ If still current and authorized, perform the intended action and verify the resu
 After a useful voice notice with uncertain receipt, optionally create a short timer instructing yourself to check whether the owner reacted, and keep the notice plus timer ID. On a relevant owner response, explicitly cancel the timer; the scheduler does not automatically observe human reactions. If the event already reached history, also treat it as obsolete when it is processed.
 
 When the timer fires, inspect intervening owner input. No reaction is evidence of uncertain delivery, not proof of physical absence. If the notice remains useful, has not been acknowledged or already sent, and current delivery preferences allow it, send it once via the bot. Mark any availability inference uncertain and temporary; a later interaction can replace it. Do not repeatedly probe the owner or create recursive fallback timers.
+
+## Owner reminders in hybrid mode
+
+Core routes explicit reminders created through the local time tools to the active voice queue or owner bot. Ordinary Luna events remain internal. Never claim playback from a queue entry. Check timezone, travel, preparation and urgency before choosing a due time. Allow 5–10 minutes for calls, 15–30 minutes for ready documents and at least 1–2 hours for preparation when appropriate. Do not invent a deadline. Flag overdue requests and verify relevance.

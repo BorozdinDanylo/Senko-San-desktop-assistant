@@ -16,6 +16,10 @@ class TelegramInbox:
                 UNIQUE(source, event_key)
             );
             CREATE INDEX IF NOT EXISTS pending_events ON inbox(id) WHERE accepted=0;
+            CREATE TABLE IF NOT EXISTS actions (
+                source TEXT, owner INTEGER, chat INTEGER, message INTEGER, kind TEXT, result TEXT,
+                PRIMARY KEY(source,owner,chat,message,kind)
+            );
             CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
         """)
         self.queued: set[int] = set()
@@ -75,3 +79,31 @@ class TelegramInbox:
 
     def close(self) -> None:
         self.db.close()
+
+    def claim(self, rows: list[dict[str, Any]], kind: str) -> bool:
+        """Reserve before sending. Ambiguous outcomes require reconciliation, never blind replay."""
+        with self.db:
+            row: dict[str, Any]
+            fresh: bool = True
+            for row in rows:
+                inserted: int = self.db.execute(
+                    "INSERT OR IGNORE INTO actions VALUES('account',?,?,?,?,NULL)",
+                    (row["owner_id"], row["chat_id"], row["message_id"], kind)).rowcount
+                fresh = fresh and bool(inserted)
+            return fresh
+
+    def confirm(self, rows: list[dict[str, Any]], kind: str, result: object) -> None:
+        with self.db:
+            self.db.executemany(
+                "UPDATE actions SET result=? WHERE source='account' AND owner=? AND chat=? AND message=? AND kind=?",
+                [(str(result), row["owner_id"], row["chat_id"], row["message_id"], kind) for row in rows])
+
+    def account_row(self, key: str) -> dict[str, Any] | None:
+        row: tuple[str] | None = self.db.execute(
+            "SELECT payload FROM inbox WHERE source='account' AND event_key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def outcome(self, row: dict[str, Any], kind: str) -> tuple[str | None] | None:
+        return self.db.execute(
+            "SELECT result FROM actions WHERE source='account' AND owner=? AND chat=? AND message=? AND kind=?",
+            (row["owner_id"], row["chat_id"], row["message_id"], kind)).fetchone()

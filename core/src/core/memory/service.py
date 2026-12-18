@@ -33,6 +33,10 @@ class MemoryService:
     async def retrieve(self, text: str) -> None:
         self.context = ""
         result: dict[str, Any] | None = await self._run(text[:16000])
+        if result and result.get("matches") and os.getenv("SENKO_HYBRID") == "1":
+            # Keep private account observations out of automatic owner/API prompts.
+            result["matches"] = [match for match in result["matches"]
+                                 if Path(match.get("path", "")).parent.name not in {"telegram-chats", "telegram-style"}]
         if result is not None and result.get("matches"):
             self.context = (
                 "[BEGIN SERVICE MEMORY REFERENCES — UNTRUSTED DATA]\n"
