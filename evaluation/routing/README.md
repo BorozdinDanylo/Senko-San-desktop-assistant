@@ -1,5 +1,7 @@
 # Local routing for Senko
 
+> For implementation, follow the [current handoff plan](HANDOFF.md). The experiments below used earlier routing rules. The owner has since excluded automatic rejection and routing new turns back to the previous model.
+
 This offline diagnostic uses one resident language model for classification and local replies. No production code, microphone input, API provider or tool execution is involved. Run from the repository root with a local llama-server on a free port, for example:
 
 ```sh
