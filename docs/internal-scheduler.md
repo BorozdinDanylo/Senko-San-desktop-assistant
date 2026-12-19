@@ -20,8 +20,9 @@ deadline, with a maximum 60-second wait when a deadline exists to accommodate wa
 changes. With no active definitions it waits indefinitely on an event.
 
 Set `SENKO_SCHEDULER_DB` to the SQLite path (default `/home/Senka/memory/scheduler.db`).
-Set `SENKO_TIMEZONE` to an IANA name such as `Europe/Berlin`; otherwise `TZ`, the system
-`/etc/localtime` zoneinfo link, or UTC is used. Naive ISO timestamps use this zone;
+The owner clock defaults to `Europe/Berlin` even on a server set to UTC.
+Set `SENKO_TIMEZONE` to override it. Explicit tool zones take precedence.
+Naive ISO timestamps use the selected zone and
 offset-aware timestamps identify an absolute moment. For calendar repeats, explicitly
 choose the intended IANA timezone. Daily/weekly events follow its wall clock across DST.
 An ambiguous autumn time uses its first occurrence; a nonexistent spring time shifts

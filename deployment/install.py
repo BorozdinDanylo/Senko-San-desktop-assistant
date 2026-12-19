@@ -162,7 +162,7 @@ def runtime_settings(values: dict[str, str]) -> dict[str, str]:
     if result.get('SENKO_TIMEZONE', '').strip():
         ZoneInfo(result['SENKO_TIMEZONE'])
     else:
-        result['SENKO_TIMEZONE'] = ''
+        result['SENKO_TIMEZONE'] = 'Europe/Berlin'
     return result
 
 

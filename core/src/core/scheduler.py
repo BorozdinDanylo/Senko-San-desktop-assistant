@@ -23,14 +23,9 @@ owner_reminder: ContextVar[bool] = ContextVar("owner_reminder", default=False)
 
 
 def default_timezone() -> str:
-    configured: str | None = os.environ.get("SENKO_TIMEZONE") or os.environ.get("TZ")
-    if configured:
-        ZoneInfo(configured)
-        return configured
-    localtime: Path = Path("/etc/localtime").resolve()
-    if "/zoneinfo/" in str(localtime):
-        return str(localtime).split("/zoneinfo/", 1)[1]
-    return "UTC"
+    configured: str = os.getenv("SENKO_TIMEZONE", "").strip() or "Europe/Berlin"
+    ZoneInfo(configured)
+    return configured
 
 
 def local_datetime(value: datetime, zone: ZoneInfo) -> datetime:
@@ -116,9 +111,21 @@ class Scheduler:
     def list(self, offset: int = 0) -> list[dict[str, Any]]:
         if offset < 0:
             raise ValueError("Offset cannot be negative")
-        return [dict(row) for row in self.db.execute("SELECT * FROM schedules ORDER BY active DESC,due,id LIMIT 100 OFFSET ?", (offset,))]
+        query: str = "SELECT * FROM schedules"
+        if owner_reminder.get():
+            query += " WHERE id IN (SELECT schedule_id FROM owner_reminders)"
+        return [dict(row) for row in self.db.execute(
+            query + " ORDER BY active DESC,due,id LIMIT 100 OFFSET ?", (offset,),
+        )]
+
+    def _check_scope(self, identifier: str) -> None:
+        if owner_reminder.get() and not self.db.execute(
+            "SELECT 1 FROM owner_reminders WHERE schedule_id=?", (identifier,),
+        ).fetchone():
+            raise ValueError("Unknown owner reminder")
 
     def cancel(self, identifier: str) -> None:
+        self._check_scope(identifier)
         with self.db:
             cursor: sqlite3.Cursor = self.db.execute("UPDATE schedules SET active=0,revision=revision+1 WHERE id=?", (identifier,))
             if cursor.rowcount != 1:
@@ -129,14 +136,14 @@ class Scheduler:
         self.changed.set()
 
     def update(self, identifier: str, text: str, due: float, interval: float | None, cadence: str | None, zone: str | None, wall_time: str | None = None) -> None:
+        self._check_scope(identifier)
         definition: tuple[str, float, float | None, str | None, str, str] = self.definition(text, due, interval, cadence, zone, wall_time)
         with self.db:
             cursor: sqlite3.Cursor = self.db.execute("UPDATE schedules SET revision=revision+1,text=?,due=?,interval=?,cadence=?,zone=?,wall_time=?,active=1 WHERE id=?", (*definition, identifier))
             if cursor.rowcount != 1:
                 raise ValueError("Unknown schedule ID")
-            self.db.execute("DELETE FROM owner_reminders WHERE schedule_id=?", (identifier,))
-            if owner_reminder.get():
-                self.db.execute("INSERT INTO owner_reminders SELECT id, revision FROM schedules WHERE id=?", (identifier,))
+            # Updating an existing definition preserves its delivery destination.
+            self.db.execute("UPDATE owner_reminders SET revision=revision+1 WHERE schedule_id=?", (identifier,))
             self.queued.difference_update(row[0] for row in self.db.execute("SELECT id FROM schedule_events WHERE schedule_id=? AND accepted=0", (identifier,)))
             self.db.execute("DELETE FROM schedule_events WHERE schedule_id=? AND accepted=0", (identifier,))
         self.changed.set()
@@ -178,11 +185,12 @@ class Scheduler:
 
         pending: bool = False
         row: sqlite3.Row
-        for row in self.db.execute("""SELECT e.* FROM schedule_events e JOIN owner_reminders r
-                ON e.schedule_id=r.schedule_id AND e.revision=r.revision WHERE e.accepted=0 ORDER BY e.due""").fetchall():
+        for row in self.db.execute("""SELECT e.*, s.zone FROM schedule_events e JOIN owner_reminders r
+                ON e.schedule_id=r.schedule_id AND e.revision=r.revision
+                JOIN schedules s ON s.id=e.schedule_id WHERE e.accepted=0 ORDER BY e.due""").fetchall():
             if not self.is_current(row["id"]):
                 continue
-            due: str = datetime.fromtimestamp(row["due"], timezone.utc).astimezone().strftime("%d.%m %H:%M")
+            due: str = datetime.fromtimestamp(row["due"], ZoneInfo(row["zone"])).strftime("%d.%m %H:%M")
             notice: str = f"Нагадування на {due}. {row['text']}"
             service: TelegramService | None = TelegramService.current
             if ModeState.mode == RuntimeMode.ACTIVE:

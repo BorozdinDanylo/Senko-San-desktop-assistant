@@ -8,14 +8,17 @@ from pathlib import Path
 import re
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict
 
 from core import meter
 from core.components.mode import ModeState
 from core.components.queues import Queues
+from core.components.window import tokens
 from core.memory.service import MemoryService
 from core.routing import OFF, Qwen
+from core.scheduler import default_timezone
 from core.telegram import notes
 from core.telegram.rules import Rule, rule
 from core.telegram.service import TelegramService
@@ -53,15 +56,46 @@ async def reply(service: TelegramService, row: dict[str, Any], scope: Rule) -> N
         service.inbox.confirm([row], "reply", sent)
 
 
+def assessment_input(content: dict[str, Any], limit: int) -> tuple[str, bool]:
+    """Preserve the latest follow-up even when the first message fills the context."""
+    data: dict[str, Any] = dict(content)
+    if tokens(data) > limit:
+        data.pop("references", None)
+        data.pop("notes", None)
+    if tokens(data) <= limit:
+        return json.dumps(data, ensure_ascii=False), True
+
+    data["abridged"] = True
+    messages: list[dict[str, Any]] = content["messages"]
+    width: int = max(1, limit * 4 // len(messages))
+    while width:
+        data["messages"] = [
+            {"sender_id": entry["sender_id"], "text": entry["text"] if len(entry["text"]) <= width
+             else entry["text"][:width] + "…"} for entry in messages
+        ]
+        if tokens(data) <= limit:
+            return json.dumps(data, ensure_ascii=False), False
+        width //= 2
+    raise ValueError("Too many unread messages for one local assessment")
+
+
 async def process(local: Qwen, memory: MemoryService, delivery: Delivery) -> None:
     service: TelegramService | None = TelegramService.current
     if not service:
         raise ValueError("Missing Telegram transport")
     rows: list[dict[str, Any]] = delivery.payload.get("messages", [delivery.payload])
+    # A previous notice claim may have survived a crash before inbox
+    # acknowledgment. Never let it consume a new message in a later batch.
+    rows = [entry for entry in rows if service.inbox.outcome(entry, "notice") is None]
+    if not rows:
+        return
     row: dict[str, Any] = rows[0]
     chat: int = row["chat_id"]
     scopes: list[Rule] = [rule(chat, entry.get("sender_id")) for entry in rows]
-    if any(scope.ignore for scope in scopes) or any(entry.get("owner_id") != service.config.owner_id for entry in rows):
+    if any(scope.ignore for scope in scopes) or any(
+        entry.get("owner_id") != service.config.owner_id or entry["chat_id"] != chat
+        or not service.account.eligible(chat, entry.get("sender_id")) for entry in rows
+    ):
         return
     channel: bool = row["chat_type"] == "channel"
     scope: Rule = scopes[0] if len(rows) == 1 and not channel else Rule()
@@ -71,10 +105,13 @@ async def process(local: Qwen, memory: MemoryService, delivery: Delivery) -> Non
     matches = [match for match in matches if Path(match.get("path", "")).parent.name not in
                {"telegram-chats", "telegram-style"} or Path(match["path"]).stem == str(chat)]
     content: dict[str, Any] = {
-        "chat": chat, "name": row.get("chat_title"), "time": datetime.now().astimezone().isoformat(),
+        "chat": chat, "name": row.get("chat_title"), "time": datetime.now(ZoneInfo(default_timezone())).isoformat(),
         "messages": [{k: entry.get(k) for k in ("sender_id", "sender_name", "sent_at", "text")} for entry in rows],
         "notes": bounded(notes.read_notes(files), 220), "references": bounded(matches, 220),
     }
+    prompt: str
+    complete: bool
+    prompt, complete = assessment_input(content, min(1400, local.context // 3))
     instructions: str = (POLICY + (notes.RESEARCH[:750] if channel else notes.IMPORTANCE[:750])
         + "\nNo browsing. Empty notice for greetings. For long low priority messages use one short Ukrainian "
           "sentence with whether action is needed. Important: who, what, action and deadline, never invent a date. "
@@ -88,7 +125,7 @@ async def process(local: Qwen, memory: MemoryService, delivery: Delivery) -> Non
         return await local.client.chat.completions.create(
             model=local.model, temperature=0, max_tokens=384, extra_body=OFF,
             messages=[{"role": "system", "content": instructions},
-                      {"role": "user", "content": bounded(content, min(1400, local.context // 3))}],
+                      {"role": "user", "content": prompt}],
             response_format={"type": "json_schema", "json_schema": {
                 "name": "assessment", "strict": True, "schema": Decision.model_json_schema()}})
 
@@ -99,7 +136,7 @@ async def process(local: Qwen, memory: MemoryService, delivery: Delivery) -> Non
     decision: Decision = Decision.model_validate_json(response.choices[0].message.content)
     if any(rule(chat, entry.get("sender_id")) != grant for entry, grant in zip(rows, scopes)):
         return
-    if decision.observation:
+    if complete and decision.observation:
         origin: str = f"{chat}/{row['message_id']} {row.get('sent_at', '')}"
         if channel:
             link: re.Match[str] | None = re.search(r"https?://[^\s<>]+", text)
@@ -114,7 +151,7 @@ async def process(local: Qwen, memory: MemoryService, delivery: Delivery) -> Non
     if any(s.analyze_only for s in scopes):
         return
     notice: str = decision.notice.strip()
-    if scope.reply and decision.matches_task and authorized(row, scope, service):
+    if complete and scope.reply and decision.matches_task and authorized(row, scope, service):
         if scope.executor == "luna" and os.getenv("SENKO_ACCOUNT_TASKS") == "1":
             key = f"{row['owner_id']}:{chat}:{row['message_id']}"
             task: dict[str, Any] = await todo(
@@ -162,7 +199,7 @@ async def review(client: Any, task_id: str, marker: str) -> None:
         instructions: str = (POLICY + "Prepare a Ukrainian draft for the owner to review. Respect preparation "
                              "time, flag expired deadlines and missing facts. Do not claim delivery. Task: "
                              + scope.reply + " Template: " + scope.template)
-        prompt: str = bounded({"sent": row.get("sent_at"), "now": datetime.now().astimezone().isoformat(),
+        prompt: str = bounded({"sent": row.get("sent_at"), "now": datetime.now(ZoneInfo(default_timezone())).isoformat(),
                                "text": row["text"]}, 1800)
         meter.activate(meter.Trace("account"))
         meter.begin("telegram_review", SENKO_MODEL_NAME, inputs=2000 + len(instructions), outputs=2048)
@@ -172,7 +209,7 @@ async def review(client: Any, task_id: str, marker: str) -> None:
         meter.finish(response)
         if response.status != "completed" or not response.output_text.strip():
             raise ValueError("Missing draft")
-        if not authorized(row, scope, service):
+        if not authorized(row, scope, service) or os.getenv("SENKO_ACCOUNT_TASKS") != "1":
             await todo("update", id=task_id, status="blocked", reason="Telegram grant revoked")
             return
         if service.inbox.claim([row], "draft"):
@@ -182,4 +219,8 @@ async def review(client: Any, task_id: str, marker: str) -> None:
         await todo("update", id=task_id, status="blocked", reason="Check ambiguous Telegram delivery")
         return
     await reply(service, row, scope)
+    sent: tuple[str | None] | None = service.inbox.outcome(row, "reply")
+    if sent is not None and sent[0] is None:
+        await todo("update", id=task_id, status="blocked", reason="Check ambiguous Telegram reply")
+        return
     await todo("update", id=task_id, status="completed")

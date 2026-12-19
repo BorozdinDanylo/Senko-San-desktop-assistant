@@ -30,7 +30,7 @@ async def run(root: Path) -> None:
         try:
             prompt: str
             tool: str
-            for prompt, tool in (("Котра година зараз у Києві?", "time_now"),
+            for prompt, tool in (("Котра зараз година в Берліні?", "time_now"),
                                  (f"Прочитай перший рядок файлу {root}/test.txt.", "filesystem_read_lines")):
                 trace: meter.Trace = meter.Trace("text")
                 meter.activate(trace)
@@ -41,7 +41,7 @@ async def run(root: Path) -> None:
                     with patch.object(TimeTool, "now", wraps=TimeTool.now) as clock:
                         await speaker.respond()
                         if tool == "time_now":
-                            clock.assert_awaited_once_with("Europe/Kyiv")
+                            clock.assert_awaited_once_with("Europe/Berlin")
                 except Exception:
                     print(speaker.history._history[-1])
                     raise

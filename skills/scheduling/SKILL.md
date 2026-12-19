@@ -9,7 +9,7 @@ These tools send deferred messages to you. They do not automatically speak to th
 
 ## Tools and time semantics
 
-- `time_now(zone)` returns the clock and zone; null uses the configured default. Do not guess the current date from conversation history.
+- `time_now(zone)` returns the clock and zone; null uses the configured owner zone (Europe/Berlin by default). Only specify another zone when requested. Ukrainian speech does not imply Kyiv time. Do not guess the current date from conversation history.
 - `time_create_timer(text, seconds, repeat_seconds)` schedules an internal message after a positive duration. Null repeat means one shot; a repeat interval is fixed elapsed seconds.
 - `time_create_alarm(text, at, zone, repeat)` schedules an ISO date/time; an explicit offset identifies an instant. For local wall time use the intended IANA timezone, or null for the configured default. Repeat is null, daily or weekly. Calendar repeats preserve local wall time across seasonal changes, unlike fixed-second timers.
 - `time_list(offset)` lists stored definitions in pages of 100, active first. Use it to recover IDs/state and avoid duplicate schedules.

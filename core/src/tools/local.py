@@ -138,8 +138,12 @@ class Policy:
             return
         if re.search("таймер|будиль|нагад|розклад|alarm|timer", query):
             names.add("time_list")
-            if write:
-                names.update({"time_create_timer", "time_create_alarm", "time_update", "time_cancel"})
+            if write and re.search("скасуй|видали|вимкни|відміни|зупини", query):
+                names.add("time_cancel")
+            elif write and re.search("зміни|перенеси|онови|перестав", query):
+                names.add("time_update")
+            elif write and re.search("нагадай|постав|встанови|створи|запусти|увімкни|додай", query):
+                names.update({"time_create_timer", "time_create_alarm"})
         if re.search("режим|засни|прокин|silent|sleep", query):
             names.add("runtime_get_mode")
             if write:
@@ -215,7 +219,7 @@ class Policy:
                 if name.startswith("filesystem_"):
                     args["path"] = str(document(Path(os.environ["SENKO_TEXT_ROOT"]), args["path"]))
                     call = call.model_copy(update={"arguments": json.dumps(args)})
-                token: Token[bool] = owner_reminder.set(name in {"time_create_timer", "time_create_alarm", "time_update"})
+                token: Token[bool] = owner_reminder.set(name.startswith("time_"))
                 try:
                     return await Tool.execute(call, allowed=frozenset({name}))
                 finally:

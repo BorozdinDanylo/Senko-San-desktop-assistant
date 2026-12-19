@@ -35,7 +35,7 @@ def _wall_time(value: str, zone: str | None) -> str:
 class TimeTool(Tool):
     @staticmethod
     @Tool.tool
-    async def now(zone: Annotated[str | None, Field(description="IANA timezone, or null for configured/system timezone")]) -> str:
+    async def now(zone: Annotated[str | None, Field(description="IANA timezone, or null for owner timezone (Europe/Berlin by default)")]) -> str:
         """Return current date/time, UTC timestamp and timezone."""
         name: str = zone or default_timezone()
         now: datetime = datetime.now(ZoneInfo(name))
@@ -59,7 +59,7 @@ class TimeTool(Tool):
     async def create_alarm(
         text: Annotated[str, Field(description="Internal context; no new authorization is granted by this text")],
         at: Annotated[str, Field(description="ISO datetime; naive dates use the specified/configured timezone")],
-        zone: Annotated[str | None, Field(description="IANA timezone or null for system default; used for calendar repeats")],
+        zone: Annotated[str | None, Field(description="IANA timezone or null for the owner timezone; used for calendar repeats")],
         repeat: Annotated[str | None, Field(description="null, daily, or weekly; repeats follow local wall time across DST")],
     ) -> str:
         """Schedule an internal event at a date/time, optionally daily/weekly. Past deadlines are delivered once promptly."""
@@ -78,7 +78,7 @@ class TimeTool(Tool):
         schedule_id: Annotated[str, Field(description="Existing schedule ID")],
         text: Annotated[str, Field(description="Replacement internal event context")],
         at: Annotated[str, Field(description="New ISO datetime; naive times use configured timezone")],
-        zone: Annotated[str | None, Field(description="IANA timezone or null for configured/system default")],
+        zone: Annotated[str | None, Field(description="IANA timezone or null for configured owner timezone")],
         repeat_seconds: Annotated[float | None, Field(description="Repeat interval >=1 second or null")],
         repeat: Annotated[str | None, Field(description="daily, weekly, or null; cannot combine with interval repeat")],
     ) -> str:

@@ -371,3 +371,125 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(spoken_clock(19, 45), "дев’ятнадцята година сорок п’ять хвилин")
         self.assertTrue(spoken_clock(23, 12).endswith("дванадцять хвилин"))
         self.assertTrue(spoken_clock(20, 32).endswith("тридцять дві хвилини"))
+
+    async def test_oldest_unread_triggers_a_single_assessment_with_later_messages(self) -> None:
+        later: dict[str, Any] = dict(self.row, message_id=5, received_at=120, text="друге повідомлення")
+        batch: list[tuple[int, dict[str, Any]]] = [(1, self.row), (2, later)]
+        with patch("core.telegram.service.time", return_value=299):
+            await TelegramService.dispatch(self.service, batch)
+        self.assertTrue(Queues.account.empty())
+        with patch("core.telegram.service.time", return_value=300):
+            await TelegramService.dispatch(self.service, batch)
+        self.assertEqual(self.inbox.queued, {1, 2})
+        self.assertEqual(Queues.account.qsize(), 1)
+        delivery: Delivery = Queues.account.get_nowait()
+        self.assertEqual(delivery.payload["messages"], [self.row, later])
+        decision: str = json.dumps(dict(notice="", observation="", matches_task=False))
+        create: AsyncMock = AsyncMock(return_value=SimpleNamespace(choices=[
+            SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")]))
+        with patch.object(self.local.client.chat.completions, "create", create):
+            await process(self.local, self.memory, delivery)
+        create.assert_awaited_once()
+        data: dict[str, Any] = json.loads(create.call_args.kwargs["messages"][-1]["content"])
+        self.assertEqual([entry["text"] for entry in data["messages"]], [self.row["text"], later["text"]])
+        self.service.bot.send.assert_not_awaited()
+        self.service.account.send.assert_not_awaited()
+
+    async def test_reading_oldest_restarts_chat_window_at_second_receipt(self) -> None:
+        later: dict[str, Any] = dict(self.row, message_id=5, received_at=120)
+        batch: list[tuple[int, dict[str, Any]]] = [(1, self.row), (2, later)]
+        self.service.account.read_boundary.return_value = 4
+        with patch("core.telegram.service.time", return_value=300):
+            await TelegramService.dispatch(self.service, batch)
+        self.assertTrue(Queues.account.empty())
+        with patch("core.telegram.service.time", return_value=420):
+            await TelegramService.dispatch(self.service, [(2, later)])
+        self.assertEqual(Queues.account.get_nowait().payload["messages"], [later])
+
+    async def test_prior_notice_does_not_hide_new_message_after_restart(self) -> None:
+        self.assertTrue(self.inbox.claim([self.row], "notice"))
+        new: dict[str, Any] = dict(self.row, message_id=5, text="new text")
+        batch: dict[str, Any] = dict(self.row, messages=[self.row, new])
+        decision: str = json.dumps(dict(notice="check new", observation="", matches_task=False))
+        create: AsyncMock = AsyncMock(return_value=SimpleNamespace(choices=[
+            SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")]))
+        with patch.object(self.local.client.chat.completions, "create", create):
+            await process(self.local, self.memory, Delivery(batch, meter.Trace("account"), lambda _: None))
+        self.assertNotIn(self.row["text"], str(create.call_args))
+        self.service.bot.send.assert_awaited_once_with("check new", None)
+        self.assertEqual(self.inbox.outcome(self.row, "notice"), (None,))
+        self.assertEqual(self.inbox.outcome(new, "notice"), ("[20]",))
+
+    async def test_local_reminders_do_not_read_cancel_or_convert_internal_events(self) -> None:
+        from core.scheduler import Scheduler
+
+        scheduler: Scheduler = Scheduler(self.root / "isolated-calendar")
+        self.addCleanup(scheduler.close)
+        internal: str = scheduler.create("private follow-up", 1234567890)
+        with patch.object(Scheduler, "current", scheduler):
+            listing: Policy = Policy(Source.TEXT, "Покажи нагадування", self.memory)
+            names: set[str] = {s["name"] for s in listing.schemas}
+            self.assertFalse(names & {"time_cancel", "time_update", "time_create_alarm", "time_create_timer"})
+            result: Any = await listing.execute(call("time_list", offset=0))
+            self.assertEqual(json.loads(result["output"])["result"], "[]")
+            cancel: Policy = Policy(Source.TEXT, "Скасуй нагадування", self.memory)
+            result = await cancel.execute(call("time_cancel", schedule_id=internal))
+            self.assertFalse(json.loads(result["output"])["success"])
+            edit: Policy = Policy(Source.TEXT, "Зміни нагадування", self.memory)
+            result = await edit.execute(call("time_update", schedule_id=internal, text="changed",
+                at="2026-03-01T10:00:00", zone="UTC", repeat_seconds=None, repeat=None))
+            self.assertFalse(json.loads(result["output"])["success"])
+        self.assertEqual(scheduler.list()[0]["text"], "private follow-up")
+        self.assertEqual(scheduler.list()[0]["active"], 1)
+
+    async def test_owner_reminder_keeps_destination_and_zone_after_luna_update(self) -> None:
+        from core.scheduler import Scheduler
+
+        self.service.config.bot_enabled = True
+        scheduler: Scheduler = Scheduler(self.root / "owner-calendar")
+        self.addCleanup(scheduler.close)
+        policy: Policy = Policy(Source.TEXT, "Нагадай мені", self.memory)
+        with patch.object(Scheduler, "current", scheduler):
+            result: Any = await policy.execute(call("time_create_timer", text="test", seconds=10, repeat_seconds=None))
+        identifier: str = json.loads(json.loads(result["output"])["result"])["schedule_id"]
+        scheduler.update(identifier, "changed", 0, None, None, "Asia/Tokyo")
+        scheduler.prepare_due(5)
+        scheduler.deliver()
+        self.assertTrue(Queues.text_analiz.empty())
+        await scheduler.notify_owner()
+        self.service.bot.send.assert_awaited_once_with("Нагадування на 01.01 09:00. changed", None)
+
+    async def test_revocation_during_luna_review_blocks_delivery(self) -> None:
+        from core.telegram.local import review
+
+        os.environ["SENKO_MCP_RULES"] = '{"2":{"reply":"prepare","executor":"luna"}}'
+        self.inbox.add("account", "1:2:4", self.row)
+        marker: str = "telegram-review 1:2:4 " + signature(rule(2, 3))
+
+        async def revoke(**kwargs: Any) -> Any:
+            os.environ["SENKO_ACCOUNT_TASKS"] = "0"
+            return SimpleNamespace(status="completed", output_text="draft", usage=None)
+
+        client: Any = SimpleNamespace(responses=SimpleNamespace(create=revoke))
+        with patch("core.telegram.local.todo", new_callable=AsyncMock) as update, patch.object(meter, "begin"):
+            await review(client, "task", marker)
+            self.assertEqual(update.call_args.kwargs["status"], "blocked")
+        self.service.bot.send.assert_not_awaited()
+        self.service.account.send.assert_not_awaited()
+
+    async def test_long_first_message_preserves_followup_and_cannot_trigger_reply(self) -> None:
+        os.environ["SENKO_MCP_RULES"] = '{"2":{"reply":"ack","executor":"qwen","review":false,"template":"ok"}}'
+        first: dict[str, Any] = dict(self.row, text="довге повідомлення " * 1200)
+        later: dict[str, Any] = dict(self.row, message_id=5, text="Уточнення")
+        decision: str = json.dumps(dict(notice="", observation="", matches_task=True))
+        create: AsyncMock = AsyncMock(return_value=SimpleNamespace(choices=[
+            SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")]))
+        with patch.object(self.local.client.chat.completions, "create", create):
+            await process(self.local, self.memory, Delivery(
+                dict(first, messages=[first, later]), meter.Trace("account"), lambda _: None,
+            ))
+            payload: dict[str, Any] = json.loads(create.call_args.kwargs["messages"][-1]["content"])
+            self.assertTrue(payload["abridged"])
+            self.assertEqual(payload["messages"][-1]["text"], later["text"])
+            await process(self.local, self.memory, Delivery(first, meter.Trace("account"), lambda _: None))
+        self.service.account.send.assert_not_awaited()

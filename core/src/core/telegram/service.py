@@ -56,6 +56,9 @@ class TelegramService:
                 logger.warning("Telegram read boundary unavailable (%s)", type(error).__name__)
                 return
             self.inbox.acknowledge_batch([key for key, row in batch if row["message_id"] <= boundary], 1)
+            # One deadline per chat. If the owner read the oldest message,
+            # restart from the oldest remaining unread receipt. Include all
+            # later unread messages in that same assessment, even recent ones.
             batch = [(key, row) for key, row in batch if row["message_id"] > boundary]
             if not batch or time() < batch[0][1]["received_at"] + batch[0][1]["delay"]:
                 return
@@ -129,6 +132,8 @@ class TelegramService:
                 chat: int
                 batch: Batch
                 for chat, batch in batches.items():
+                    # Sender lookups may have finished out of receipt order.
+                    batch.sort(key=lambda entry: (entry[1]["received_at"], entry[1]["message_id"]))
                     first: dict[str, Any] = batch[0][1]
                     if chat not in checking and time() >= first["received_at"] + first["delay"]:
                         checking.add(chat)

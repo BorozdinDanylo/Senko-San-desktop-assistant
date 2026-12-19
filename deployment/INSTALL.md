@@ -60,8 +60,8 @@ when no compute type accompanies that higher-priority choice, the installer sele
 `int8` rather than inheriting a lower-priority CUDA `float16`. Explicit incompatible
 CPU/auto half-precision choices fail before service changes. `auto` defaults to `int8`.
 Memory paths must be absolute; `~/` is normalized to `/home/Senka`, not the root user's
-home. Database defaults follow the configured memory root. Blank timezone uses the
-system timezone; an explicit value must name a valid IANA zone such as `Europe/Berlin`.
+home. Database defaults follow the configured memory root. A missing or blank timezone uses `Europe/Berlin`.
+An explicit `SENKO_TIMEZONE` must name a valid IANA zone.
 
 ## Telegram setup
 
