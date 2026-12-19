@@ -68,6 +68,7 @@ class TelegramMediaTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
+        self.enterContext(patch.dict("os.environ", SENKO_USAGE_DB=self.directory.name + "/usage.db"))
         config: TelegramConfig = TelegramConfig(
             bot_token="999:test-secret", owner_id=42, api_id=123, api_hash="test-hash",
             account_enabled=True, directory=Path(self.directory.name),

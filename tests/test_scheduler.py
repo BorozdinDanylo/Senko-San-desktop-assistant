@@ -23,6 +23,7 @@ from tools.time import TimeTool
 class SchedulerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
+        self.enterContext(patch.dict("os.environ", SENKO_USAGE_DB=self.directory.name + "/usage.db"))
         self.path: Path = Path(self.directory.name) / "scheduler.db"
         self.scheduler: Scheduler = Scheduler(self.path)
 

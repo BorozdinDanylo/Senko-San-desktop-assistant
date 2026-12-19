@@ -32,6 +32,8 @@ async def until(condition: Callable[[], bool]) -> None:
 
 class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
+        root: str = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict("os.environ", SENKO_USAGE_DB=root + "/usage.db"))
         self.state: Any = patch.multiple(
             ModeState, mode=RuntimeMode.SLEEP, changed=asyncio.Event(), pending_voice=None,
             activity="idle", work_goal="", publish_work=None, silent=False, requested=None, background_pending=0, input_generation=0, publish=None, request_handler=None,
