@@ -127,6 +127,29 @@ class MicrophoneInterruptionTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertEqual(self.interrupt.await_count, 2)
 
+    async def test_short_command_keeps_internal_pause_and_trims_endpoint(self) -> None:
+        self.microphone._status = True
+        speech: np.ndarray = np.full((1600, 1), .2, dtype=np.float32)
+        silence: np.ndarray = np.zeros_like(speech)
+        with patch("audio.input.MAX_SILENT_LENGTH", .6), patch.object(
+            Events.on_audio_complete, "emit", new_callable=AsyncMock,
+        ) as submit:
+            frame: np.ndarray
+            for frame in [silence, speech, speech, silence, silence, speech, *([silence] * 5)]:
+                self.microphone.sound_buffer_control(frame)
+            await self.settle()
+            submit.assert_not_awaited()
+            self.microphone.sound_buffer_control(silence)
+            await self.settle()
+            submit.assert_awaited_once()
+            recording: np.ndarray = submit.call_args.args[0]
+            self.assertEqual(len(recording), 7 * 1600)
+            self.assertEqual(np.count_nonzero(recording), 3 * 1600)
+            for frame in [speech, *([silence] * 12)]:
+                self.microphone.sound_buffer_control(frame)
+            await self.settle()
+            submit.assert_awaited_once()
+
     async def test_disabled_microphone_and_silence_do_not_interrupt(self) -> None:
         chunk: np.ndarray = np.full((1600, 1), 0.1, dtype=np.float32)
         for _ in range(30):
