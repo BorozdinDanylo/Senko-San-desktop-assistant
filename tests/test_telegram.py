@@ -133,6 +133,9 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         first: asyncio.Task[None] = asyncio.create_task(speaker.live())
         await asyncio.wait_for(writing.wait(), 1)
         first.cancel()
+        await asyncio.sleep(0)
+        first.cancel()
+        await asyncio.sleep(0)
         finish.set()
         await asyncio.gather(first, return_exceptions=True)
         self.assertEqual(self.queue.qsize(), 1)
@@ -148,6 +151,44 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         finally:
             resumed.cancel()
             await asyncio.gather(resumed, return_exceptions=True)
+
+    async def test_cancel_during_recall_counts_requeued_input_once(self) -> None:
+        from senko.models.speaker import Speaker
+
+        started: asyncio.Event = asyncio.Event()
+
+        async def retrieve(query: str) -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        speaker: Speaker = Speaker.__new__(Speaker)
+        speaker.memory = SimpleNamespace(context="", retrieve=retrieve)
+        speaker.history = SimpleNamespace(add=AsyncMock())
+        speaker.respond = AsyncMock()
+        acknowledge: Mock = Mock()
+        incoming: IncomingMessage = IncomingMessage("owner input", acknowledge=acknowledge)
+        submit_incoming(incoming)
+        first: asyncio.Task[None] = asyncio.create_task(speaker.live())
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+        finally:
+            first.cancel()
+            await asyncio.gather(first, return_exceptions=True)
+        self.assertFalse(incoming.stored)
+        self.assertEqual(self.queue.qsize(), 1)
+        self.assertEqual(ModeState.background_pending, 1)
+        acknowledge.assert_not_called()
+        speaker.memory.retrieve = AsyncMock()
+        resumed: asyncio.Task[None] = asyncio.create_task(speaker.live())
+        try:
+            await asyncio.wait_for(self.queue.join(), 1)
+            speaker.history.add.assert_awaited_once()
+            acknowledge.assert_called_once()
+            self.assertEqual(ModeState.background_pending, 0)
+        finally:
+            resumed.cancel()
+            await asyncio.gather(resumed, return_exceptions=True)
+
     async def test_bot_send_uses_fixed_owner_and_plain_text(self) -> None:
         self.service.bot.call = AsyncMock(return_value={"message_id": 8})
         ids: list[int] = await self.service.bot.send("Відповідь <test>", 7)

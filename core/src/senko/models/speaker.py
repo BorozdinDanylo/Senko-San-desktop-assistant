@@ -30,6 +30,7 @@ from core.components.incoming import IncomingMessage
 from core.memory.service import MemoryService
 from senko_protocol.enum import RuntimeMode
 from core.telegram.citations import CitationRegistry, current_citations
+from contextlib import nullcontext
 from contextvars import Token
 
 
@@ -176,11 +177,11 @@ class Speaker:
                 if isinstance(text, IncomingMessage) and not text.stored and text.is_current is not None and not text.is_current():
                     ModeState.background_pending = max(0, ModeState.background_pending - 1)
                     continue
-                if self.qwen and trace.source in {"voice", "text", "bot"}:
-                    self.qwen.prioritize()
-                self.vision_outputs = {}
-                await self.prepare_turn(text, trace)
-                await self.respond()
+                owner: bool = trace.source in {"voice", "text", "bot"}
+                with self.qwen.foreground() if self.qwen and owner else nullcontext():
+                    self.vision_outputs = {}
+                    await self.prepare_turn(text, trace)
+                    await self.respond()
             except asyncio.CancelledError:
                 if isinstance(text, IncomingMessage):
                     # Resume the interrupted turn after a mode transition, using
@@ -202,8 +203,6 @@ class Speaker:
                         logger.warning("Cannot deliver local failure notice")
                 await Events.on_voice_phase.emit("", "idle")
             finally:
-                if self.qwen:
-                    self.qwen.idle.set()
                 Queues.text_analiz.task_done()
 
     async def prepare_turn(self, text: str | IncomingMessage, trace: meter.Trace) -> None:
@@ -264,21 +263,20 @@ class Speaker:
     async def accept_input(self, text: str | IncomingMessage) -> None:
         ModeState.pending_voice = None
         started: float = monotonic()
-        if self.qwen and isinstance(text, meter.Input) and text.trace.source == "voice" and CLOCK.fullmatch(text.strip()):
-            self.memory.context = ""
-        else:
-            await self.memory.retrieve(text.text if isinstance(text, IncomingMessage) else text)
-        meter.mark("memory", started)
-        if isinstance(text, IncomingMessage):
-            accepting: asyncio.Task[None] = asyncio.create_task(self.accept_incoming(text))
-            try:
-                await asyncio.shield(accepting)
-            except asyncio.CancelledError:
-                # Finish the history transaction before the supervisor starts
-                # another worker or the Telegram inbox is closed.
-                await accepting
-                raise
-            return
+        try:
+            if self.qwen and isinstance(text, meter.Input) and text.trace.source == "voice" and CLOCK.fullmatch(text.strip()):
+                self.memory.context = ""
+            else:
+                await self.memory.retrieve(text.text if isinstance(text, IncomingMessage) else text)
+            meter.mark("memory", started)
+            if isinstance(text, IncomingMessage):
+                # Multiple cancellations must not split the database write from
+                # receipt acknowledgment or leave a stale count on requeue.
+                await settle(self.accept_incoming(text))
+                return
+        finally:
+            if isinstance(text, IncomingMessage):
+                ModeState.background_pending = max(0, ModeState.background_pending - 1)
         await self.update_content("user", text)
         if not isinstance(text, meter.Input) and text.startswith("[Background Codex Task"):
             ModeState.background_pending = max(0, ModeState.background_pending - 1)
@@ -289,7 +287,6 @@ class Speaker:
             if message.acknowledge is not None:
                 message.acknowledge()
             message.stored = True
-        ModeState.background_pending = max(0, ModeState.background_pending - 1)
 
     async def generate_response(self, generation: int | None = None) -> bool:
         if generation is None:

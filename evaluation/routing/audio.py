@@ -35,22 +35,21 @@ async def run() -> None:
                     max_tokens=128, extra_body=OFF)))
                 await asyncio.sleep(.2)
             start = perf_counter()
-            local.prioritize()
-            assert await local.classify(query) == Route.LOCAL
-            stream: Any = await local.client.responses.create(model=local.model, stream=True, temperature=0,
-                max_output_tokens=128, extra_body=OFF, input=[{"role": "system", "content": prompt},
-                                                            {"role": "user", "content": query}])
-            text: str = ""
-            event: Any
-            async with stream:
-                async for event in stream:
-                    if event.type == "response.output_text.delta":
-                        text += event.delta
-                        if boundary(text):
-                            break
-            phrase: float = perf_counter() - start
-            local.idle.set()
-            async with aclosing(voice.stream(text[:boundary(text)])) as sound:
+            with local.foreground():
+                assert await local.classify(query) == Route.LOCAL
+                stream: Any = await local.client.responses.create(model=local.model, stream=True, temperature=0,
+                    max_output_tokens=128, extra_body=OFF, input=[{"role": "system", "content": prompt},
+                                                                {"role": "user", "content": query}])
+                text: str = ""
+                event: Any
+                async with stream:
+                    async for event in stream:
+                        if event.type == "response.output_text.delta":
+                            text += event.delta
+                            if boundary(text, 40):
+                                break
+                phrase: float = perf_counter() - start
+            async with aclosing(voice.stream(text[:boundary(text, 40)])) as sound:
                 assert await anext(sound)
                 print(index, "phrase", phrase, "PCM", perf_counter() - start)
             if background:

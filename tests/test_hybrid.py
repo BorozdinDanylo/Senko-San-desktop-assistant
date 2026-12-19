@@ -127,10 +127,9 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
             return "finished"
         task: asyncio.Task[str] = asyncio.create_task(self.local.background(generate))
         await started.wait()
-        self.local.prioritize()
-        await asyncio.sleep(0)
-        self.assertFalse(task.done())
-        self.local.idle.set()
+        with self.local.foreground():
+            await asyncio.sleep(0)
+            self.assertFalse(task.done())
         self.assertEqual(await asyncio.wait_for(task, 1), "finished")
 
     async def test_capabilities_revisions_and_repeats(self) -> None:
@@ -356,11 +355,10 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
             task: asyncio.Task[str] = asyncio.create_task(self.local.background(generate))
             await asyncio.sleep(.01)
             generate.assert_not_awaited()
-            self.local.prioritize()
-            queue.task_done()
-            await asyncio.sleep(.01)
-            generate.assert_not_awaited()
-            self.local.idle.set()
+            with self.local.foreground():
+                queue.task_done()
+                await asyncio.sleep(.01)
+                generate.assert_not_awaited()
             self.assertEqual(await asyncio.wait_for(task, 1), "done")
 
     async def test_spoken_clock_uses_ukrainian_agreement(self) -> None:
@@ -493,3 +491,51 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload["messages"][-1]["text"], later["text"])
             await process(self.local, self.memory, Delivery(first, meter.Trace("account"), lambda _: None))
         self.service.account.send.assert_not_awaited()
+
+    async def test_microphone_preempts_background_before_stt_and_releases_on_error(self) -> None:
+        from listener.whisper.stt import SpeechToText
+
+        entered: asyncio.Event = asyncio.Event()
+        stopped: asyncio.Event = asyncio.Event()
+
+        async def generate() -> str:
+            if not entered.is_set():
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+            return "finished"
+
+        async def transcribe(audio: Any) -> str:
+            await asyncio.wait_for(stopped.wait(), 1)
+            self.assertFalse(self.local.idle.is_set())
+            raise ValueError("unavailable")
+
+        recognizer: SpeechToText = SpeechToText()
+        recognizer.qwen = self.local
+        recognizer.transcribe = AsyncMock(side_effect=transcribe)
+        queue: asyncio.Queue[Any] = asyncio.Queue()
+        with patch.object(Queues, "audio_queue", queue):
+            background: asyncio.Task[str] = asyncio.create_task(self.local.background(generate))
+            worker: asyncio.Task[None] = asyncio.create_task(recognizer.worker())
+            try:
+                await asyncio.wait_for(entered.wait(), 1)
+                queue.put_nowait(b"fixture")
+                await asyncio.wait_for(queue.join(), 2)
+                self.assertTrue(stopped.is_set())
+                self.assertEqual(await asyncio.wait_for(background, 1), "finished")
+                self.assertTrue(self.local.idle.is_set())
+            finally:
+                worker.cancel()
+                background.cancel()
+                await asyncio.gather(worker, background, return_exceptions=True)
+
+    async def test_overlapping_foreground_tasks_do_not_resume_background_early(self) -> None:
+        generate: AsyncMock = AsyncMock(return_value="done")
+        with self.local.foreground():
+            with self.local.foreground():
+                task: asyncio.Task[str] = asyncio.create_task(self.local.background(generate))
+            await asyncio.sleep(0)
+            generate.assert_not_awaited()
+        self.assertEqual(await asyncio.wait_for(task, 1), "done")

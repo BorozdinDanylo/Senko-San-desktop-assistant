@@ -1,6 +1,7 @@
 """Trusted transport selects the policy. Only owner utterances reach the classifier."""
 import asyncio
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterator
+from contextlib import contextmanager
 from enum import StrEnum
 import os
 import re
@@ -69,14 +70,24 @@ class Qwen:
             base_url=f"http://127.0.0.1:{port}/v1", api_key=key, max_retries=0,
             organization="", project="", timeout=self.timeout,
             http_client=httpx.AsyncClient(trust_env=False, follow_redirects=False))
+        self.foreground_count: int = 0
         self.idle: asyncio.Event = asyncio.Event()
         self.idle.set()
         self.pending: asyncio.Task[Any] | None = None
 
-    def prioritize(self) -> None:
+    @contextmanager
+    def foreground(self) -> Iterator[None]:
+        """Keep background inference paused across overlapping STT and owner turns."""
+        self.foreground_count += 1
         self.idle.clear()
-        if self.pending:
-            self.pending.cancel()
+        try:
+            if self.pending:
+                self.pending.cancel()
+            yield
+        finally:
+            self.foreground_count -= 1
+            if not self.foreground_count:
+                self.idle.set()
 
     async def background[T](self, generate: Callable[[], Coroutine[Any, Any, T]]) -> T:
         from core.components.queues import Queues

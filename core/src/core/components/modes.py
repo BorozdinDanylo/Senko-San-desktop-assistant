@@ -136,6 +136,7 @@ async def run_modes(runtime: Runtime, models: LocalModels) -> None:
                 if mode == RuntimeMode.ACTIVE:
                     from listener.whisper.stt import SpeechToText
                     runtime.stt = SpeechToText()
+                    runtime.stt.qwen = getattr(runtime.senko, "qwen", None)
                     jobs.extend([
                         asyncio.create_task(runtime.stt.worker()),
                         asyncio.create_task(runtime.voice.tts_worker()),
