@@ -84,3 +84,29 @@ class HistoryMemoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored.get(), [history.get()[0], *history.get()[2:4], history.get()[-1]])
         async with restored._db.execute('SELECT COUNT(*) FROM messages') as cursor:
             self.assertEqual((await cursor.fetchone())[0], 5)
+
+    async def test_restart_records_unknown_tail_outcome_once_without_replay(self) -> None:
+        history: types.History = types.History.__new__(types.History)
+        await history.load()
+        assert history._db
+        await history.add({"role": "user", "content": "check"})
+        identifier: str
+        for identifier in ("finished", "pending"):
+            await history.add({"type": "function_call", "name": "terminal_command",
+                               "call_id": identifier, "arguments": "{}"})
+        await history.add({"type": "function_call_output", "call_id": "finished", "output": "verified"})
+        await history._db.close()
+
+        attempt: int
+        for attempt in range(2):
+            await history.load()
+            assert history._db
+            try:
+                self.assertEqual(len(history.get()), 6)
+                self.assertEqual(history.get()[-2]["output"], "verified")
+                self.assertEqual(history.get()[-1]["call_id"], "pending")
+                self.assertIn("unknown", history.get()[-1]["output"])
+                async with history._db.execute("SELECT COUNT(*) FROM messages") as cursor:
+                    self.assertEqual((await cursor.fetchone())[0], 5)
+            finally:
+                await history._db.close()

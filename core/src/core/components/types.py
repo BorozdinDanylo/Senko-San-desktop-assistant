@@ -109,19 +109,38 @@ class History:
             if message.get("type") != "reasoning":
                 self._history[-1].append(message)
 
-        self._filter_interrupted_calls()
-
         if rows:
             self._chunk_id = rows[-1][0]
             self._position = rows[-1][1] + 1
+            await self._recover_last_batch()
         else:
             self._chunk_id = 0
             self._position = 0
 
+        self._filter_interrupted_calls()
         self._history.append([])
         self._chunk_id += 1
 
         return self
+
+    async def _recover_last_batch(self) -> None:
+        """A hard stop can leave committed calls without a result or cancellation handler."""
+        pending: dict[str, None] = {}
+        item: ResponseInputItemParam
+        for item in self._history[-1]:
+            if item.get("role") == "user":
+                pending.clear()
+            elif item.get("type") == "function_call":
+                pending[item["call_id"]] = None
+            elif item.get("type") == "function_call_output":
+                pending.pop(item.get("call_id", ""), None)
+
+        identifier: str
+        for identifier in pending:
+            await self.add({
+                "type": "function_call_output", "call_id": identifier,
+                "output": "Interrupted before restart. Outcome unknown. Verify actual state before retrying.",
+            })
 
     def _filter_interrupted_calls(self) -> None:
         """Keep complete tool exchanges in memory without rewriting the archive."""
