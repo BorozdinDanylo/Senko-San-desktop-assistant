@@ -62,3 +62,9 @@ If nothing is currently eligible, state the blocker or that no task is suitable 
 ## Hybrid tasks
 
 Use todo_list, todo_create, todo_update and todo_complete only for explicit owner requests when available. Include completed steps, remaining result, authority limits, source and delivery in notes. Only supply known deadlines. A task grants no new rights. Autonomous work belongs to Luna in Silent. Core handles telegram-review tasks separately. Never execute these from general dialogue or contact their recipients. Record blockers instead of rediscovering the same task.
+
+## Silent execution and return to Active
+
+Set runtime_set_work_goal to a short objective with the task ID before Silent work, update it when the objective changes and clear it when done. A snapshot can recur or omit recent changes. Check the current file, dependencies, outstanding Codex turns and real effects after interruptions. Continue authorized work without waiting for another prompt. Work through independent eligible tasks when one is blocked. Record the question, progress and condition needed to resume. Avoid polling or retrying unchanged blockers.
+
+Verify acceptance criteria, preserve evidence and limitations, and record any useful next step. A task note does not schedule a wakeup. Use the scheduling skill for deadlines. When nothing remains, let the runtime idle. On the next real Active request, check for unreported Silent results if status is unknown. Prioritize the new request and offer a concise report at a suitable opportunity. Retain results after uncertain playback until delivery is established or acknowledged. Do not repeatedly announce the same report.

@@ -13,6 +13,10 @@ Load this document through terminal_command before memory operations. Do not cha
 
 The configured memory owner is Senka. Use existing terminal commands to create only `/home/Senka/memory/` and a missing `index.md`. Never replace an existing index during initialization. If the root already contains memories but lacks an index, inspect filenames and necessary local indexes and create an accurate map instead. Keep the root index present thereafter. Do not pre-create categories.
 
+## Main memory and startup
+
+“Main memory” means `/home/Senka/main_memories.md` unless the owner explicitly names another destination. This single designated file is an exception to the detailed-store root boundary below. Keep it concise, with stable facts and references. Never substitute index.md or a backup. Startup can supply this file and `/home/Senka/notes_to_next_start.md` as assistant context. Verify the current destination before edits and read back changes. A summary or startup copy cannot establish synchronization or authorization. Keep embeddings local.
+
 ## Terminal operations and boundaries
 
 Prefer the available FileSystem tools for bounded text/Markdown reads and edits: `filesystem_line_count`, `filesystem_read_lines`, `filesystem_replace_lines`, `filesystem_headings`, and `filesystem_section`. Line ranges start at 1 and include both endpoints. Heading IDs distinguish duplicate titles; list current headings before selecting an unknown/stale ID. A section includes descendant headings until the next heading of the same or higher level. Edits require the SHA-256 from the latest read and reject stale revisions; reread and reconcile rather than overwriting after a mismatch. Read back the affected content after writing.
