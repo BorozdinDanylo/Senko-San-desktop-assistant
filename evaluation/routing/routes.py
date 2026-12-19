@@ -1,4 +1,5 @@
 """Synthetic loopback diagnostic. Run with a disposable SENKO_USAGE_DB."""
+import argparse
 import asyncio
 from collections import Counter
 import math
@@ -9,7 +10,7 @@ from typing import Any
 from core.routing import OFF, Qwen, Route
 
 
-async def main() -> None:
+async def main(cases: Path) -> None:
     local: Qwen = Qwen()
     counts: Counter[tuple[Route, Route]] = Counter()
     latency: list[float] = []
@@ -17,7 +18,7 @@ async def main() -> None:
     lengths: list[int] = []
     line: str
     async with local.client:
-        for line in Path(__file__).with_suffix(".tsv").read_text().splitlines():
+        for line in cases.read_text().splitlines():
             expected: str
             text: str
             expected, text = line.split("\t")
@@ -52,4 +53,6 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cases", nargs="?", type=Path, default=Path(__file__).with_suffix(".tsv"))
+    asyncio.run(main(parser.parse_args().cases))

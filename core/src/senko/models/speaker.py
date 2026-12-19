@@ -4,7 +4,7 @@ from senko import SENKO_PROMPT, SENKO_MODEL_NAME, SENKO_REASONING_MODE, NewMessa
 from core.components import Queues, Events, History
 from tools import Tool
 from typing import Any, Literal, cast, TYPE_CHECKING
-from core.routing import InvalidRoute, OFF, Qwen, Route, Source, enabled
+from core.routing import CLOCK, InvalidRoute, OFF, Qwen, Route, Source, enabled
 from collections.abc import Awaitable, Callable, Coroutine
 from openai import AsyncOpenAI, AsyncStream
 from openai.types.responses.response_input_param import FunctionCallOutput
@@ -106,10 +106,20 @@ class Speaker:
             if TelegramService.current and self.source == Source.BOT:
                 await TelegramService.current.bot.send(content, None)
         else:
-            response_id: str = meter.ResponseId(meter.current.get())
-            await Events.on_response_started.emit(response_id)
+            response_id: str = await self.start_response()
             await self.speech_chunk(response_id, content, NewMessage.generation)
             NewMessage.clear()
+
+    @staticmethod
+    async def start_response() -> str:
+        trace: meter.Trace | None = meter.current.get()
+        response_id: str = meter.ResponseId(trace)
+        if not ModeState.silent:
+            if trace:
+                with meter.database() as db:
+                    db.execute("INSERT INTO playback VALUES(?,?,?)", (response_id, trace.event, trace.start))
+            await Events.on_response_started.emit(response_id)
+        return response_id
 
     async def finish_chunk(self) -> None:
         if self.policy:
@@ -169,8 +179,7 @@ class Speaker:
                 if self.qwen and trace.source in {"voice", "text", "bot"}:
                     self.qwen.prioritize()
                 self.vision_outputs = {}
-                await self.accept_input(text)
-                await self.select(text, trace)
+                await self.prepare_turn(text, trace)
                 await self.respond()
             except asyncio.CancelledError:
                 if isinstance(text, IncomingMessage):
@@ -197,9 +206,32 @@ class Speaker:
                     self.qwen.idle.set()
                 Queues.text_analiz.task_done()
 
+    async def prepare_turn(self, text: str | IncomingMessage, trace: meter.Trace) -> None:
+        if not self.qwen:
+            await self.accept_input(text)
+            return
+        # Classification needs only the original utterance. Keep the history
+        # transaction even on route failure, and never leak a task into the next turn.
+        selection: asyncio.Task[None] = asyncio.create_task(self.select(text, trace))
+        try:
+            await self.accept_input(text)
+            await selection
+        finally:
+            if not selection.done():
+                selection.cancel()
+            await asyncio.gather(selection, return_exceptions=True)
+
     async def respond(self) -> None:
         """Let queued input revise the plan after the current tool has finished."""
         generation: int = NewMessage.generation
+        if self.policy and self.policy.clock:
+            answer: str = await self.policy.current_time(spoken=not ModeState.silent)
+            await self.update_content("assistant", answer)
+            if generation == NewMessage.generation and Queues.text_analiz.empty():
+                await self.notice(answer)
+            await self.finish_chunk()
+            return
+
         round_index: int
         for round_index in range(MAX_TOOL_ROUNDS):
             trace: meter.Trace | None = meter.current.get()
@@ -232,7 +264,10 @@ class Speaker:
     async def accept_input(self, text: str | IncomingMessage) -> None:
         ModeState.pending_voice = None
         started: float = monotonic()
-        await self.memory.retrieve(text.text if isinstance(text, IncomingMessage) else text)
+        if self.qwen and isinstance(text, meter.Input) and text.trace.source == "voice" and CLOCK.fullmatch(text.strip()):
+            self.memory.context = ""
+        else:
+            await self.memory.retrieve(text.text if isinstance(text, IncomingMessage) else text)
         meter.mark("memory", started)
         if isinstance(text, IncomingMessage):
             accepting: asyncio.Task[None] = asyncio.create_task(self.accept_incoming(text))
@@ -284,13 +319,7 @@ class Speaker:
         if self.memory.context and not local:
             messages.append(EasyInputMessageParam(role="user", content=self.memory.context))
         meter.mark("history", started)
-        trace: meter.Trace | None = meter.current.get()
-        response_id: str = meter.ResponseId(trace)
-        if trace and not ModeState.silent:
-            with meter.database() as db:
-                db.execute("INSERT INTO playback VALUES(?,?,?)", (response_id, trace.event, trace.start))
-        if not ModeState.silent:
-            await Events.on_response_started.emit(response_id)
+        response_id: str = await self.start_response()
 
         tool_calls: list[ResponseFunctionToolCall] = []
         pending: dict[str, str] = {}
@@ -362,7 +391,7 @@ class Speaker:
                                 pending_text += delta_event.delta
                                 buffer += emoji.replace_emoji(delta_event.delta)
                                 stop: int | None
-                                while (stop := boundary(buffer)) is not None:
+                                while (stop := boundary(buffer, 40 if not speech_started else 80)) is not None:
                                     if generation == NewMessage.generation and not speech_started and not ModeState.silent:
                                         await Events.on_voice_phase.emit(response_id, "synthesizing")
                                         speech_started = True

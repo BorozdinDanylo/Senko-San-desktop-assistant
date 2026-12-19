@@ -3,6 +3,7 @@ import ast
 import asyncio
 from argparse import Namespace
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from decimal import Decimal
 from contextvars import Token
 from core.scheduler import owner_reminder
@@ -21,7 +22,7 @@ from pydantic import TypeAdapter
 
 from core import meter
 from core.memory.service import MemoryService
-from core.routing import Source
+from core.routing import CLOCK, ZONES, Source
 from senko_protocol.path import BASE_DIR
 from tools.file_system import _read, _replace
 from tools.types.tool import Tool
@@ -116,6 +117,7 @@ class Policy:
         self.seen: set[str] = set()
         self.required: str = ""
         self.silent: bool = False
+        self.clock: re.Match[str] | None = None
         self.schemas: list[dict[str, Any]] = []
         self.methods: dict[str, Callable[..., Awaitable[str]]] = {}
         if source not in {Source.VOICE, Source.TEXT, Source.BOT}:
@@ -125,7 +127,8 @@ class Policy:
         write: bool = level == "write"
         names: set[str] = {"time_now", "calculate", "skill_load"}
         query: str = text.casefold()
-        if re.search("котра година|яка зараз дата|скільки зараз часу|який зараз час", query):
+        self.clock = CLOCK.fullmatch(query.strip())
+        if self.clock or re.search("котра (?:зараз )?година|яка зараз дата|скільки зараз часу|який зараз час", query):
             self.required = "time_now"
         elif re.search(r"\d+\s*(?:[+*/-]|помножити|поділити|плюс|мінус)\s*(?:на )?\d+", query):
             self.required = "calculate"
@@ -180,6 +183,20 @@ class Policy:
                 if schema["name"] in {"time_create_timer", "time_create_alarm"}:
                     schema = {**schema, "description": "Schedule an owner reminder for voice or owner bot."}
                 self.schemas.append(schema)
+
+    async def current_time(self, *, spoken: bool) -> str:
+        """Read the exact local wall time without asking a model to reinterpret UTC."""
+        from senko.phrases import spoken_clock
+        from tools.time import TimeTool
+
+        if not self.clock or not any(schema["name"] == "time_now" for schema in self.schemas):
+            raise ValueError("Clock unavailable")
+        city: str = self.clock[1] or ""
+        raw: str = await TimeTool.now(ZONES.get(city))
+        value: datetime = datetime.fromisoformat(json.loads(raw)["datetime"])
+        prefix: str = f"У {city.capitalize()} зараз" if city else "Зараз"
+        stamp: str = spoken_clock(value.hour, value.minute) if spoken else value.strftime("%H:%M")
+        return f"{prefix} {stamp}."
 
     async def execute(self, call: ResponseFunctionToolCall) -> FunctionCallOutput:
         try:

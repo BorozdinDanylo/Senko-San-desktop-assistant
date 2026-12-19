@@ -66,7 +66,7 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.local.client.chat.completions, "create", create):
             with self.assertRaises(InvalidRoute):
                 await self.local.classify("test")
-            choice.message.content = "LOCAL"
+            choice.message.content = "A"
             choice.finish_reason = "length"
             with self.assertRaises(InvalidRoute):
                 await self.local.classify("test")
@@ -306,3 +306,68 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(TelegramService, "current", None):
             self.assertEqual(api_schemas(schemas, False), schemas[:1])
         self.assertEqual(len(schemas), 3)
+
+    async def test_clock_uses_requested_wall_time_without_model_reinterpretation(self) -> None:
+        speaker: Speaker = Speaker.__new__(Speaker)
+        speaker.qwen = self.local
+        speaker.history = SimpleNamespace(open_new_chunk=AsyncMock(), add=AsyncMock())
+        speaker.memory = self.memory
+        query: str = "А котра зараз година в Берліні?"
+        raw: str = '{"datetime":"2026-02-01T10:21:09+01:00","utc":"2026-02-01T09:21:09+00:00"}'
+        with patch("tools.time.TimeTool.now", new_callable=AsyncMock, return_value=raw) as clock, patch.object(
+            self.local.client.chat.completions, "create", side_effect=AssertionError(),
+        ), patch.object(self.local.client.responses, "create", side_effect=AssertionError()):
+            await speaker.select(query, meter.Trace("bot"))
+            await speaker.respond()
+            clock.assert_awaited_once_with("Europe/Berlin")
+            self.service.bot.send.assert_awaited_once_with("У Берліні зараз 10:21.", None)
+            speaker.history.add.assert_awaited_once_with({"role": "assistant", "content": "У Берліні зараз 10:21."})
+        self.assertIsNone(Policy(Source.TEXT, query + " Постав таймер.", self.memory).clock)
+        with patch.dict(os.environ, SENKO_LOCAL_TOOLS="none"), self.assertRaises(ValueError):
+            await speaker.select(query, meter.Trace("bot"))
+
+    async def test_classification_overlaps_retrieval_and_keeps_input_on_failure(self) -> None:
+        speaker: Speaker = Speaker.__new__(Speaker)
+        speaker.qwen = self.local
+        speaker.history = SimpleNamespace(add=AsyncMock())
+        started: asyncio.Event = asyncio.Event()
+        ready: asyncio.Event = asyncio.Event()
+
+        async def retrieve(query: str) -> None:
+            started.set()
+            await ready.wait()
+
+        async def classify(query: str) -> Route:
+            await started.wait()
+            ready.set()
+            raise InvalidRoute("test")
+
+        speaker.memory = SimpleNamespace(retrieve=retrieve)
+        with patch.object(self.local, "classify", classify), self.assertRaises(InvalidRoute):
+            await asyncio.wait_for(speaker.prepare_turn("test", meter.Trace("text")), 1)
+        speaker.history.add.assert_awaited_once_with({"role": "user", "content": "test"})
+
+    async def test_background_yields_to_pending_speech(self) -> None:
+        queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+        queue.put_nowait(("id", "phrase"))
+        queue.get_nowait()
+        generate: AsyncMock = AsyncMock(return_value="done")
+        with patch.object(Queues, "tts_queue", queue):
+            task: asyncio.Task[str] = asyncio.create_task(self.local.background(generate))
+            await asyncio.sleep(.01)
+            generate.assert_not_awaited()
+            self.local.prioritize()
+            queue.task_done()
+            await asyncio.sleep(.01)
+            generate.assert_not_awaited()
+            self.local.idle.set()
+            self.assertEqual(await asyncio.wait_for(task, 1), "done")
+
+    async def test_spoken_clock_uses_ukrainian_agreement(self) -> None:
+        from senko.phrases import spoken_clock
+
+        self.assertEqual(spoken_clock(0, 0), "опівніч")
+        self.assertEqual(spoken_clock(10, 21), "десята година двадцять одна хвилина")
+        self.assertEqual(spoken_clock(19, 45), "дев’ятнадцята година сорок п’ять хвилин")
+        self.assertTrue(spoken_clock(23, 12).endswith("дванадцять хвилин"))
+        self.assertTrue(spoken_clock(20, 32).endswith("тридцять дві хвилини"))

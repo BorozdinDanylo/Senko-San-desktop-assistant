@@ -11,6 +11,7 @@ from core.components import types
 from core.components.mode import ModeState
 from core.routing import Route
 from senko.models.speaker import Speaker
+from tools.time import TimeTool
 
 
 async def run(root: Path) -> None:
@@ -37,13 +38,17 @@ async def run(root: Path) -> None:
                 await speaker.select(prompt, trace)
                 assert speaker.route == Route.LOCAL, speaker.route
                 try:
-                    await speaker.respond()
+                    with patch.object(TimeTool, "now", wraps=TimeTool.now) as clock:
+                        await speaker.respond()
+                        if tool == "time_now":
+                            clock.assert_awaited_once_with("Europe/Kyiv")
                 except Exception:
                     print(speaker.history._history[-1])
                     raise
                 items: list[Any] = speaker.history._history[-2]
                 print([(i.get("name"), i.get("content", i.get("output"))) for i in items])
-                assert any(i.get("name") == tool for i in items)
+                if tool != "time_now":
+                    assert any(i.get("name") == tool for i in items)
                 assert items[-1].get("role") == "assistant"
                 assert "<think>" not in str(items)
         finally:
