@@ -188,7 +188,6 @@ class History:
         if message.get("type") == "reasoning":
             return
         message = redact_history(message)
-        self._history[-1].append(message)
 
         assert self._db is not None
 
@@ -205,6 +204,7 @@ class History:
         )
 
         await self._db.commit()
+        self._history[-1].append(message)
         self._position += 1
 
     def local_request(self, schemas: list[Any], references: str, context: int) -> ResponseInputParam:

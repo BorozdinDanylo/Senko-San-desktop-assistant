@@ -244,6 +244,7 @@ class TelegramMediaTests(unittest.IsolatedAsyncioTestCase):
         async def stream() -> Any:
             yield SimpleNamespace(type="response.output_item.done", item=item)
             yield SimpleNamespace(type="response.output_item.done", item=call)
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
         sent: list[str] = []
         async def execute(tool_call: ResponseFunctionToolCall) -> dict[str, str]:
             sent.append(render_links(json.loads(tool_call.arguments)["text"]))

@@ -5,7 +5,7 @@ from core.components import Queues, Events, History
 from tools import Tool
 from typing import Any, Literal, cast, TYPE_CHECKING
 from core.routing import InvalidRoute, OFF, Qwen, Route, Source, enabled
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from openai import AsyncOpenAI, AsyncStream
 from openai.types.responses.response_input_param import FunctionCallOutput
 from openai.types.responses import (
@@ -41,6 +41,20 @@ logger: logging.Logger = logging.getLogger(__name__)
 MAX_RESPONSE_TOKENS: int = 8_192
 MAX_TOOL_ROUNDS: int = 12
 RESPONSE_TIMEOUT_SECONDS: float = 180.0
+
+
+async def settle(write: Coroutine[Any, Any, None]) -> None:
+    """Finish a short history write and its bookkeeping before propagating cancellation."""
+    task: asyncio.Task[None] = asyncio.create_task(write)
+    cancelled: bool = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+    task.result()
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 class Speaker:
@@ -113,7 +127,7 @@ class Speaker:
             "content": content,
         }
 
-        await self.history.add(new_content)
+        await settle(self.history.add(new_content))
 
     @property
     def prompt(self) -> ResponseInputItemParam:
@@ -140,6 +154,7 @@ class Speaker:
                     continue
                 if self.qwen and trace.source in {"voice", "text", "bot"}:
                     self.qwen.prioritize()
+                self.vision_outputs = {}
                 await self.accept_input(text)
                 await self.select(text, trace)
                 await self.respond()
@@ -155,8 +170,8 @@ class Speaker:
                 logger.error("Response stopped: %s", type(error).__name__)
                 ModeState.requested = None
                 ModeState.pending_voice = None
+                await self.history.open_new_chunk(local=True)
                 if self.qwen and self.route in (None, Route.LOCAL):
-                    await self.history.open_new_chunk(local=True)
                     try:
                         await self.notice("Уточни, будь ласка, що потрібно зробити." if isinstance(error, InvalidRoute)
                                           else "Не змогла завершити локальний запит. Перевір доступність моделі або скороти запит.")
@@ -265,8 +280,23 @@ class Speaker:
             await Events.on_response_started.emit(response_id)
 
         tool_calls: list[ResponseFunctionToolCall] = []
-        persisted_calls: list[ResponseFunctionToolCallParam] = []
-        answered: set[str] = set()
+        pending: dict[str, str] = {}
+
+        async def record(entry: ResponseInputItemParam) -> None:
+            await self.history.add(entry)
+            if entry.get("type") == "function_call":
+                pending[entry["call_id"]] = "Not executed: tool batch interrupted before dispatch."
+            elif entry.get("type") == "function_call_output":
+                pending.pop(entry["call_id"])
+
+        async def resolve_pending() -> None:
+            identifier: str
+            reason: str
+            for identifier, reason in pending.items():
+                await self.history.add(FunctionCallOutput(
+                    type="function_call_output", call_id=identifier, output=reason,
+                ))
+
         output_items: list[ResponseInputItemParam] = []
         pending_text: str = ""
         buffer: str = ""
@@ -370,8 +400,10 @@ class Speaker:
 
             if mandatory and (len(tool_calls) != 1 or tool_calls[0].name != mandatory):
                 raise ValueError("Missing mandatory tool")
-            if local and (not completed or len({c.call_id for c in tool_calls}) != len(tool_calls)):
-                raise ValueError("Interrupted or duplicate local output")
+            if (local or tool_calls) and not completed:
+                raise ValueError("Interrupted response before completion")
+            if any(not c.call_id for c in tool_calls) or len({c.call_id for c in tool_calls}) != len(tool_calls):
+                raise ValueError("Missing or duplicate tool call ID")
             if buffer.strip():
                 if generation == NewMessage.generation and not speech_started and not ModeState.silent:
                     await Events.on_voice_phase.emit(response_id, "synthesizing")
@@ -385,9 +417,7 @@ class Speaker:
 
             item: ResponseInputItemParam
             for item in output_items:
-                await self.history.add(item)
-                if item.get("type") == "function_call":
-                    persisted_calls.append(cast(ResponseFunctionToolCallParam, item))
+                await settle(record(item))
 
             # Save each result immediately so cancellation of a later tool cannot
             # erase a successful earlier result or leave its call unanswered.
@@ -401,6 +431,7 @@ class Speaker:
                         output="Not executed: new input arrived. Reassess this action with the new message before calling it again.",
                     )
                 else:
+                    pending[call.call_id] = "Tool interrupted. Outcome unknown. Check actual state before retrying."
                     ModeState.set_work(f"tool:{call.name}")
                     if self.policy:
                         result = await self.policy.execute(call)
@@ -408,30 +439,26 @@ class Speaker:
                         result = await Tool.execute(call, allowed=frozenset(s["name"] for s in schemas))
                     else:
                         result = await Tool.execute(call)
+                if result.get("call_id") != call.call_id or result.get("type") != "function_call_output":
+                    raise ValueError("Mismatched tool result")
                 if isinstance(result["output"], list):
                     # Keep image bytes only until the next model response. SQLite
                     # receives a text marker, never the screenshot payload.
                     self.vision_outputs[result["call_id"]] = result
-                    await self.history.add(FunctionCallOutput(
+                    result = FunctionCallOutput(
                         type="function_call_output", call_id=result["call_id"],
                         output="Screenshot captured and supplied for visual analysis; image is not retained.",
-                    ))
-                else:
-                    await self.history.add(result)
-                answered.add(result["call_id"])
+                    )
+                await settle(record(result))
             if local and ModeState.silent and not tool_calls:
                 answer: str = "".join(str(i.get("content", "")) for i in output_items)
                 if answer.strip():
                     await self.notice(answer)
             return bool(tool_calls)
-        except asyncio.CancelledError:
-            pending: ResponseFunctionToolCallParam
-            for pending in persisted_calls:
-                if pending["call_id"] not in answered:
-                    await self.history.add(FunctionCallOutput(
-                        type="function_call_output", call_id=pending["call_id"],
-                        output="Runtime mode changed; tool turn interrupted. Inspect actual state before resuming.",
-                    ))
+        except (Exception, asyncio.CancelledError):
+            self.vision_outputs.clear()
+            if pending:
+                await settle(resolve_pending())
             raise
         finally:
             current_citations.reset(citation_token)

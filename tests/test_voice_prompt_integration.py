@@ -28,7 +28,8 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                 yield event
 
         client = AsyncMock(side_effect=[
-            stream([types.SimpleNamespace(type='response.output_item.done', item=call)]),
+            stream([types.SimpleNamespace(type='response.output_item.done', item=call),
+                    types.SimpleNamespace(type="response.completed", response=types.SimpleNamespace(usage=None))]),
             stream([types.SimpleNamespace(type='response.output_text.delta', delta='Готово.'),
                     types.SimpleNamespace(type='response.output_text.delta', delta=' Деталі')]),
             stream([]),
@@ -94,6 +95,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         async def stream() -> Any:
             yield types.SimpleNamespace(type="response.output_text.delta", delta="Завдання передано Codex.")
             yield types.SimpleNamespace(type="response.output_item.done", item=call)
+            yield types.SimpleNamespace(type="response.completed", response=types.SimpleNamespace(usage=None))
         fake_tool.execute.side_effect = execute
         speaker: Any = module.Speaker.__new__(module.Speaker)
         speaker.memory: Any = types.SimpleNamespace(context="", retrieve=AsyncMock())
