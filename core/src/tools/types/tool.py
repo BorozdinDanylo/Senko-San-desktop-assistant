@@ -131,7 +131,7 @@ class Tool:
         return FunctionCallOutput(
             call_id=tool_call.call_id,
             type="function_call_output",
-            output=json.dumps(output),
+            output=json.dumps(output, ensure_ascii=False, separators=(",", ":")),
         )
 
     @classmethod

@@ -37,7 +37,7 @@ class Window:
         self.interval: float | None = None
         self.pause: float = float(os.getenv("SENKO_CACHE_PAUSE", "300"))
         self.ratio: float | None = None
-        self.schema: tuple[int, int, int] | None = None
+        self.schema: tuple[list[Any], int] | None = None
 
     def usage(self, usage: Any) -> None:
         cached: int | None = getattr(getattr(usage, "input_tokens_details", None), "cached_tokens", None)
@@ -69,9 +69,9 @@ class Window:
 
     def select(self, history: list[ResponseInputParam], schemas: list[Any], references: str,
                images: int, maximum: int, *, recent: int | None = None) -> tuple[ResponseInputParam, int]:
-        if not self.schema or self.schema[:2] != (id(schemas), len(schemas)):
-            self.schema = (id(schemas), len(schemas), tokens([*schemas, {"type": "web_search"}]))
-        fixed: int = 256 + self.schema[2] + tokens(references) + images * 32768
+        if not self.schema or self.schema[0] != schemas:
+            self.schema = (list(schemas), tokens([*schemas, {"type": "web_search"}]))
+        fixed: int = 256 + self.schema[1] + tokens(references) + images * 32768
         blocks: list[Block] = [self.block(chunk) for chunk in history]
         fixed += blocks[0].count
         if len(history) == 1:
@@ -137,5 +137,15 @@ class Window:
                 used += tokens(digest)
                 result.append({"role": "assistant", "content": digest})
         for i in sorted(selected):
-            result.extend(history[i])
+            # Keep current and immediately preceding results verbatim. Only trim
+            # old output in the outgoing view, never in the archive or local DB.
+            item: Any
+            for item in history[i]:
+                output: Any = item.get("output")
+                if (i < len(history) - 2 and item.get("type") == "function_call_output"
+                        and isinstance(output, str) and len(output) > 4096):
+                    preview: str = output[:1024] + "\n[Earlier result abridged. Verify details before reuse.]\n" + output[-512:]
+                    used += tokens(preview) - tokens(output)
+                    item = {**item, "output": preview}
+                result.append(item)
         return result, fixed + used

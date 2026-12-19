@@ -46,3 +46,27 @@ class WindowTests(unittest.TestCase):
         with patch("core.components.window.monotonic", return_value=5000):
             self.assertLess(window.select(self.history, schemas, "", 0, 240000)[1], grown)
             self.assertGreater(window.select(self.history, schemas, "more context", 1, 240000)[1], 32000)
+
+    def test_only_old_outputs_are_abridged_without_changing_storage(self) -> None:
+        output: str = "first " + "стан системи " * 800 + " last"
+        history: list[ResponseInputParam] = [self.history[0]]
+        identifier: str
+        for identifier in ("old", "previous", "current"):
+            history.append([
+                {"type": "function_call", "name": "lookup", "call_id": identifier, "arguments": "{}"},
+                {"type": "function_call_output", "call_id": identifier, "output": output},
+            ])
+        messages: ResponseInputParam = Window().select(history, [], "", 0, 240000, recent=50000)[0]
+        self.assertIn("abridged", messages[2]["output"])
+        self.assertTrue(messages[2]["output"].startswith("first "))
+        self.assertTrue(messages[2]["output"].endswith(" last"))
+        self.assertEqual(messages[4]["output"], output)
+        self.assertEqual(messages[6]["output"], output)
+        self.assertEqual(history[1][1]["output"], output)
+
+    def test_schema_estimate_tracks_replaced_entries(self) -> None:
+        window: Window = Window()
+        schemas: list[dict[str, str]] = [{"name": "one"}]
+        before: int = window.select(self.history[:1], schemas, "", 0, 240000)[1]
+        schemas[0] = {"name": "two", "description": "many words " * 100}
+        self.assertGreater(window.select(self.history[:1], schemas, "", 0, 240000)[1], before + 100)

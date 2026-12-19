@@ -57,6 +57,20 @@ async def settle(write: Coroutine[Any, Any, None]) -> None:
         raise asyncio.CancelledError
 
 
+def api_schemas(schemas: list[Any], hybrid: bool) -> list[Any]:
+    """Expose only configured transports, keeping the global registry intact."""
+    from core.telegram.service import TelegramService
+
+    service: TelegramService | None = TelegramService.current
+    bot: bool = bool(service and getattr(service.config, "bot_enabled", False))
+    account: bool = bool(not hybrid and service and service.config.account_enabled)
+    return [
+        schema for schema in schemas
+        if (bot or not schema["name"].startswith("telegrambot_"))
+        and (account or not schema["name"].startswith("telegramaccount_"))
+    ]
+
+
 class Speaker:
     qwen: Qwen | None = None
     policy: Policy | None = None
@@ -248,9 +262,8 @@ class Speaker:
         started: float = monotonic()
         local: Qwen | None = self.qwen if self.policy else None
         schemas: list[Any] = Tool.tools_shamas
-        if self.qwen:
-            schemas = [schema for schema in schemas if not schema["name"].startswith("telegramaccount_")]
         if not local:
+            schemas = api_schemas(schemas, bool(self.qwen))
             await self.history.prepare_request()
         ModeState.set_work("generating")
         source: list[ResponseInputItemParam]
@@ -435,7 +448,7 @@ class Speaker:
                     ModeState.set_work(f"tool:{call.name}")
                     if self.policy:
                         result = await self.policy.execute(call)
-                    elif self.qwen:
+                    elif self.qwen or len(schemas) != len(Tool.tools_shamas):
                         result = await Tool.execute(call, allowed=frozenset(s["name"] for s in schemas))
                     else:
                         result = await Tool.execute(call)

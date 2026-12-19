@@ -294,3 +294,15 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
             await self.memory.retrieve("project")
         self.assertIn("PUBLIC", self.memory.context)
         self.assertNotIn("PRIVATE", self.memory.context)
+
+    async def test_unavailable_transports_are_excluded_without_mutating_registry(self) -> None:
+        from senko.models.speaker import api_schemas
+
+        schemas: list[Any] = [{"name": name} for name in ("time_now", "telegrambot_send_message",
+                                                          "telegramaccount_send_message")]
+        self.service.config.bot_enabled = True
+        self.assertEqual(api_schemas(schemas, False), schemas)
+        self.assertEqual(api_schemas(schemas, True), schemas[:2])
+        with patch.object(TelegramService, "current", None):
+            self.assertEqual(api_schemas(schemas, False), schemas[:1])
+        self.assertEqual(len(schemas), 3)
