@@ -10,6 +10,7 @@ import pyte
 
 
 class TerminalTool(Tool):
+    timeout: float = 30.0
     rows: int = 30
     cols: int = 120
     process: pexpect.spawn | None = None
@@ -43,7 +44,7 @@ class TerminalTool(Tool):
     @classmethod
     def _spawn(cls) -> None:
         cls.process = pexpect.spawn(
-            "/bin/bash", ["--noprofile", "--norc"], encoding="utf-8", echo=False,
+            "/bin/bash", ["--noprofile", "--norc"], encoding="utf-8", codec_errors="replace", echo=False,
             dimensions=(cls.rows, cls.cols),
             env={**os.environ, "PS1": cls.prompt + " ", "PROMPT_COMMAND": "", "TERM": "dumb"},
         )
@@ -59,7 +60,7 @@ class TerminalTool(Tool):
             assert cls.process is not None
             cls.screen_buffer = pyte.Screen(cls.cols, cls.rows)
             cls.stream = pyte.Stream(cls.screen_buffer)
-            await cls.process.expect_exact(cls.prompt, async_=True)
+            await cls.process.expect_exact(cls.prompt, timeout=None, async_=True)
 
     @classmethod
     async def _close_session(cls) -> None:
@@ -101,13 +102,31 @@ class TerminalTool(Tool):
                 raise ValueError("Terminal session is closing; retry after the mode transition")
             cls._operation = asyncio.current_task()
             try:
-                await cls._ensure_session()
-                return await action()
+                async with asyncio.timeout(cls.timeout):
+                    await cls._ensure_session()
+                    return await action()
+            except TimeoutError as error:
+                await cls._close_session()
+                raise TimeoutError(
+                    "Terminal stalled and was closed. Check side effects before retrying. "
+                    "The next call starts a fresh shell."
+                ) from error
             except BaseException:
                 await cls._close_session()
                 raise
             finally:
                 cls._operation = None
+
+    @classmethod
+    @Tool.tool
+    async def restart(cls) -> str:
+        """Restart a stuck terminal. Drops shell state. Verify prior actions before repeating them."""
+        await cls.close()
+
+        async def ready() -> str:
+            return "Started a fresh shell."
+
+        return await cls._run(ready)
 
     @classmethod
     async def _send(cls, text: str) -> None:
@@ -131,7 +150,7 @@ class TerminalTool(Tool):
         async def execute() -> str:
             assert cls.process is not None
             await cls._send(command + "\n")
-            await cls.process.expect_exact(cls.prompt, async_=True)
+            await cls.process.expect_exact(cls.prompt, timeout=None, async_=True)
             output: str | bytes = cls.process.before or ""
             return output.decode("utf-8", errors="replace").strip() if isinstance(output, bytes) else output.strip()
         return await cls._run(execute)
@@ -157,7 +176,7 @@ class TerminalTool(Tool):
                 break
             await asyncio.sleep(0)
         cls.stream.feed(output)
-        return "\n".join(cls.screen_buffer.display)
+        return "\n".join(line.rstrip() for line in cls.screen_buffer.display).rstrip()
 
     @classmethod
     @Tool.tool

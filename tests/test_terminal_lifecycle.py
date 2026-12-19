@@ -55,6 +55,31 @@ class TerminalLifecycleTests(unittest.TestCase):
             asyncio.run(main())
         ''')
 
+    def test_restart_reaps_blocked_shell_and_timeout_recovers(self) -> None:
+        self.run_isolated('''
+            async def main() -> None:
+                assert "terminal_restart" in TerminalTool.tools
+                await TerminalTool.command("export OLD=1")
+                first: Any = TerminalTool.process
+                blocked: asyncio.Task[str] = asyncio.create_task(TerminalTool.command("read -r WAIT"))
+                await asyncio.sleep(.05)
+                await asyncio.wait_for(TerminalTool.restart(), 2)
+                assert blocked.cancelled() and not first.isalive()
+                assert await TerminalTool.command('echo "${OLD-unset}"') == "unset"
+                second: Any = TerminalTool.process
+                with patch.object(TerminalTool, "timeout", .1):
+                    try:
+                        await TerminalTool.command("read -r WAIT")
+                    except TimeoutError as error:
+                        assert "side effects" in str(error)
+                    else:
+                        raise AssertionError("stalled command did not time out")
+                assert not second.isalive()
+                assert await TerminalTool.command("echo ready") == "ready"
+                await TerminalTool.close()
+            asyncio.run(main())
+        ''')
+
     def test_sleep_hook_and_shutdown_reap_shell_and_allow_recreation(self) -> None:
         self.run_isolated('''
             from types import SimpleNamespace
