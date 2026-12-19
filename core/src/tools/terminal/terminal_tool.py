@@ -2,11 +2,13 @@
 from tools.types.tool import Tool
 from collections.abc import Awaitable, Callable
 from pydantic import Field
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
+from uuid import uuid4
 import asyncio
 import os
 import pexpect
 import pyte
+import shlex
 
 
 class TerminalTool(Tool):
@@ -16,7 +18,8 @@ class TerminalTool(Tool):
     process: pexpect.spawn | None = None
     screen_buffer: pyte.Screen | None = None
     stream: pyte.Stream | None = None
-    prompt: Literal["__SENKO_PROMPT__"] = "__SENKO_PROMPT__"
+    prompt: str = "__SENKO_PROMPT__ "
+    output_limit: int = 24 * 1024
     _lock: asyncio.Lock = asyncio.Lock()
     _operation: asyncio.Task[Any] | None = None
     _closing: int = 0
@@ -46,7 +49,7 @@ class TerminalTool(Tool):
         cls.process = pexpect.spawn(
             "/bin/bash", ["--noprofile", "--norc"], encoding="utf-8", codec_errors="replace", echo=False,
             dimensions=(cls.rows, cls.cols),
-            env={**os.environ, "PS1": cls.prompt + " ", "PROMPT_COMMAND": "", "TERM": "dumb"},
+            env={**os.environ, "PS1": cls.prompt, "PS2": "", "PROMPT_COMMAND": "", "TERM": "dumb"},
         )
         cls.process.delaybeforesend = None
         os.set_blocking(cls.process.child_fd, False)
@@ -60,7 +63,11 @@ class TerminalTool(Tool):
             assert cls.process is not None
             cls.screen_buffer = pyte.Screen(cls.cols, cls.rows)
             cls.stream = pyte.Stream(cls.screen_buffer)
-            await cls.process.expect_exact(cls.prompt, timeout=None, async_=True)
+            await cls._receive(cls.prompt)
+            # Finish with a per-command marker and preserve the exit status for
+            # the next invocation. Interactive write/read retain a normal prompt.
+            await cls._send('__senko_finish() { builtin printf %s "$2"; return "$1"; }\n')
+            await cls._receive(cls.prompt)
 
     @classmethod
     async def _close_session(cls) -> None:
@@ -69,14 +76,7 @@ class TerminalTool(Tool):
         cls.screen_buffer = None
         cls.stream = None
         if process is not None:
-            transport: Any = process.async_pw_transport[1] if process.async_pw_transport else None
-            if transport is not None:
-                transport.pause_reading()
-            try:
-                await cls._blocking(lambda: process.close(force=True))
-            finally:
-                if transport is not None:
-                    transport.close()
+            await cls._blocking(lambda: process.close(force=True))
 
     @classmethod
     async def close(cls) -> None:
@@ -140,6 +140,36 @@ class TerminalTool(Tool):
                 await asyncio.sleep(.01)
 
     @classmethod
+    async def _receive(cls, marker: str) -> str:
+        """Drain to the completion marker, retaining bounded head and tail text."""
+        assert cls.process is not None
+        captured: str = ""
+        omitted: int = 0
+        head: int = cls.output_limit * 2 // 3
+        while True:
+            try:
+                raw: str | bytes = cls.process.read_nonblocking(8192, timeout=0)
+            except pexpect.TIMEOUT:
+                await asyncio.sleep(.005)
+                continue
+            captured += raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
+            end: int = captured.find(marker)
+            if end >= 0:
+                captured = captured[:end]
+            # Allow for a split marker while reading. Continuously writing
+            # commands must still yield to cancellation and the deadline.
+            excess: int = len(captured) - cls.output_limit - (len(marker) if end < 0 else 0)
+            if excess > 0:
+                captured = captured[:head] + captured[head + excess:]
+                omitted += excess
+            if end >= 0:
+                if omitted:
+                    warning: str = f"\n[Terminal output abridged: {omitted} characters omitted.]\n"
+                    captured = captured[:head] + warning + captured[head:]
+                return captured.strip()
+            await asyncio.sleep(0)
+
+    @classmethod
     @Tool.tool
     async def command(cls, command: Annotated[str, Field(description="Command to execute.")]) -> str:
         """Execute a noninteractive shell command and wait for its completion.
@@ -149,10 +179,11 @@ class TerminalTool(Tool):
         """
         async def execute() -> str:
             assert cls.process is not None
-            await cls._send(command + "\n")
-            await cls.process.expect_exact(cls.prompt, timeout=None, async_=True)
-            output: str | bytes = cls.process.before or ""
-            return output.decode("utf-8", errors="replace").strip() if isinstance(output, bytes) else output.strip()
+            # Submit a multiline script as one Bash input unit. Its own output
+            # may contain the normal prompt verbatim, including from printenv.
+            marker: str = uuid4().hex
+            await cls._send(f'builtin eval -- {shlex.quote(command)}; __senko_finish "$?" {marker}\n')
+            return await cls._receive(marker + cls.prompt)
         return await cls._run(execute)
 
     @classmethod

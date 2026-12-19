@@ -172,3 +172,44 @@ class TerminalLifecycleTests(unittest.TestCase):
                 assert TerminalTool.process is None
             asyncio.run(main())
         ''')
+
+    def test_multiline_output_and_prompt_text_cannot_shift_following_results(self) -> None:
+        self.run_isolated(r'''
+            async def main() -> None:
+                try:
+                    output: str = await TerminalTool.command("printf first\nprintf second\n# trailing comment")
+                    assert output == "firstsecond", repr(output)
+                    assert await TerminalTool.command("printf third") == "third"
+                    literal: str = await TerminalTool.command("printf '__SENKO_PROMPT__ is text'")
+                    assert literal == "__SENKO_PROMPT__ is text", repr(literal)
+                    assert await TerminalTool.command("printf valid") == "valid"
+                    here: str = await TerminalTool.command("cat <<'EOF'\nПривіт, 'Сенко'!\nEOF")
+                    assert here == "Привіт, 'Сенко'!", repr(here)
+                    await TerminalTool.command("false")
+                    assert await TerminalTool.command('printf %s "$?"') == "1"
+                finally:
+                    await TerminalTool.close()
+            asyncio.run(main())
+        ''')
+
+    def test_verbose_command_keeps_both_ends_and_drains_without_desynchronizing(self) -> None:
+        self.run_isolated(r'''
+            async def main() -> None:
+                try:
+                    output: str = await TerminalTool.command("printf 'first%080000dlast' 1")
+                    assert output.startswith("first") and output.endswith("1last")
+                    assert "characters omitted" in output and len(output) < TerminalTool.output_limit + 100
+                    assert await TerminalTool.command("printf next") == "next"
+                    with patch.object(TerminalTool, "timeout", .15):
+                        try:
+                            await TerminalTool.command("yes verbose")
+                        except TimeoutError:
+                            pass
+                        else:
+                            raise AssertionError("continuous output ignored timeout")
+                    assert TerminalTool.process is None
+                    assert await TerminalTool.command("printf fresh") == "fresh"
+                finally:
+                    await TerminalTool.close()
+            asyncio.run(main())
+        ''')
