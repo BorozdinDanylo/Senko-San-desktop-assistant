@@ -34,7 +34,7 @@ _MINUTES: tuple[str, ...] = (
     "десять", "одинадцять", "дванадцять", "тринадцять", "чотирнадцять", "п’ятнадцять",
     "шістнадцять", "сімнадцять", "вісімнадцять", "дев’ятнадцять",
 )
-_TENS: tuple[str, ...] = ("", "", "двадцять", "тридцять", "сорок", "п’ятдесят")
+_TENS: tuple[str, ...] = ("", "", "двадцять", "тридцять", "сорок", "п’ятдесят", "шістдесят", "сімдесят", "вісімдесят", "дев’яносто")
 
 
 def spoken_clock(hour: int, minute: int) -> str:
@@ -51,3 +51,45 @@ def spoken_clock(hour: int, minute: int) -> str:
         elif 2 <= ones <= 4:
             unit = "хвилини"
     return f"{_HOURS[hour]} година {count} {unit}"
+
+
+_CARDINALS: tuple[str, ...] = ("нуль", "один", "два", *_MINUTES[3:])
+_HUNDREDS: tuple[str, ...] = (
+    "", "сто", "двісті", "триста", "чотириста", "п’ятсот", "шістсот", "сімсот", "вісімсот", "дев’ятсот",
+)
+_SCALES: tuple[tuple[str, str, str], ...] = (
+    ("", "", ""), ("тисяча", "тисячі", "тисяч"), ("мільйон", "мільйони", "мільйонів"),
+    ("мільярд", "мільярди", "мільярдів"),
+)
+
+
+def spoken_number(value: str) -> str:
+    """Read an exact fixed-point calculator result. Spell very long integers digit by digit."""
+    whole: str
+    fraction: str
+    whole, _, fraction = value.lstrip("-").partition(".")
+    words: list[str] = ["мінус"] if value.startswith("-") else []
+    if len(whole) > len(_SCALES) * 3 or whole == "0":
+        words.extend(_CARDINALS[int(digit)] for digit in whole)
+    else:
+        number: int = int(whole)
+        scale: int
+        for scale in reversed(range(len(_SCALES))):
+            group: int = number // 1000 ** scale % 1000
+            if not group:
+                continue
+            if group >= 100:
+                words.append(_HUNDREDS[group // 100])
+            last: int = group % 100
+            if last >= 20:
+                words.append(_TENS[last // 10])
+                last %= 10
+            if last:
+                words.append((_MINUTES if scale == 1 else _CARDINALS)[last])
+            if scale:
+                form: int = 0 if last == 1 else 1 if 2 <= last <= 4 else 2
+                words.append(_SCALES[scale][form])
+    if fraction:
+        words.append("кома")
+        words.extend(_CARDINALS[int(digit)] for digit in fraction)
+    return " ".join(words)

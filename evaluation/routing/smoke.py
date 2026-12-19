@@ -1,5 +1,6 @@
 """Exercise the local Speaker loop with disposable state and a read-only policy."""
 import asyncio
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -49,6 +50,9 @@ async def run(root: Path) -> None:
                 print([(i.get("name"), i.get("content", i.get("output"))) for i in items])
                 if tool != "time_now":
                     assert any(i.get("name") == tool for i in items)
+                    outputs: list[str] = [i["output"] for i in items if i.get("type") == "function_call_output"]
+                    assert outputs and json.loads(json.loads(outputs[0])["result"])["text"] == "apple\n", items
+                    assert "apple" in items[-1]["content"] and "pear" not in items[-1]["content"], items
                 assert items[-1].get("role") == "assistant"
                 assert "<think>" not in str(items)
         finally:

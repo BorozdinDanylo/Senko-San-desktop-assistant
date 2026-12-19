@@ -216,17 +216,19 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         self.service.account.send.assert_not_awaited()
 
     async def test_overdue_reminder_reaches_owner_once(self) -> None:
+        from datetime import UTC, datetime, timedelta
         from core.scheduler import Scheduler
 
         self.service.config.bot_enabled = True
         scheduler: Scheduler = Scheduler(self.root / "scheduler")
         self.addCleanup(scheduler.close)
-        policy: Policy = Policy(Source.TEXT, "постав будильник", self.memory)
+        deadline: datetime = (datetime.now(UTC) + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+        policy: Policy = Policy(Source.TEXT, "Постав будильник на 10:00 UTC.", self.memory)
         with patch.object(Scheduler, "current", scheduler):
             result: Any = await policy.execute(call("time_create_alarm", text="test",
-                at="2001-01-01T10:00:00+00:00", zone="UTC", repeat=None))
+                at=deadline.isoformat(), zone="UTC", repeat=None))
         self.assertTrue(json.loads(result["output"])["success"])
-        scheduler.prepare_due(1700000000)
+        scheduler.prepare_due(deadline.timestamp() + 86400)
         scheduler.deliver()
         self.assertTrue(Queues.text_analiz.empty())
         await scheduler.notify_owner()

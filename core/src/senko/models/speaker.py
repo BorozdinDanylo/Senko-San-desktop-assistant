@@ -223,16 +223,15 @@ class Speaker:
     async def respond(self) -> None:
         """Let queued input revise the plan after the current tool has finished."""
         generation: int = NewMessage.generation
-        if self.policy and self.policy.clock:
-            answer: str = await self.policy.current_time(spoken=not ModeState.silent)
-            await self.update_content("assistant", answer)
-            if generation == NewMessage.generation and Queues.text_analiz.empty():
-                await self.notice(answer)
-            await self.finish_chunk()
-            return
-
         round_index: int
         for round_index in range(MAX_TOOL_ROUNDS):
+            if self.policy:
+                answer: str = await self.policy.direct_answer(spoken=not ModeState.silent)
+                if answer:
+                    await self.update_content("assistant", answer)
+                    if generation == NewMessage.generation and Queues.text_analiz.empty():
+                        await self.notice(answer)
+                    break
             trace: meter.Trace | None = meter.current.get()
             if trace:
                 trace.round = round_index
@@ -300,8 +299,10 @@ class Speaker:
         ModeState.set_work("generating")
         source: list[ResponseInputItemParam]
         estimate: int
+        mandatory: str = self.policy.required if self.policy and not self.policy.seen else ""
         if local and self.policy:
-            source = self.history.local_request(self.policy.schemas, self.memory.context, local.context)
+            schemas = [s for s in self.policy.schemas if not mandatory or s["name"] == mandatory]
+            source = self.history.local_request(schemas, self.memory.context, local.context)
             estimate = 0
         elif isinstance(self.history, History):
             source, estimate = self.history.request(schemas, self.memory.context, len(self.vision_outputs))
@@ -349,14 +350,13 @@ class Speaker:
             async with asyncio.timeout(local.timeout if local else RESPONSE_TIMEOUT_SECONDS):
                 params: dict[str, Any]
                 client: AsyncOpenAI
-                mandatory: str = self.policy.required if self.policy and not self.policy.seen else ""
                 if local and self.policy:
                     client = local.client
-                    params = dict(model=local.model, tools=self.policy.schemas, extra_body=OFF,
+                    params = dict(model=local.model, tools=schemas, extra_body=OFF,
                                   temperature=0, max_output_tokens=512)
                     if mandatory:
-                        params["tools"] = [s for s in self.policy.schemas if s["name"] == self.policy.required]
-                        messages[0]["content"] += f"\nFirst call {self.policy.required}. No answer before its result."
+                        params["tool_choice"] = "required"
+                        messages[0]["content"] += self.policy.instruction()
                 else:
                     client = self.client
                     meter.begin("dialogue", SENKO_MODEL_NAME, inputs=estimate,

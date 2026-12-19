@@ -6,7 +6,6 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from decimal import Decimal
 from contextvars import Token
-from core.scheduler import owner_reminder
 import fcntl
 import json
 import operator
@@ -21,10 +20,15 @@ from openai.types.responses.response_input_param import FunctionCallOutput
 from pydantic import TypeAdapter
 
 from core import meter
+from core.clock import owner_now
 from core.memory.service import MemoryService
 from core.routing import CLOCK, ZONES, Source
+from core.scheduler import owner_reminder
 from senko_protocol.path import BASE_DIR
 from tools.file_system import _read, _replace
+from tools.local_intent import (
+    UNCONFIRMED, calendar_hint, check_schedule, confirmed_action, missing_details, request_body, requested_write, simple_expression,
+)
 from tools.types.tool import Tool
 
 TODO: Path = Path("/home/Senka/todo.md")
@@ -118,19 +122,34 @@ class Policy:
         self.required: str = ""
         self.silent: bool = False
         self.clock: re.Match[str] | None = None
+        self.expression: str | None = None
+        self.requested_change: str = ""
+        self.feedback: str = ""
+        self.requested_at: datetime = owner_now()
         self.schemas: list[dict[str, Any]] = []
         self.methods: dict[str, Callable[..., Awaitable[str]]] = {}
         if source not in {Source.VOICE, Source.TEXT, Source.BOT}:
             return
 
         level: str = os.getenv("SENKO_LOCAL_TOOLS", "none")
-        write: bool = level == "write"
+        write: bool = level == "write" and not re.match(
+            r"(?:не|ніколи не|переклади|поясни|процитуй|наведи приклад|як би)\b", request_body(text),
+        )
         names: set[str] = {"time_now", "calculate", "skill_load"}
         query: str = text.casefold()
         self.clock = CLOCK.fullmatch(query.strip())
+        self.expression = simple_expression(text)
+        self.requested_change = requested_write(text)
+        if self.requested_change:
+            if not write:
+                self.feedback = "Локальний запис вимкнено. Я нічого не змінила."
+                return
+            if missing_details(text):
+                self.feedback = "Уточни, будь ласка, що саме потрібно зробити."
+                return
         if self.clock or re.search("котра (?:зараз )?година|яка зараз дата|скільки зараз часу|який зараз час", query):
             self.required = "time_now"
-        elif re.search(r"\d+\s*(?:[+*/-]|помножити|поділити|плюс|мінус)\s*(?:на )?\d+", query):
+        elif self.expression or re.search(r"\d+\s*(?:[+*/-]|помножити|поділити|плюс|мінус)\s*(?:на )?\d+", query):
             self.required = "calculate"
         if level not in {"read", "write"}:
             if self.required:
@@ -173,20 +192,59 @@ class Policy:
         if write and os.getenv("SENKO_CODEX_ROOT") and re.search("codex|кодекс|знайди|пошукай", query):
             names.add("delegate")
 
+        if self.requested_change:
+            if self.requested_change not in names:
+                self.feedback = "Не змогла визначити дозволену дію. Уточни, будь ласка, запит."
+                return
+            self.required = self.requested_change
+
         method: Callable[..., Awaitable[str]]
         for method in (calculate, skill_load, self.todo_create, self.todo_update, self.todo_complete,
                        self.todo_list, self.memory_search, self.memory_read, self.memory_create, self.memory_update,
                        self.memory_delete, self.delegate):
             if method.__name__ in names:
                 self.methods[method.__name__] = method
+                parameters: dict[str, Any] = TypeAdapter(method).json_schema()
+                field: dict[str, Any]
+                for field in parameters["properties"].values():
+                    field.pop("title", None)
+                if method is skill_load:
+                    entries: list[str] = json.loads((SKILLS / "bundled.json").read_text())
+                    parameters["properties"]["name"]["enum"] = [
+                        item.split("/")[0] for item in entries if re.fullmatch(r"[a-z0-9-]+/SKILL\.md", item)
+                    ]
                 self.schemas.append({"type": "function", "name": method.__name__, "description": method.__doc__,
-                                     "parameters": TypeAdapter(method).json_schema()})
+                                     "parameters": parameters})
         schema: dict[str, Any]
         for schema in Tool.tools_shamas:
             if schema["name"] in names:
                 if schema["name"] in {"time_create_timer", "time_create_alarm"}:
                     schema = {**schema, "description": "Schedule an owner reminder for voice or owner bot."}
                 self.schemas.append(schema)
+
+    def instruction(self) -> str:
+        instruction: str = f"\nFirst call {self.required}. No answer before its result."
+        if self.required == "time_create_alarm":
+            instruction += calendar_hint(self.requested_at)
+        if self.required == "memory_create":
+            instruction += " Use a short .md filename and record this as an owner preference or statement."
+        return instruction
+
+    async def direct_answer(self, *, spoken: bool) -> str:
+        if self.feedback:
+            return self.feedback
+        if self.clock:
+            return await self.current_time(spoken=spoken)
+        if self.expression:
+            from senko.phrases import spoken_number
+
+            try:
+                result: str = await calculate(self.expression)
+            except (ArithmeticError, SyntaxError, ValueError):
+                return "Не вдалося обчислити цей вираз."
+            number: str = format(Decimal(result), "f")
+            return f"Результат — {spoken_number(number) if spoken else number}."
+        return ""
 
     async def current_time(self, *, spoken: bool) -> str:
         """Read the exact local wall time without asking a model to reinterpret UTC."""
@@ -203,16 +261,46 @@ class Policy:
         return f"{prefix} {stamp}."
 
     async def execute(self, call: ResponseFunctionToolCall) -> FunctionCallOutput:
+        if not self.requested_change:
+            return await self._execute(call)
+        if self.feedback or call.name != self.requested_change:
+            return FunctionCallOutput(type="function_call_output", call_id=call.call_id,
+                                      output='{"success":false,"error":"Unexpected action, already handled or disabled"}')
+        # A cancelled write may still finish outside the event loop. Never
+        # repeat it or ask the model to guess whether it succeeded on resume.
+        self.feedback = UNCONFIRMED
+        outcome: FunctionCallOutput = await self._execute(call)
+        if isinstance(outcome["output"], str):
+            try:
+                self.feedback = confirmed_action(self.requested_change, outcome["output"])
+            except (TypeError, ValueError, KeyError, AttributeError):
+                # Preserve even a malformed tool result in the paired history.
+                self.feedback = UNCONFIRMED
+        return outcome
+
+    async def _execute(self, call: ResponseFunctionToolCall) -> FunctionCallOutput:
         try:
             name: str = call.name
             schema: dict[str, Any] = next(s for s in self.schemas if s["name"] == name)
             args: dict[str, Any] = json.loads(call.arguments)
             if not isinstance(args, dict) or set(args) != set(schema["parameters"]["properties"]):
                 raise ValueError("Unexpected arguments")
+            # llama-server may serialize optional null arguments as an empty
+            # string. Only normalize fields whose empty value means absent.
+            if name in {"time_create_timer", "time_create_alarm", "time_update"}:
+                field: str
+                for field in ("zone", "repeat", "repeat_seconds"):
+                    if args.get(field) == "":
+                        args[field] = None
+                call = call.model_copy(update={"arguments": json.dumps(args, ensure_ascii=False)})
+            if name in {"todo_create", "todo_update"} and args.get("deadline") == "":
+                args["deadline"] = None
             key: str = name + json.dumps(args, sort_keys=True)
             if key in self.seen or len(self.seen) >= 8:
                 raise ValueError("Already attempted")
             self.seen.add(key)
+            if self.requested_change == name and name in {"time_create_timer", "time_create_alarm"}:
+                check_schedule(self.text, name, args, self.requested_at)
             if name in self.methods:
                 result: str = await TypeAdapter(self.methods[name]).validate_python(args, strict=True)
             else:
@@ -224,7 +312,7 @@ class Policy:
                     return await Tool.execute(call, allowed=frozenset({name}))
                 finally:
                     owner_reminder.reset(token)
-            output: str = json.dumps({"success": True, "result": result}, ensure_ascii=False)
+            output: str = json.dumps({"success": True, "result": result}, ensure_ascii=False, separators=(",", ":"))
         except Exception as error:
             output = json.dumps({"success": False, "error": type(error).__name__})
         return FunctionCallOutput(type="function_call_output", call_id=call.call_id, output=output)
@@ -267,6 +355,8 @@ class Policy:
 
     async def memory_create(self, name: str, text: str) -> str:
         """Create a new .md note and return SHA-256."""
+        if re.fullmatch(r"[\w-]{1,120}", name):
+            name += ".md"
         return await self.change(name, text, None)
 
     async def memory_update(self, name: str, text: str, revision: str) -> str:

@@ -38,6 +38,21 @@ def get_text_from_history_part(history_part: list[ResponseInputParam]) -> str:
     return json.dumps(history_part, ensure_ascii=False)
 
 
+def local_result(output: str) -> str:
+    """Keep long tool output legible and clearly incomplete in the Qwen view."""
+    if len(output) <= 1200:
+        return output
+    width: int = 720
+    while True:
+        preview: str = json.dumps({
+            "abridged": True, "original_chars": len(output),
+            "start": output[:width], "end": output[-(width // 2):],
+        }, ensure_ascii=False, separators=(",", ":"))
+        if len(preview) <= 1200:
+            return preview
+        width //= 2
+
+
 class History:
     def __init__(self) -> None:
         self._history: list[ResponseInputParam] = [self.create_first_chunk(is_program_starting=True)]
@@ -241,7 +256,7 @@ class History:
                 elif not current and item.get("type") == "function_call":
                     block.append(item)
                 elif not current and item.get("type") == "function_call_output" and isinstance(item["output"], str):
-                    block.append({**item, "output": item["output"][:1200]})
+                    block.append({**item, "output": local_result(item["output"])})
             if not block:
                 continue
             budget -= tokens(block)
@@ -251,9 +266,10 @@ class History:
                 break
             if not current:
                 current = block
-                if references and tokens(references[:600]) < budget:
+                reference_cost: int = tokens(references[:600]) if references else 0
+                if references and reference_cost < budget:
                     previous.append(EasyInputMessageParam(type="message", role="user", content=references[:600]))
-                    budget -= tokens(references[:600])
+                    budget -= reference_cost
             else:
                 previous = block + previous
         return [EasyInputMessageParam(type="message", role="system", content=prompt), *previous, *current]
