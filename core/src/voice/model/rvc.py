@@ -22,7 +22,7 @@ class RvcWorker:
                            "--symlink", "usr/lib", "/lib64"]
         path: Path
         for path in (Path("/usr"), Path("/etc"), Path("/sys"), lab / "env", python.resolve().parents[1], script,
-                     source / "deps", source / "applio", source / "2.zip", source / "config.json",
+                     script.with_name("rvc_filters.py"), source / "deps", source / "applio", source / "2.zip", source / "config.json",
                      source / "rmvpe.pt", source / "pytorch_model.bin"):
             args.extend(["--ro-bind", str(path), str(path)])
         args.extend(["--chdir", str(source), str(python), str(script)])

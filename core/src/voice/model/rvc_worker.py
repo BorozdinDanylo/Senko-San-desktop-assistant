@@ -7,6 +7,8 @@ import sys
 from typing import Any, BinaryIO
 from zipfile import ZipFile
 
+from rvc_filters import envelope as smooth_envelope
+
 import faiss
 import librosa
 import numpy as np
@@ -26,10 +28,10 @@ def level(x: np.ndarray) -> np.ndarray:
 
 
 def soften(x: np.ndarray) -> np.ndarray:
-    db: np.ndarray = 10 * np.log10(gaussian_filter1d(x*x, 600) + 1e-10)
+    db: np.ndarray = 10 * np.log10(smooth_envelope(x*x, 600) + 1e-10)
     gain: np.ndarray = np.clip((-19-db)*.47, -5, 2) * np.clip((db+52)/18, 0, 1)
     bright: np.ndarray = sosfiltfilt(butter(2, 2600, fs=RATE, btype="high", output="sos"), x)
-    energy: np.ndarray = 10 * np.log10(gaussian_filter1d(bright*bright, 312) + 1e-10)
+    energy: np.ndarray = 10 * np.log10(smooth_envelope(bright*bright, 312) + 1e-10)
     harsh: np.ndarray = np.clip((energy+35)/15, 0, 1)
     return level((x - bright*(.10 + .28*harsh)) * 10**(gain/20))
 
@@ -56,7 +58,7 @@ def smooth(x: np.ndarray) -> np.ndarray:
 
 
 def clean(x: np.ndarray) -> np.ndarray:
-    db: np.ndarray = 10*np.log10(gaussian_filter1d(x*x, 72) + 1e-12)
+    db: np.ndarray = 10*np.log10(smooth_envelope(x*x, 72) + 1e-12)
     envelope: np.ndarray = maximum_filter1d(db, 337)
     z: np.ndarray = stft(x, RATE, nperseg=768, noverlap=672)[2]
     # Estimate noise from actual pauses instead of the demo's fixed timestamps.
@@ -67,7 +69,7 @@ def clean(x: np.ndarray) -> np.ndarray:
         gain: np.ndarray = gaussian_filter(np.maximum(.4, 1 - 1.6*noise/(gaussian_filter(power, (1, 1))+1e-14)),
                                            (1.3, 1.8))
         x = istft(z*gain, RATE, nperseg=768, noverlap=672)[1][:len(x)]
-    x *= 10**(-gaussian_filter1d(np.clip((-envelope-49)*1.25, 0, 20), 120)/20)
+    x *= 10**(-smooth_envelope(np.clip((-envelope-49)*1.25, 0, 20), 120)/20)
     x[:480] *= np.linspace(0, 1, 480)
     x[-480:] *= np.linspace(1, 0, 480)
     return x

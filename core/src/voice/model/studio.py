@@ -1,5 +1,6 @@
 """Offline VoiceStudio process and prepared OmniVoice profile."""
 import asyncio
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Iterator
 from contextlib import aclosing, suppress
 import hashlib
@@ -46,6 +47,7 @@ class VoiceStudio:
         self.directory: TemporaryDirectory[str] | None = None
         self.ready: bool = False
         self.profile: str = ""
+        self.recent: OrderedDict[tuple[str, str], bytes] = OrderedDict()
         self.lock: asyncio.Lock = asyncio.Lock()
 
     async def launch(self) -> httpx.AsyncClient:
@@ -118,6 +120,7 @@ class VoiceStudio:
 
     async def close(self) -> None:
         async with self.lock:
+            self.recent.clear()
             if self.rvc:
                 await self.rvc.close()
             if self.http:
@@ -215,12 +218,22 @@ class VoiceStudio:
 
     async def stream(self, text: str, *, cold: bool = False, buffered: bool = False) -> AsyncIterator[bytes]:
         if self.rvc:
-            # Pitch and noise estimates need a whole phrase, never arbitrary HTTP chunks.
-            audio: bytearray = bytearray()
-            async with aclosing(self._pcm(text, cold=cold, buffered=True)) as raw:
-                async for chunk in raw:
-                    audio.extend(chunk)
-            converted: bytes = await self.rvc.convert(bytes(audio))
+            # Only seeded RVC phrases are reusable. Keep at most 2 MiB in RAM
+            # for this active profile, and never cache partial conversions.
+            key: tuple[str, str] = (self.profile, text)
+            converted: bytes | None = self.recent.get(key) if self.ready and not cold else None
+            if converted is None:
+                audio: bytearray = bytearray()
+                async with aclosing(self._pcm(text, cold=cold, buffered=True)) as raw:
+                    async for chunk in raw:
+                        audio.extend(chunk)
+                converted = await self.rvc.convert(bytes(audio))
+                if self.ready and not cold and len(text) <= 100 and len(converted) <= 256 * 1024:
+                    self.recent[key] = converted
+                    if len(self.recent) > 8:
+                        self.recent.popitem(last=False)
+            else:
+                self.recent.move_to_end(key)
             for start in range(0, len(converted), BLOCK_BYTES):
                 yield converted[start:start + BLOCK_BYTES]
             return

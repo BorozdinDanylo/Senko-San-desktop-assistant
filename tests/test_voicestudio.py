@@ -64,6 +64,31 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
                 with wave.open(BytesIO(await studio.wav("Тест"))) as reader:
                     self.assertEqual(reader.readframes(5100), converted)
 
+    async def test_only_complete_seeded_phrases_are_reused_within_one_session(self) -> None:
+        Path(os.environ["SENKO_VS_RUNTIME_DIR"], "clean-rvc").touch()
+        studio: VoiceStudio = VoiceStudio()
+        studio.ready = True
+        studio.profile = "profile"
+
+        async def pcm(*args: Any, **kwargs: Any) -> AsyncIterator[bytes]:
+            yield b"abcd"
+
+        with patch.object(studio, "_pcm", pcm), patch.object(
+            RvcWorker, "convert", AsyncMock(return_value=b"1234"),
+        ) as convert:
+            first: bytes = await studio.wav("Привіт!")
+            self.assertEqual(await studio.wav("Привіт!"), first)
+            convert.assert_awaited_once()
+            studio.profile = "different"
+            await studio.wav("Привіт!")
+            self.assertEqual(convert.await_count, 2)
+            index: int
+            for index in range(10):
+                await studio.wav(str(index))
+            self.assertEqual(len(studio.recent), 8)
+            await studio.close()
+            self.assertFalse(studio.recent)
+
     async def test_cancel_discards_rvc_pipe(self) -> None:
         worker: RvcWorker = RvcWorker(Path("."))
         process: Any = AsyncMock()
