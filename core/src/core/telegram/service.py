@@ -46,6 +46,15 @@ class TelegramService:
         return result
 
     async def dispatch(self, batch: Batch) -> None:
+        # Metadata fetches can complete out of order. A notice already claimed
+        # before a restart must neither repeat nor start another message's timer.
+        batch = sorted(batch, key=lambda entry: (entry[1]["received_at"], entry[1]["message_id"]))
+        claimed: set[int] = {key for key, row in batch if self.inbox.outcome(row, "notice") is not None}
+        if claimed:
+            self.inbox.acknowledge_batch(list(claimed), 1)
+            batch = [(key, row) for key, row in batch if key not in claimed]
+        if not batch:
+            return
         first: dict[str, Any] = batch[0][1]
         if first["chat_type"] != "channel":
             if time() < first["received_at"] + first["delay"] or not self.account.ready:
@@ -132,9 +141,7 @@ class TelegramService:
                 chat: int
                 batch: Batch
                 for chat, batch in batches.items():
-                    # Sender lookups may have finished out of receipt order.
-                    batch.sort(key=lambda entry: (entry[1]["received_at"], entry[1]["message_id"]))
-                    first: dict[str, Any] = batch[0][1]
+                    first: dict[str, Any] = min(batch, key=lambda entry: entry[1]["received_at"])[1]
                     if chat not in checking and time() >= first["received_at"] + first["delay"]:
                         checking.add(chat)
                         tasks.create_task(check(chat, batch))

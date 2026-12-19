@@ -539,3 +539,55 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             generate.assert_not_awaited()
         self.assertEqual(await asyncio.wait_for(task, 1), "done")
+
+    async def test_old_notice_surviving_restart_cannot_advance_new_receipt(self) -> None:
+        later: dict[str, Any] = dict(self.row, message_id=5, received_at=120, text="new")
+        self.inbox.add("account", "1:2:4", self.row)
+        self.inbox.add("account", "1:2:5", later)
+        self.assertTrue(self.inbox.claim([self.row], "notice"))
+        with patch("core.telegram.service.time", return_value=300):
+            await TelegramService.dispatch(self.service, [(k, r) for k, _, r in self.inbox.pending()])
+        self.assertTrue(Queues.account.empty())
+        self.assertEqual(self.inbox.pending(), [(2, "account", later)])
+        with patch("core.telegram.service.time", return_value=420):
+            await TelegramService.dispatch(self.service, [(k, r) for k, _, r in self.inbox.pending()])
+        self.assertEqual(Queues.account.get_nowait().payload["messages"], [later])
+        self.assertEqual(self.inbox.outcome(self.row, "notice"), (None,))
+
+    async def test_sender_lookup_order_does_not_change_window_or_message_order(self) -> None:
+        later: dict[str, Any] = dict(self.row, message_id=5, received_at=120)
+        last: dict[str, Any] = dict(self.row, message_id=6, received_at=120)
+        with patch("core.telegram.service.time", return_value=300):
+            await TelegramService.dispatch(self.service, [(1, last), (2, later), (3, self.row)])
+        self.assertEqual(Queues.account.get_nowait().payload["messages"], [self.row, later, last])
+        self.assertTrue(Queues.account.empty())
+
+    async def test_large_burst_keeps_every_message_in_one_local_request(self) -> None:
+        from core.components.window import tokens
+
+        rows: list[dict[str, Any]] = [
+            dict(self.row, message_id=n + 4, text=f"крок {n}", received_at=n) for n in range(150)
+        ]
+        batch: dict[str, Any] = dict(self.row, messages=rows)
+        decision: str = json.dumps(dict(notice="", observation="", matches_task=False))
+        create: AsyncMock = AsyncMock(return_value=SimpleNamespace(choices=[
+            SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")]))
+        with patch.object(self.local.client.chat.completions, "create", create):
+            await process(self.local, self.memory, Delivery(batch, meter.Trace("account"), lambda _: None))
+        create.assert_awaited_once()
+        data: dict[str, Any] = json.loads(create.call_args.kwargs["messages"][-1]["content"])
+        self.assertEqual(data["messages"], [entry["text"] for entry in rows])
+        self.assertEqual(data["sender_id"], self.row["sender_id"])
+        self.assertLessEqual(tokens(data), self.local.context // 3)
+
+    def test_large_group_burst_keeps_sender_id_on_each_text(self) -> None:
+        from core.telegram.local import assessment_input
+
+        rows: list[dict[str, Any]] = [dict(sender_id=n % 2 + 3, text=f"м{n}") for n in range(100)]
+        content: str
+        complete: bool
+        content, complete = assessment_input({"chat": 2, "messages": rows}, 1365)
+        data: dict[str, Any] = json.loads(content)
+        self.assertFalse(complete)
+        self.assertEqual(data["message_fields"], ["sender_id", "text"])
+        self.assertEqual(data["messages"], [[entry["sender_id"], entry["text"]] for entry in rows])

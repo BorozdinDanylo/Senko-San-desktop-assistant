@@ -741,7 +741,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         from core import meter
         from core.telegram.triage import Delivery, assess
 
-        delivery: Delivery = Delivery({"message_id": 1, "chat_id": 77, "sender_id": 99, "text": "Decision?"},
+        delivery: Delivery = Delivery({"owner_id": 42, "message_id": 1, "chat_id": 77, "sender_id": 99, "text": "Decision?"},
                                       meter.Trace("account"), Mock())
         meter.activate(delivery.trace)
         memory: Any = SimpleNamespace(root=Path(self.directory.name), search=AsyncMock(return_value=[]))
@@ -775,6 +775,63 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tools.execute.await_count, 1)
         self.assertEqual(send.await_count, 1)
 
+    def test_conflicting_claim_does_not_consume_a_new_message(self) -> None:
+        first: dict[str, int] = {"owner_id": 42, "chat_id": 77, "message_id": 1}
+        second: dict[str, int] = dict(first, message_id=2)
+        inbox: TelegramInbox = self.service.inbox
+        self.assertTrue(inbox.claim([first], "notice"))
+        self.assertFalse(inbox.claim([second, first], "notice"))
+        self.assertFalse(inbox.claim([first, second], "notice"))
+        self.assertEqual(inbox.outcome(first, "notice"), (None,))
+        self.assertIsNone(inbox.outcome(second, "notice"))
+        self.assertTrue(inbox.claim([second], "notice"))
+
+    async def test_unconfirmed_api_notice_is_not_replayed_after_reopening_inbox(self) -> None:
+        from core import meter
+        from core.telegram.triage import Delivery
+
+        first: dict[str, int] = {"owner_id": 42, "chat_id": 77, "message_id": 1}
+        rows: list[dict[str, int]] = [first, dict(first, message_id=2)]
+        delivery: Delivery = Delivery(dict(first, messages=rows), meter.Trace("account"), Mock())
+        self.enterContext(patch.object(TelegramService, "current", self.service))
+        send: AsyncMock = self.enterContext(patch.object(self.service.bot, "send", side_effect=TimeoutError))
+        with self.assertRaises(TimeoutError):
+            await delivery.notify(rows, "Потрібне рішення.")
+        self.assertTrue(delivery.acted)
+        recovered: TelegramInbox = TelegramInbox(self.config.directory / "inbox.sqlite3")
+        self.addCleanup(recovered.close)
+        with patch.object(self.service, "inbox", recovered):
+            await delivery.notify(rows, "Потрібне рішення.")
+        self.assertEqual([recovered.outcome(row, "notice") for row in rows], [(None,), (None,)])
+        send.assert_awaited_once()
+
+    async def test_interrupted_api_reply_cannot_repeat_an_external_action(self) -> None:
+        from core import meter
+        from core.telegram.triage import Delivery, assess
+
+        row: dict[str, Any] = {"owner_id": 42, "chat_id": 77, "message_id": 1, "sender_id": 99, "text": "Confirm?"}
+        delivery: Delivery = Delivery(dict(row, messages=[row, dict(row, message_id=2)]), meter.Trace("account"), Mock())
+        meter.activate(delivery.trace)
+        memory: Any = SimpleNamespace(root=Path(self.directory.name), search=AsyncMock(return_value=[]))
+        history: Any = SimpleNamespace(type="function_call", call_id="abc", name="telegramaccount_get_history",
+                                       arguments='{"chat_id":77}')
+        reply: Any = SimpleNamespace(type="function_call", call_id="def", name="telegramaccount_send_message",
+                                     arguments='{"chat_id":77,"text":"ok"}')
+        create: AsyncMock = AsyncMock(return_value=SimpleNamespace(status="completed", output=[history, reply]))
+        client: Any = SimpleNamespace(responses=SimpleNamespace(create=create))
+        success: dict[str, str] = {"output": '{"success":true}'}
+        tools: Any = SimpleNamespace(tools_shamas=[], execute=AsyncMock(side_effect=[success, TimeoutError, success]))
+        self.enterContext(patch.dict("sys.modules", {"tools": SimpleNamespace(Tool=tools)}))
+        self.enterContext(patch.object(TelegramService, "current", self.service))
+        self.enterContext(patch.dict(os.environ, SENKO_HYBRID="0", SENKO_MCP_RULES='{"77":{"reply":"confirm"}}'))
+        with self.assertRaises(TimeoutError):
+            await assess(client, memory, delivery)
+        self.assertTrue(delivery.acted)
+        self.assertEqual(self.service.inbox.outcome(row, "reply"), (None,))
+        self.assertEqual(self.service.inbox.outcome(dict(row, message_id=2), "reply"), (None,))
+        with self.assertRaisesRegex(ValueError, "prior Telegram reply"):
+            await assess(client, memory, delivery)
+        self.assertEqual([entry.args[0] for entry in tools.execute.await_args_list], [history, reply, history])
 
 if __name__ == "__main__":
     unittest.main()

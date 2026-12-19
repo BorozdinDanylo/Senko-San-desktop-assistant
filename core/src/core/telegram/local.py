@@ -6,14 +6,12 @@ import os
 from pathlib import Path
 import re
 from typing import Any
-from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
 
 from core import meter
 from core.clock import owner_now
 from core.components.mode import ModeState
-from core.components.queues import Queues
 from core.components.window import tokens
 from core.memory.service import MemoryService
 from core.routing import OFF, Qwen
@@ -21,7 +19,6 @@ from core.telegram import notes
 from core.telegram.rules import Rule, rule
 from core.telegram.service import TelegramService
 from core.telegram.triage import Delivery, POLICY, bounded
-from senko_protocol.enum import RuntimeMode
 from tools.local import todo
 
 
@@ -57,23 +54,40 @@ async def reply(service: TelegramService, row: dict[str, Any], scope: Rule) -> N
 def assessment_input(content: dict[str, Any], limit: int) -> tuple[str, bool]:
     """Preserve the latest follow-up even when the first message fills the context."""
     data: dict[str, Any] = dict(content)
-    if tokens(data) > limit:
-        data.pop("references", None)
-        data.pop("notes", None)
+    if tokens(data) <= limit:
+        return json.dumps(data, ensure_ascii=False), True
+    data.pop("references", None)
+    data.pop("notes", None)
     if tokens(data) <= limit:
         return json.dumps(data, ensure_ascii=False), True
 
     data["abridged"] = True
     messages: list[dict[str, Any]] = content["messages"]
-    width: int = max(1, limit * 4 // len(messages))
+    # Repeated sender metadata alone can overflow the window in a burst.
+    # Preserve the order and separate message boundaries in a compact form.
+    minimum: list[dict[str, Any]] = [{"sender_id": row["sender_id"], "text": ""} for row in messages]
+    compact: bool = tokens(minimum) > limit // 2
+    single: bool = all(row["sender_id"] == messages[0]["sender_id"] for row in messages)
+    if compact:
+        if single:
+            data["sender_id"] = messages[0]["sender_id"]
+        else:
+            data["message_fields"] = ["sender_id", "text"]
+
+    width: int = max(1, max(len(row["text"]) for row in messages))
     while width:
-        data["messages"] = [
-            {"sender_id": entry["sender_id"], "text": entry["text"] if len(entry["text"]) <= width
-             else entry["text"][:width] + "…"} for entry in messages
-        ]
+        texts: list[str] = [row["text"] if len(row["text"]) <= width else row["text"][:width] + "…"
+                            for row in messages]
+        if compact:
+            data["messages"] = texts if single else [
+                [row["sender_id"], text] for row, text in zip(messages, texts, strict=True)
+            ]
+        else:
+            data["messages"] = [{"sender_id": row["sender_id"], "text": text}
+                                for row, text in zip(messages, texts, strict=True)]
         if tokens(data) <= limit:
             return json.dumps(data, ensure_ascii=False), False
-        width //= 2
+        width = min(width // 2, max(1, limit * 4 // len(messages)))
     raise ValueError("Too many unread messages for one local assessment")
 
 
@@ -165,15 +179,8 @@ async def process(local: Qwen, memory: MemoryService, delivery: Delivery) -> Non
                 await reply(service, row, scope)
     if not notice and any(s.notify for s in scopes):
         notice = f"Нове повідомлення від {row.get('sender_name') or row.get('chat_title')}."
-    if notice and service.inbox.claim(rows, "notice"):
-        delivery.acted = True
-        result: object
-        if ModeState.mode == RuntimeMode.ACTIVE:
-            result = uuid4().hex
-            await Queues.tts_queue.put((str(result), notice))
-        else:
-            result = await service.bot.send(notice, None)
-        service.inbox.confirm(rows, "notice", result)
+    if notice:
+        await delivery.notify(rows, notice)
 
 
 async def review(client: Any, task_id: str, marker: str) -> None:

@@ -82,15 +82,19 @@ class TelegramInbox:
 
     def claim(self, rows: list[dict[str, Any]], kind: str) -> bool:
         """Reserve before sending. Ambiguous outcomes require reconciliation, never blind replay."""
-        with self.db:
-            row: dict[str, Any]
-            fresh: bool = True
-            for row in rows:
-                inserted: int = self.db.execute(
-                    "INSERT OR IGNORE INTO actions VALUES('account',?,?,?,?,NULL)",
-                    (row["owner_id"], row["chat_id"], row["message_id"], kind)).rowcount
-                fresh = fresh and bool(inserted)
-            return fresh
+        if not rows:
+            return False
+        try:
+            with self.db:
+                self.db.executemany(
+                    "INSERT INTO actions VALUES('account',?,?,?,?,NULL)",
+                    [(row["owner_id"], row["chat_id"], row["message_id"], kind) for row in rows],
+                )
+        except sqlite3.IntegrityError:
+            # Roll the whole batch back. A collision must not reserve the
+            # remaining fresh messages for a delivery that will never happen.
+            return False
+        return True
 
     def confirm(self, rows: list[dict[str, Any]], kind: str, result: object) -> None:
         with self.db:
