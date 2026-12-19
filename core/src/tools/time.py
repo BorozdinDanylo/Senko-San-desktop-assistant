@@ -8,7 +8,8 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
-from core.scheduler import Scheduler, default_timezone, local_datetime
+from core.clock import default_timezone
+from core.scheduler import Scheduler, local_datetime
 from tools.types.tool import Tool
 
 

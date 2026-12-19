@@ -15,17 +15,12 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from core.clock import default_timezone
 from core.meter import Trace
 from core.components.incoming import IncomingMessage, submit_incoming
 
 
 owner_reminder: ContextVar[bool] = ContextVar("owner_reminder", default=False)
-
-
-def default_timezone() -> str:
-    configured: str = os.getenv("SENKO_TIMEZONE", "").strip() or "Europe/Berlin"
-    ZoneInfo(configured)
-    return configured
 
 
 def local_datetime(value: datetime, zone: ZoneInfo) -> datetime:

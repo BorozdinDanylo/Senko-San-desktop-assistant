@@ -1,6 +1,5 @@
 """Isolated correspondence processing. Actions use transport identities and fixed owner grants."""
 from dataclasses import asdict
-from datetime import datetime
 import hashlib
 import json
 import os
@@ -8,17 +7,16 @@ from pathlib import Path
 import re
 from typing import Any
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict
 
 from core import meter
+from core.clock import owner_now
 from core.components.mode import ModeState
 from core.components.queues import Queues
 from core.components.window import tokens
 from core.memory.service import MemoryService
 from core.routing import OFF, Qwen
-from core.scheduler import default_timezone
 from core.telegram import notes
 from core.telegram.rules import Rule, rule
 from core.telegram.service import TelegramService
@@ -105,7 +103,7 @@ async def process(local: Qwen, memory: MemoryService, delivery: Delivery) -> Non
     matches = [match for match in matches if Path(match.get("path", "")).parent.name not in
                {"telegram-chats", "telegram-style"} or Path(match["path"]).stem == str(chat)]
     content: dict[str, Any] = {
-        "chat": chat, "name": row.get("chat_title"), "time": datetime.now(ZoneInfo(default_timezone())).isoformat(),
+        "chat": chat, "name": row.get("chat_title"), "time": owner_now().isoformat(),
         "messages": [{k: entry.get(k) for k in ("sender_id", "sender_name", "sent_at", "text")} for entry in rows],
         "notes": bounded(notes.read_notes(files), 220), "references": bounded(matches, 220),
     }
@@ -199,7 +197,7 @@ async def review(client: Any, task_id: str, marker: str) -> None:
         instructions: str = (POLICY + "Prepare a Ukrainian draft for the owner to review. Respect preparation "
                              "time, flag expired deadlines and missing facts. Do not claim delivery. Task: "
                              + scope.reply + " Template: " + scope.template)
-        prompt: str = bounded({"sent": row.get("sent_at"), "now": datetime.now(ZoneInfo(default_timezone())).isoformat(),
+        prompt: str = bounded({"sent": row.get("sent_at"), "now": owner_now().isoformat(),
                                "text": row["text"]}, 1800)
         meter.activate(meter.Trace("account"))
         meter.begin("telegram_review", SENKO_MODEL_NAME, inputs=2000 + len(instructions), outputs=2048)

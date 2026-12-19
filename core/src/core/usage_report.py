@@ -7,7 +7,7 @@ from statistics import median
 import sys
 from typing import Iterable
 
-from core.meter import database, remaining
+from core.meter import database, remaining, today
 
 
 def report(lines: Iterable[str], day: date, billed: float | None = None) -> None:
@@ -61,5 +61,5 @@ def report(lines: Iterable[str], day: date, billed: float | None = None) -> None
 
 
 if __name__ == "__main__":
-    report([] if sys.stdin.isatty() else sys.stdin, date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else date.today(),
+    report([] if sys.stdin.isatty() else sys.stdin, date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else today(),
            float(sys.argv[2]) if len(sys.argv) > 2 else None)

@@ -94,3 +94,20 @@ class MeterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("endpoint n median p95 (ms) 1 500.0", output.getvalue())
         self.assertIn("30 day EUR forecast 7.5", output.getvalue())
         self.assertIn("minus billing 0.0", output.getvalue())
+
+    def test_owner_midnight_rolls_over_usage_and_latency_on_utc_host(self) -> None:
+        from datetime import date, datetime, timezone
+        from zoneinfo import ZoneInfo
+
+        utc: datetime = datetime(2026, 6, 30, 22, 30, tzinfo=timezone.utc)
+        with patch.dict(os.environ, SENKO_TIMEZONE="", TZ="UTC"), patch("core.clock.datetime") as clock:
+            clock.now.side_effect = lambda zone: utc.astimezone(zone)
+            self.assertEqual(meter.today(), date(2026, 7, 1))
+            clock.now.assert_called_with(ZoneInfo("Europe/Berlin"))
+            meter.mark("stt")
+            meter.begin("dialogue", "gpt-6-luna")
+            with meter.database() as db:
+                self.assertEqual(db.execute("SELECT day FROM calls").fetchone()[0], "2026-07-01")
+                self.assertEqual(db.execute("SELECT day FROM delays").fetchone()[0], "2026-07-01")
+            with patch.dict(os.environ, SENKO_TIMEZONE="UTC"):
+                self.assertEqual(meter.today(), date(2026, 6, 30))

@@ -13,6 +13,7 @@ import tiktoken
 from openai import APIConnectionError, InternalServerError
 
 from core import meter
+from core.clock import owner_now
 from core.routing import Qwen, enabled
 from core.components.mode import ModeState
 from core.components.queues import Queues
@@ -102,7 +103,7 @@ async def assess(client: Any, memory: MemoryService, delivery: Delivery) -> None
     internal: set[str] = {"owner_id", "received_at", "delay", "received_day"}
     content: dict[str, Any] = {
         "messages": [{key: value for key, value in row.items() if key not in internal} for row in rows],
-        "chat_notes": saved,
+        "chat_notes": saved, "owner_time": owner_now().isoformat(timespec="minutes"),
     }
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": json.dumps(content, ensure_ascii=False) + "\nReferences: " + bounded(matches, 512)}
