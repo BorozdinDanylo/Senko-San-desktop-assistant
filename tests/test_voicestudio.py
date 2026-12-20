@@ -21,7 +21,7 @@ from senko import NewMessage
 from senko_client.components import Queues as DesktopQueues
 from senko_protocol.pcm import Packet
 from voice.model.senko import SenkoVoice
-from voice.model.studio import SYNTHESIS_SPEED, VoiceStudio
+from voice.model.studio import SYNTHESIS_SPEED, VoiceStudio, playback_offset
 from voice.model.rvc import RvcWorker
 
 
@@ -40,6 +40,156 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
         root: TemporaryDirectory[str] = TemporaryDirectory()
         self.addCleanup(root.cleanup)
         self.enterContext(patch.dict(os.environ, {"SENKO_VS_RUNTIME_DIR": root.name}))
+
+    async def test_warm_starts_one_converter_before_verified_synthesis(self) -> None:
+        Path(os.environ["SENKO_VS_RUNTIME_DIR"], "clean-rvc").touch()
+        studio: VoiceStudio = VoiceStudio()
+        assert studio.rvc
+        self.addAsyncCleanup(studio.close)
+        process: Any = AsyncMock(returncode=0)
+        spawn: AsyncMock = self.enterContext(patch.object(studio.rvc, "start", return_value=process))
+        order: list[str] = []
+
+        async def launch() -> httpx.AsyncClient:
+            spawn.assert_awaited_once()
+            order.append("launched")
+            studio.directory = TemporaryDirectory()
+            Path(studio.directory.name, "api.cuda").touch()
+            studio.http = httpx.AsyncClient(transport=httpx.MockTransport(Mock()))
+            return studio.http
+
+        async def verify(http: httpx.AsyncClient) -> str:
+            order.append("verified")
+            return "profile"
+
+        async def pcm(*args: Any, **kwargs: Any) -> AsyncIterator[bytes]:
+            order.append("synthesized")
+            yield b"input"
+
+        with patch.object(studio, "launch", launch), patch.object(studio, "verify_profile", verify), patch.object(
+            studio, "_pcm", pcm
+        ), patch.object(studio.rvc, "convert", return_value=b"1234"):
+            await asyncio.gather(studio.warm(), studio.warm())
+        self.assertEqual(order, ["launched", "verified", "synthesized"])
+        self.assertTrue(studio.ready)
+
+    async def test_interrupted_stream_drains_only_its_own_frame_and_never_caches_it(self) -> None:
+        Path(os.environ["SENKO_VS_RUNTIME_DIR"], "clean-rvc").touch()
+        studio: VoiceStudio = VoiceStudio()
+        assert studio.rvc
+        self.addAsyncCleanup(studio.close)
+        studio.ready = True
+        started: asyncio.Event = asyncio.Event()
+        release: asyncio.Event = asyncio.Event()
+        lock: asyncio.Lock = asyncio.Lock()
+
+        async def pcm(text: str, **kwargs: Any) -> AsyncIterator[bytes]:
+            yield text.encode()
+
+        async def convert(raw: bytes) -> bytes:
+            async with lock:
+                if raw == b"old":
+                    started.set()
+                    await release.wait()
+                    return b"1234"
+                return b"5678"
+
+        with patch.object(studio, "_pcm", pcm), patch.object(studio.rvc, "convert", convert):
+            stale: asyncio.Task[bytes] = asyncio.create_task(studio.wav("old"))
+            await asyncio.wait_for(started.wait(), 1)
+            stale.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await stale
+            self.assertTrue(lock.locked())
+            current: asyncio.Task[bytes] = asyncio.create_task(studio.wav("current"))
+            await asyncio.sleep(0)
+            release.set()
+            with wave.open(BytesIO(await current)) as reader:
+                self.assertEqual(reader.readframes(2), b"5678")
+            self.assertEqual(list(studio.recent), [("", "current")])
+            self.assertFalse(studio.conversions)
+
+    async def test_shutdown_cancels_stalled_drain_before_closing_converter(self) -> None:
+        Path(os.environ["SENKO_VS_RUNTIME_DIR"], "clean-rvc").touch()
+        studio: VoiceStudio = VoiceStudio()
+        assert studio.rvc
+        studio.ready = True
+        started: asyncio.Event = asyncio.Event()
+
+        async def stall(raw: bytes) -> bytes:
+            started.set()
+            await asyncio.Event().wait()
+            raise AssertionError("Unexpected frame")
+
+        with patch.object(studio.rvc, "convert", stall):
+            abandoned: asyncio.Task[bytes] = asyncio.create_task(studio.convert(b"x"))
+            await asyncio.wait_for(started.wait(), 1)
+            abandoned.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await abandoned
+            await asyncio.wait_for(studio.close(), .5)
+        self.assertFalse(studio.conversions)
+        self.assertFalse(studio.ready)
+
+    async def test_stalled_frame_gets_cancelled_after_the_drain_grace_period(self) -> None:
+        Path(os.environ["SENKO_VS_RUNTIME_DIR"], "clean-rvc").touch()
+        studio: VoiceStudio = VoiceStudio()
+        self.addAsyncCleanup(studio.close)
+        assert studio.rvc
+        studio.ready = True
+        started: asyncio.Event = asyncio.Event()
+        stopped: asyncio.Event = asyncio.Event()
+
+        async def stall(raw: bytes) -> bytes:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+                raise AssertionError("Unexpected frame")
+            finally:
+                stopped.set()
+
+        with patch.object(studio.rvc, "convert", stall):
+            abandoned: asyncio.Task[bytes] = asyncio.create_task(studio.convert(b"x"))
+            await asyncio.wait_for(started.wait(), 1)
+            abandoned.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await abandoned
+            self.assertFalse(stopped.is_set())
+            await asyncio.wait_for(stopped.wait(), 3)
+            # The worker sets stopped in finally, then its done callbacks run.
+            await asyncio.sleep(0)
+            self.assertFalse(studio.conversions)
+
+    def test_padding_detection_ignores_low_noise_but_preserves_transients(self) -> None:
+        samples: np.ndarray = np.zeros(24000, dtype="<i2")
+        samples[200] = 45
+        samples[240 * 30] = -32768
+        self.assertEqual(playback_offset(samples.tobytes()), 2 * 240 * 24)
+        samples[240] = 101
+        self.assertEqual(playback_offset(samples.tobytes()), 0)
+        samples[:12000] = 0
+        samples[12500] = 200
+        self.assertEqual(playback_offset(samples.tobytes()), 0)
+
+    async def test_only_streamed_rvc_skips_quiet_lead_in_and_preserves_soft_onsets(self) -> None:
+        Path(os.environ["SENKO_VS_RUNTIME_DIR"], "clean-rvc").touch()
+        studio: VoiceStudio = VoiceStudio()
+        studio.ready = True
+        studio.profile = "test"
+        leading: bytes = np.full(4800, -2, dtype="<i2").tobytes()
+        breath: bytes = np.full(2400, -35, dtype="<i2").tobytes()
+        tone: bytes = np.full(2400, 1000, dtype="<i2").tobytes()
+        converted: bytes = leading + breath + tone + leading + tone
+        studio.recent["test", "Фраза"] = converted
+        audio: bytes = b"".join([block async for block in studio.stream("Фраза")])
+        self.assertEqual(audio, leading[-2880:] + breath + tone + leading + tone)
+        with wave.open(BytesIO(await studio.wav("Фраза"))) as reader:
+            self.assertEqual(reader.readframes(reader.getnframes()), converted)
+        self.assertEqual(playback_offset(leading * 3), 0)
+        self.assertEqual(playback_offset(tone), 0)
+        self.assertEqual(playback_offset(leading[:200] + breath), 0)
+        self.assertEqual(playback_offset(b""), 0)
+        await studio.close()
 
     async def test_clean_voice_converts_whole_phrase_before_packetizing(self) -> None:
         Path(os.environ["SENKO_VS_RUNTIME_DIR"], "clean-rvc").touch()

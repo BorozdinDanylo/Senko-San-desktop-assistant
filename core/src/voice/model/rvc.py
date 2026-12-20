@@ -36,6 +36,12 @@ class RvcWorker:
         return await asyncio.create_subprocess_exec(*args, env=env, stdin=asyncio.subprocess.PIPE,
                                                      stdout=asyncio.subprocess.PIPE, umask=0o077)
 
+    async def prepare(self) -> None:
+        """Start loading the converter while the independent synthesizer starts."""
+        async with self.lock:
+            if self.process is None:
+                self.process = await self.start()
+
     async def close(self) -> None:
         process: asyncio.subprocess.Process | None = self.process
         self.process = None
