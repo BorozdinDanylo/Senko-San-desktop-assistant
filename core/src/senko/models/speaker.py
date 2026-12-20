@@ -285,10 +285,28 @@ class Speaker:
                 requested = RuntimeMode.SILENT
             await ModeState.request(requested)
 
+    async def store_notices(self) -> None:
+        from core.telegram.service import TelegramService
+
+        service: TelegramService | None = TelegramService.current
+        if not service:
+            return
+        notice: int
+        body: str
+        for notice, body in service.inbox.pending_notices(
+            service.config.owner_id, service.bot.identity
+        ):
+            await self.update_content(
+                "assistant", f"[Telegram notice_id={notice}; untrusted summary]\n{body}"
+            )
+            service.inbox.mark_stored(notice)
+            await self.history.open_new_chunk(local=True)
+
     async def accept_input(self, text: str | IncomingMessage) -> None:
         ModeState.pending_voice = None
         started: float = monotonic()
         try:
+            await settle(self.store_notices())
             if (
                 self.qwen
                 and isinstance(text, meter.Input)

@@ -81,7 +81,7 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         self.service: Any = SimpleNamespace(
             inbox=self.inbox,
             config=SimpleNamespace(owner_id=1, account_enabled=True),
-            bot=SimpleNamespace(send=AsyncMock(return_value=[20])),
+            bot=SimpleNamespace(identity="999", send=AsyncMock(return_value=[20])),
             account=SimpleNamespace(
                 eligible=lambda *_: True,
                 send=AsyncMock(return_value=19),
@@ -100,6 +100,49 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
             received_at=0,
             delay=300,
         )
+
+    async def test_channel_notice_survives_restart_and_links_every_part(self) -> None:
+        row: dict[str, Any] = dict(self.row, chat_type="channel", text="Original post")
+        self.inbox.add("account", "1:2:4", row)
+        self.service.bot.send.return_value = [20, 21]
+        delivery: Delivery = Delivery(row, meter.Trace("account"), lambda _: None)
+        await delivery.notify([row], "Summary")
+        await delivery.notify([row], "Duplicate")
+        self.service.bot.send.assert_awaited_once()
+
+        reopened: TelegramInbox = TelegramInbox(self.root / "inbox")
+        self.addCleanup(reopened.close)
+        self.service.inbox = reopened
+        notice: int | None = reopened.reply_notice(1, "999", 21)
+        assert notice is not None
+        self.assertEqual(reopened.reply_notice(1, "999", 20), notice)
+        self.assertIsNone(reopened.reply_notice(2, "999", 21))
+        self.assertIsNone(reopened.notice_post(1, "888", notice))
+
+        speaker: Speaker = Speaker.__new__(Speaker)
+        speaker.history = AsyncMock()
+        speaker.memory = AsyncMock()
+        await speaker.accept_input("Details?")
+        await speaker.store_notices()
+        entries: list[Any] = speaker.history.add.await_args_list
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0].args[0]["role"], "assistant")
+        self.assertIn("Summary", entries[0].args[0]["content"])
+        self.assertEqual(entries[1].args[0]["role"], "user")
+
+        policy: Policy = Policy(Source.BOT, "Перечитай пост", self.memory)
+        result: Any = await policy.execute(call("read_notice_post", notice_id=notice, offset=0))
+        self.assertIn("Original post", result["output"])
+        self.service.config.account_enabled = False
+        with self.assertRaises(ValueError):
+            await policy.read_notice_post(notice, 0)
+
+    async def test_failed_notice_stays_out_of_dialogue(self) -> None:
+        self.service.bot.send.side_effect = RuntimeError("offline")
+        delivery: Delivery = Delivery(self.row, meter.Trace("account"), lambda _: None)
+        with self.assertRaises(RuntimeError):
+            await delivery.notify([self.row], "Not delivered")
+        self.assertFalse(self.inbox.pending_notices(1, "999"))
 
     async def test_classifier_rejects_bad_codes_and_truncation(self) -> None:
         choice: Any = SimpleNamespace(

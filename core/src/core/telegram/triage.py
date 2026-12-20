@@ -65,7 +65,9 @@ class Delivery:
             await Queues.tts_queue.put((str(result), notice))
         else:
             result = await service.bot.send(notice, None)
-        service.inbox.confirm(rows, "notice", result)
+        service.inbox.confirm(
+            rows, "notice", result, notice=notice, bot=service.bot.identity
+        )
 
 
 def bounded(value: object, limit: int) -> str:

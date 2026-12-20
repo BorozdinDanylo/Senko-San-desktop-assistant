@@ -21,6 +21,15 @@ class TelegramInbox:
                 source TEXT, owner INTEGER, chat INTEGER, message INTEGER, kind TEXT, result TEXT,
                 PRIMARY KEY(source,owner,chat,message,kind)
             );
+            CREATE TABLE IF NOT EXISTS notices (
+                id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, bot TEXT NOT NULL,
+                body TEXT NOT NULL, channel INTEGER, post INTEGER, stored INTEGER DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS pending_notices ON notices(owner, bot) WHERE stored=0;
+            CREATE TABLE IF NOT EXISTS notice_parts (
+                owner INTEGER, bot TEXT, message INTEGER, notice INTEGER,
+                PRIMARY KEY(owner, bot, message)
+            );
             CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
         """)
         self.queued: set[int] = set()
@@ -117,7 +126,15 @@ class TelegramInbox:
             return False
         return True
 
-    def confirm(self, rows: list[dict[str, Any]], kind: str, result: object) -> None:
+    def confirm(
+        self,
+        rows: list[dict[str, Any]],
+        kind: str,
+        result: object,
+        *,
+        notice: str | None = None,
+        bot: str = "",
+    ) -> None:
         with self.db:
             self.db.executemany(
                 "UPDATE actions SET result=? WHERE source='account' AND owner=? AND chat=? AND message=? AND kind=?",
@@ -126,6 +143,55 @@ class TelegramInbox:
                     for row in rows
                 ],
             )
+
+            if notice is None:
+                return
+
+            first: dict[str, Any] = rows[0]
+            owner: int = first["owner_id"]
+            channel: bool = first.get("chat_type") == "channel"
+            cursor: sqlite3.Cursor = self.db.execute(
+                "INSERT INTO notices(owner,bot,body,channel,post) VALUES(?,?,?,?,?)",
+                (
+                    owner,
+                    bot,
+                    notice,
+                    first["chat_id"] if channel else None,
+                    first["message_id"] if channel else None,
+                ),
+            )
+            if isinstance(result, list):
+                self.db.executemany(
+                    "INSERT INTO notice_parts VALUES(?,?,?,?)",
+                    [(owner, bot, part, cursor.lastrowid) for part in result],
+                )
+
+    def pending_notices(self, owner: int, bot: str) -> list[tuple[int, str]]:
+        return self.db.execute(
+            "SELECT id,body FROM notices WHERE owner=? AND bot=? AND stored=0 ORDER BY id",
+            (owner, bot),
+        ).fetchall()
+
+    def mark_stored(self, notice: int) -> None:
+        with self.db:
+            self.db.execute("UPDATE notices SET stored=1 WHERE id=?", (notice,))
+
+    def reply_notice(self, owner: int, bot: str, message: int) -> int | None:
+        row: tuple[int] | None = self.db.execute(
+            "SELECT notice FROM notice_parts WHERE owner=? AND bot=? AND message=?",
+            (owner, bot, message),
+        ).fetchone()
+        return row[0] if row else None
+
+    def notice_post(self, owner: int, bot: str, notice: int) -> dict[str, Any] | None:
+        row: tuple[int, int] | None = self.db.execute(
+            "SELECT channel,post FROM notices WHERE owner=? AND bot=? "
+            "AND id=? AND channel IS NOT NULL",
+            (owner, bot, notice),
+        ).fetchone()
+        if not row:
+            return None
+        return self.account_row(f"{owner}:{row[0]}:{row[1]}")
 
     def account_row(self, key: str) -> dict[str, Any] | None:
         row: tuple[str] | None = self.db.execute(

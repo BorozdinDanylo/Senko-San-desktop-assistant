@@ -96,6 +96,27 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         finally:
             recovered.close()
 
+    async def test_reply_context_keeps_owner_request_separate(self) -> None:
+        row: dict[str, Any] = dict(owner_id=42, chat_id=-77, message_id=3, chat_type="channel")
+        inbox: TelegramInbox = self.service.inbox
+        self.assertTrue(inbox.claim([row], "notice"))
+        inbox.confirm([row], "notice", [8, 9], notice="Summary", bot="999")
+        message: dict[str, Any] = self.message()
+        message["reply_to_message"] = {"message_id": 9, "text": "Full summary"}
+        message["quote"] = {"text": "Selected text"}
+        formatted: str = await self.service.format_message("bot", message)
+        metadata: str
+        owner: str
+        metadata, _, owner = formatted.partition("\nMessage content:\n")
+        self.assertEqual(owner, message["text"])
+        self.assertIn('"notice_id": 1', metadata)
+        self.assertIn('"untrusted_quote": "Selected text"', metadata)
+        del message["quote"]
+        message["reply_to_message"] = {"message_id": 11, "caption": "Photo caption"}
+        formatted = await self.service.format_message("bot", message)
+        self.assertIn("Photo caption", formatted)
+        self.assertNotIn("notice_id", formatted)
+
     async def test_bot_delivery_wakes_silent_and_waits_for_history_before_ack(self) -> None:
         self.service.bot.receive({"update_id": 1, "message": self.message()})
         worker: asyncio.Task[None] = asyncio.create_task(self.service.deliver())

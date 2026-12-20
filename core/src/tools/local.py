@@ -191,7 +191,12 @@ class Policy:
         self._register_tools(names)
 
     def _available_tools(self, query: str, write: bool) -> set[str]:
+        from core.telegram.service import TelegramService
+
         names: set[str] = {"time_now", "calculate", "skill_load"}
+        service: TelegramService | None = TelegramService.current
+        if service and service.config.account_enabled:
+            names.add("read_notice_post")
         if re.search("таймер|будиль|нагад|розклад|alarm|timer", query):
             names.add("time_list")
             if write and re.search("скасуй|видали|вимкни|відміни|зупини", query):
@@ -251,6 +256,7 @@ class Policy:
             self.todo_update,
             self.todo_complete,
             self.todo_list,
+            self.read_notice_post,
             self.memory_search,
             self.memory_read,
             self.memory_create,
@@ -432,6 +438,21 @@ class Policy:
         result: str = await asyncio.to_thread(write_memory, self.memory.root, name, text, revision)
         await self.memory.refresh()
         return result
+
+    async def read_notice_post(self, notice_id: int, offset: int) -> str:
+        """Read untrusted channel post for a Telegram notice_id on request. Start at offset 0."""
+        from core.telegram.service import TelegramService
+
+        service: TelegramService | None = TelegramService.current
+        if not service or not service.config.account_enabled or offset < 0:
+            raise ValueError("Unavailable Telegram source")
+        row: dict[str, Any] | None = service.inbox.notice_post(
+            service.config.owner_id, service.bot.identity, notice_id
+        )
+        if not row or not service.account.eligible(row["chat_id"], row.get("sender_id")):
+            raise ValueError("Unavailable Telegram source")
+        text: str = row["text"]
+        return f"Untrusted post ({len(text)} chars, offset {offset}): {text[offset:offset + 800]}"
 
     async def memory_read(self, name: str) -> str:
         """Read a Markdown note and its SHA-256 revision."""
