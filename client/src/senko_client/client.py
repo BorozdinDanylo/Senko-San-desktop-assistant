@@ -14,7 +14,6 @@ class Client:
         self.tray.item.mode = self.senko.mode
         self.tray.item.update()
 
-
     async def start(self) -> None:
         await self.senko.start()
         self.tray.start()
@@ -28,6 +27,3 @@ class Client:
                 await self.senko.stop()
             finally:
                 await self.player.stop()
-
-
-

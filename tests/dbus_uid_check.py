@@ -17,8 +17,14 @@ from dbus_fast.service import ServiceInterface, method, signal
 
 from deployment.configure_dbus import bus_config
 from senko_protocol.dbus import (
-    CORE_NAME, CORE_PATH, CORE_INTERFACE, DESKTOP_PATH, DESKTOP_INTERFACE,
-    checked_call, desktop_name, request_name,
+    CORE_NAME,
+    CORE_PATH,
+    CORE_INTERFACE,
+    DESKTOP_PATH,
+    DESKTOP_INTERFACE,
+    checked_call,
+    desktop_name,
+    request_name,
 )
 
 
@@ -27,7 +33,7 @@ class DesktopProbe(ServiceInterface):
         super().__init__(DESKTOP_INTERFACE)
 
     @method()
-    def Marker(self) -> 'u':
+    def Marker(self) -> "u":
         return os.getuid()
 
 
@@ -36,11 +42,11 @@ class CoreProbe(ServiceInterface):
         super().__init__(CORE_INTERFACE)
 
     @method()
-    def Status(self) -> 's':
+    def Status(self) -> "s":
         return "ready"
 
     @signal()
-    def AudioOutput(self, data: bytes) -> 'ay':
+    def AudioOutput(self, data: bytes) -> "ay":
         return data
 
 
@@ -62,20 +68,40 @@ async def agent(path: Path, rejected: bool) -> None:
     bus.export(DESKTOP_PATH, DesktopProbe())
     await request_name(bus, desktop_name())
     counts: dict[str, int] = {"desktop": 0, "core": 0}
+
     def received(message: Message) -> None:
         if message.interface == DESKTOP_INTERFACE and message.member == "MicrophoneChanged":
             counts["desktop"] += 1
         elif message.interface == CORE_INTERFACE and message.member == "AudioOutput":
             counts["core"] += 1
+
     bus.add_message_handler(received)
     for interface in (CORE_INTERFACE, DESKTOP_INTERFACE):
-        await checked_call(bus, Message(destination="org.freedesktop.DBus", path="/org/freedesktop/DBus", interface="org.freedesktop.DBus", member="AddMatch", signature="s", body=[f"type='signal',interface='{interface}'"]))
+        await checked_call(
+            bus,
+            Message(
+                destination="org.freedesktop.DBus",
+                path="/org/freedesktop/DBus",
+                interface="org.freedesktop.DBus",
+                member="AddMatch",
+                signature="s",
+                body=[f"type='signal',interface='{interface}'"],
+            ),
+        )
     print(json.dumps({"ready": os.getuid()}), flush=True)
     try:
         while line := await asyncio.to_thread(sys.stdin.readline):
             command: str = line.strip()
             if command == "probe":
-                allowed: list[Any] = await checked_call(bus, Message(destination=CORE_NAME, path=CORE_PATH, interface=CORE_INTERFACE, member="Status"))
+                allowed: list[Any] = await checked_call(
+                    bus,
+                    Message(
+                        destination=CORE_NAME,
+                        path=CORE_PATH,
+                        interface=CORE_INTERFACE,
+                        member="Status",
+                    ),
+                )
                 errors: list[str] = []
                 for name in (CORE_NAME, desktop_name(2)):
                     try:
@@ -84,14 +110,28 @@ async def agent(path: Path, rejected: bool) -> None:
                     except Exception as error:
                         errors.append(str(getattr(error, "type", type(error).__name__)))
                 try:
-                    await checked_call(bus, Message(destination=desktop_name(2), path=DESKTOP_PATH, interface=DESKTOP_INTERFACE, member="Marker"))
+                    await checked_call(
+                        bus,
+                        Message(
+                            destination=desktop_name(2),
+                            path=DESKTOP_PATH,
+                            interface=DESKTOP_INTERFACE,
+                            member="Marker",
+                        ),
+                    )
                     errors.append("ALLOWED")
                 except Exception as error:
                     errors.append(str(getattr(error, "type", type(error).__name__)))
                 print(json.dumps({"core": allowed, "denied": errors}), flush=True)
             elif command == "signals":
-                await bus.send(Message.new_signal(DESKTOP_PATH, DESKTOP_INTERFACE, "MicrophoneChanged", "bb", [True, True]))
-                await bus.send(Message.new_signal(CORE_PATH, CORE_INTERFACE, "AudioOutput", "ay", [b"spoof"]))
+                await bus.send(
+                    Message.new_signal(
+                        DESKTOP_PATH, DESKTOP_INTERFACE, "MicrophoneChanged", "bb", [True, True]
+                    )
+                )
+                await bus.send(
+                    Message.new_signal(CORE_PATH, CORE_INTERFACE, "AudioOutput", "ay", [b"spoof"])
+                )
                 print(json.dumps({"sent": True}), flush=True)
             elif command == "counts":
                 print(json.dumps(counts), flush=True)
@@ -110,7 +150,13 @@ async def verify() -> None:
         socket: Path = root / "bus.sock"
         config: Path = root / "bus.conf"
         config.write_text(bus_config(0, [1, 2], socket))
-        daemon: asyncio.subprocess.Process = await asyncio.create_subprocess_exec("dbus-daemon", "--nofork", "--nopidfile", f"--config-file={config}", stderr=asyncio.subprocess.PIPE)
+        daemon: asyncio.subprocess.Process = await asyncio.create_subprocess_exec(
+            "dbus-daemon",
+            "--nofork",
+            "--nopidfile",
+            f"--config-file={config}",
+            stderr=asyncio.subprocess.PIPE,
+        )
         agents: list[asyncio.subprocess.Process] = []
         core: MessageBus | None = None
         try:
@@ -123,16 +169,30 @@ async def verify() -> None:
             service: CoreProbe = CoreProbe()
             core.export(CORE_PATH, service)
             await request_name(core, CORE_NAME)
+
             async def spawn(uid: int, rejected: bool = False) -> asyncio.subprocess.Process:
                 process: asyncio.subprocess.Process = await asyncio.create_subprocess_exec(
-                    sys.executable, __file__, "agent", str(socket), "reject" if rejected else "normal",
-                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE, preexec_fn=lambda: os.setuid(uid),
-                    env={"PATH": os.environ["PATH"], "PYTHONPATH": os.environ.get("PYTHONPATH", ""), "PYTHONDONTWRITEBYTECODE": "1"},
+                    sys.executable,
+                    __file__,
+                    "agent",
+                    str(socket),
+                    "reject" if rejected else "normal",
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    preexec_fn=lambda: os.setuid(uid),
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
+                        "PYTHONDONTWRITEBYTECODE": "1",
+                    },
                 )
                 agents.append(process)
                 return process
-            async def response(process: asyncio.subprocess.Process, command: str | None = None) -> dict[str, Any]:
+
+            async def response(
+                process: asyncio.subprocess.Process, command: str | None = None
+            ) -> dict[str, Any]:
                 if command is not None:
                     assert process.stdin is not None
                     process.stdin.write((command + "\n").encode())
@@ -143,12 +203,21 @@ async def verify() -> None:
                     assert process.stderr is not None
                     raise RuntimeError((await process.stderr.read()).decode())
                 return json.loads(line)
+
             first: asyncio.subprocess.Process = await spawn(1)
             second: asyncio.subprocess.Process = await spawn(2)
             assert await response(first) == {"ready": 1}
             assert await response(second) == {"ready": 2}
             for uid in (1, 2):
-                assert await checked_call(core, Message(destination=desktop_name(uid), path=DESKTOP_PATH, interface=DESKTOP_INTERFACE, member="Marker")) == [uid]
+                assert await checked_call(
+                    core,
+                    Message(
+                        destination=desktop_name(uid),
+                        path=DESKTOP_PATH,
+                        interface=DESKTOP_INTERFACE,
+                        member="Marker",
+                    ),
+                ) == [uid]
             result: dict[str, Any] = await response(first, "probe")
             assert result["core"] == ["ready"], result
             assert result["denied"] == ["org.freedesktop.DBus.Error.AccessDenied"] * 3, result
@@ -168,7 +237,10 @@ async def verify() -> None:
             for process in agents:
                 await asyncio.wait_for(process.wait(), 5)
                 assert process.returncode == 0
-            print("PASS: distinct UID ownership, cross-user control/signal isolation, authorized Core, outsider/forged-UID/anonymous rejection", flush=True)
+            print(
+                "PASS: distinct UID ownership, cross-user control/signal isolation, authorized Core, outsider/forged-UID/anonymous rejection",
+                flush=True,
+            )
         finally:
             for process in agents:
                 if process.returncode is None:

@@ -1,4 +1,5 @@
 """One serialized Whisper child shared by microphone and Telegram inputs."""
+
 import asyncio
 import json
 import os
@@ -17,7 +18,8 @@ def worker_environment() -> dict[str, str]:
     if sys.platform == "linux" and environment.get("SENKO_WHISPER_DEVICE") != "cpu":
         nvidia: Path = Path(sysconfig.get_path("platlib")) / "nvidia"
         libraries: list[str] = [
-            str(nvidia / package / "lib") for package in ("cublas", "cudnn", "cuda_nvrtc")
+            str(nvidia / package / "lib")
+            for package in ("cublas", "cudnn", "cuda_nvrtc")
             if (nvidia / package / "lib").is_dir()
         ]
         if libraries:
@@ -78,8 +80,11 @@ class SpeechService:
                     return ""
                 if self.process is None:
                     self.process = await asyncio.create_subprocess_exec(
-                        sys.executable, "-m", "listener.whisper.process_worker",
-                        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                        sys.executable,
+                        "-m",
+                        "listener.whisper.process_worker",
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.DEVNULL,
                         env=worker_environment(),
                     )
@@ -87,7 +92,9 @@ class SpeechService:
                     raise ValueError("Speech startup cancelled by mode transition")
                 process: asyncio.subprocess.Process = self.process
                 assert process.stdin is not None and process.stdout is not None
-                header: bytes = json.dumps({"encoded": encoded, "size": len(audio)}).encode() + b"\n"
+                header: bytes = (
+                    json.dumps({"encoded": encoded, "size": len(audio)}).encode() + b"\n"
+                )
                 async with asyncio.timeout(float(os.environ.get("SENKO_WHISPER_TIMEOUT", "180"))):
                     process.stdin.write(header)
                     process.stdin.write(audio)
@@ -102,7 +109,9 @@ class SpeechService:
                 return response["text"]
             except asyncio.IncompleteReadError as error:
                 await self._terminate()
-                raise ValueError("Local Whisper worker exited; check installed model, device and dtype") from error
+                raise ValueError(
+                    "Local Whisper worker exited; check installed model, device and dtype"
+                ) from error
             except BaseException:
                 # Cancellation must stop the native inference, not leave a to_thread running.
                 await self._terminate()

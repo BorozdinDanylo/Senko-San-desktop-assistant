@@ -49,20 +49,22 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake(*args: str, **kwargs: Any) -> asyncio.subprocess.Process:
             name: str = "embedding" if "memory" in args[2] else "speech"
-            process: asyncio.subprocess.Process = await spawn(sys.executable, "-c", CHILD, name, **kwargs)
+            process: asyncio.subprocess.Process = await spawn(
+                sys.executable, "-c", CHILD, name, **kwargs
+            )
             children.append(process)
             return process
 
         self.enterContext(patch("asyncio.create_subprocess_exec", side_effect=fake))
-        self.enterContext(patch("core.models.SLEEP_SECONDS", .15))
+        self.enterContext(patch("core.models.SLEEP_SECONDS", 0.15))
         await models.transition(RuntimeMode.ACTIVE)
         short: asyncio.Task[str] = asyncio.create_task(speech.transcribe(b"start", encoded=False))
         while len(children) < 2:
-            await asyncio.sleep(.001)
+            await asyncio.sleep(0.001)
         self.assertFalse(speech.ready.is_set())
         ModeState.mode = RuntimeMode.SLEEP
         await models.transition(RuntimeMode.SLEEP)
-        await asyncio.sleep(.03)
+        await asyncio.sleep(0.03)
         ModeState.mode = RuntimeMode.SILENT
         await models.transition(RuntimeMode.SILENT)
         self.assertEqual(await short, "start")
@@ -71,7 +73,7 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
         await memory.retrieve("second")
         self.assertNotIn("first", memory.context)
         slow: asyncio.Task[str] = asyncio.create_task(speech.transcribe(b"slow", encoded=False))
-        await asyncio.sleep(.01)
+        await asyncio.sleep(0.01)
         slow.cancel()
         await asyncio.gather(slow, return_exceptions=True)
         self.assertEqual(await speech.transcribe(b"next", encoded=False), "next")
@@ -85,7 +87,7 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
         ModeState.mode = RuntimeMode.SLEEP
         await models.transition(RuntimeMode.SLEEP)
         ModeState.generation += 2
-        await asyncio.sleep(.18)
+        await asyncio.sleep(0.18)
         self.assertTrue(speech.ready.is_set())
         await models.transition(RuntimeMode.SLEEP)
         assert models.timer
@@ -102,7 +104,9 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake(*args: str, **kwargs: Any) -> asyncio.subprocess.Process:
             name: str = "embedding" if "memory" in args[2] else "speech"
-            return await spawn(sys.executable, "-c", CHILD.replace("sleep(.1)", "sleep(10)"), name, **kwargs)
+            return await spawn(
+                sys.executable, "-c", CHILD.replace("sleep(.1)", "sleep(10)"), name, **kwargs
+            )
 
         self.enterContext(patch("asyncio.create_subprocess_exec", side_effect=fake))
         models: LocalModels = LocalModels(memory)

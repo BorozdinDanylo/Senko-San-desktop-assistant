@@ -1,4 +1,5 @@
 """Convert model citation markers to public links before external delivery."""
+
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import re
@@ -53,17 +54,21 @@ class CitationRegistry:
                 return " ".join(self.links[marker])
             references: list[str] = REFERENCE.findall(marker)
             if not references or any(reference not in self.links for reference in references):
-                raise ValueError("Unresolved internal citation: supply an explicit public https:// source URL before sending")
-            reference: str
-            url: str
-            return " ".join(dict.fromkeys(url for reference in references for url in self.links[reference]))
+                raise ValueError(
+                    "Unresolved internal citation: supply an explicit public https:// source URL before sending"
+                )
+            return " ".join(
+                dict.fromkeys(url for reference in references for url in self.links[reference])
+            )
 
         rendered: str = MARKER.sub(replace_marker, text)
 
         def replace_reference(match: re.Match[str]) -> str:
             reference: str = match.group()
             if reference not in self.links:
-                raise ValueError("Unresolved internal source ID: supply an explicit public https:// URL before sending")
+                raise ValueError(
+                    "Unresolved internal source ID: supply an explicit public https:// URL before sending"
+                )
             return " ".join(self.links[reference])
 
         # A public URL can legitimately contain a string shaped like an internal
@@ -76,11 +81,15 @@ class CitationRegistry:
             rendered_parts.append(part if index % 2 else REFERENCE.sub(replace_reference, part))
         rendered = "".join(rendered_parts)
         if "\ue200" in rendered or "\ue201" in rendered or "\ue202" in rendered:
-            raise ValueError("Incomplete internal citation: supply an explicit public source URL before sending")
+            raise ValueError(
+                "Incomplete internal citation: supply an explicit public source URL before sending"
+            )
         return rendered
 
 
-current_citations: ContextVar[CitationRegistry | None] = ContextVar("telegram_citations", default=None)
+current_citations: ContextVar[CitationRegistry | None] = ContextVar(
+    "telegram_citations", default=None
+)
 
 
 def render_links(text: str) -> str:

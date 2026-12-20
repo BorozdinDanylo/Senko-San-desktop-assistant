@@ -1,4 +1,5 @@
 """Inputs that survive mode transitions and wake the dialogue worker."""
+
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING

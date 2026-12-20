@@ -10,4 +10,3 @@ class SingletonMeta(ABCMeta):
             cls._instances[cls] = super().__call__(*args, **kwargs)
 
         return cls._instances[cls]
-

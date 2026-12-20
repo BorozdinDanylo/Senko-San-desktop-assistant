@@ -1,4 +1,5 @@
 """Lazy persistent terminal; Sleep/shutdown closes only the owned PTY session."""
+
 from core.clock import default_timezone
 from tools.types.tool import Tool
 from collections.abc import Awaitable, Callable
@@ -48,10 +49,20 @@ class TerminalTool(Tool):
     @classmethod
     def _spawn(cls) -> None:
         cls.process = pexpect.spawn(
-            "/bin/bash", ["--noprofile", "--norc"], encoding="utf-8", codec_errors="replace", echo=False,
+            "/bin/bash",
+            ["--noprofile", "--norc"],
+            encoding="utf-8",
+            codec_errors="replace",
+            echo=False,
             dimensions=(cls.rows, cls.cols),
-            env={**os.environ, "PS1": cls.prompt, "PS2": "", "PROMPT_COMMAND": "", "TERM": "dumb",
-                 "TZ": default_timezone()},
+            env={
+                **os.environ,
+                "PS1": cls.prompt,
+                "PS2": "",
+                "PROMPT_COMMAND": "",
+                "TERM": "dumb",
+                "TZ": default_timezone(),
+            },
         )
         cls.process.delaybeforesend = None
         os.set_blocking(cls.process.child_fd, False)
@@ -137,9 +148,9 @@ class TerminalTool(Tool):
         offset: int = 0
         while offset < len(data):
             try:
-                offset += os.write(cls.process.child_fd, data[offset:offset + 4096])
+                offset += os.write(cls.process.child_fd, data[offset : offset + 4096])
             except BlockingIOError:
-                await asyncio.sleep(.01)
+                await asyncio.sleep(0.01)
 
     @classmethod
     async def _receive(cls, marker: str) -> str:
@@ -152,7 +163,7 @@ class TerminalTool(Tool):
             try:
                 raw: str | bytes = cls.process.read_nonblocking(8192, timeout=0)
             except pexpect.TIMEOUT:
-                await asyncio.sleep(.005)
+                await asyncio.sleep(0.005)
                 continue
             captured += raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
             end: int = captured.find(marker)
@@ -162,7 +173,7 @@ class TerminalTool(Tool):
             # commands must still yield to cancellation and the deadline.
             excess: int = len(captured) - cls.output_limit - (len(marker) if end < 0 else 0)
             if excess > 0:
-                captured = captured[:head] + captured[head + excess:]
+                captured = captured[:head] + captured[head + excess :]
                 omitted += excess
             if end >= 0:
                 if omitted:
@@ -173,19 +184,25 @@ class TerminalTool(Tool):
 
     @classmethod
     @Tool.tool
-    async def command(cls, command: Annotated[str, Field(description="Command to execute.")]) -> str:
+    async def command(
+        cls, command: Annotated[str, Field(description="Command to execute.")]
+    ) -> str:
         """Execute a noninteractive shell command and wait for its completion.
 
         Use write/read for interactive applications. Shell state persists while
         awake; Sleep resets working directory, variables and interactive programs.
         """
+
         async def execute() -> str:
             assert cls.process is not None
             # Submit a multiline script as one Bash input unit. Its own output
             # may contain the normal prompt verbatim, including from printenv.
             marker: str = uuid4().hex
-            await cls._send(f'builtin eval -- {shlex.quote(command)}; __senko_finish "$?" {marker}\n')
+            await cls._send(
+                f'builtin eval -- {shlex.quote(command)}; __senko_finish "$?" {marker}\n'
+            )
             return await cls._receive(marker + cls.prompt)
+
         return await cls._run(execute)
 
     @classmethod
@@ -204,8 +221,10 @@ class TerminalTool(Tool):
         for count in range(256):
             try:
                 data: str | bytes = cls.process.read_nonblocking(4096, timeout=0)
-                output += data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
-            except (pexpect.TIMEOUT, pexpect.EOF):
+                output += (
+                    data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
+                )
+            except pexpect.TIMEOUT, pexpect.EOF:
                 break
             await asyncio.sleep(0)
         cls.stream.feed(output)
@@ -213,10 +232,14 @@ class TerminalTool(Tool):
 
     @classmethod
     @Tool.tool
-    async def write(cls, text: Annotated[str, Field(description="Text to write to the terminal")]) -> str:
+    async def write(
+        cls, text: Annotated[str, Field(description="Text to write to the terminal")]
+    ) -> str:
         """Write to the current interactive session, then read available output."""
+
         async def execute() -> str:
             await cls._send(text)
-            await asyncio.sleep(.05)
+            await asyncio.sleep(0.05)
             return await cls._read()
+
         return await cls._run(execute)

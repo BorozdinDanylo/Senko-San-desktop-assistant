@@ -55,12 +55,16 @@ class Player(metaclass=SingletonMeta):
             return
         if not current or not current.matches(packet):
             raise ValueError("Unknown stream")
-        if packet.action == "chunk" and 0 < len(packet.data) <= BLOCK_BYTES and not len(packet.data) % 2:
-            await current.append(packet)
-        elif packet.action == "end" and not packet.data:
-            await current.append(packet)
-        else:
+        valid_chunk: bool = (
+            packet.action == "chunk"
+            and 0 < len(packet.data) <= BLOCK_BYTES
+            and len(packet.data) % 2 == 0
+        )
+        valid_end: bool = packet.action == "end" and not packet.data
+        if not (valid_chunk or valid_end):
             raise ValueError("Invalid PCM packet")
+
+        await current.append(packet)
 
     async def play_pcm(self, playback: Playback) -> None:
         def render(out: AudioArray, frames: int, timing: object, status: object) -> None:
@@ -69,11 +73,14 @@ class Player(metaclass=SingletonMeta):
         while not playback.blocks and not playback.ended and not playback.cancelled:
             if monotonic() - playback.updated > 35:
                 raise ValueError("Missing PCM")
-            await asyncio.sleep(.005)
+            await asyncio.sleep(0.005)
         if playback.cancelled or not playback.blocks:
             return
         stream: sd.OutputStream = sd.OutputStream(
-            samplerate=RATE, channels=CHANNELS, dtype="float32", callback=render,
+            samplerate=RATE,
+            channels=CHANNELS,
+            dtype="float32",
+            callback=render,
         )
         self.stream = stream
         try:
@@ -82,7 +89,7 @@ class Player(metaclass=SingletonMeta):
             while not stream.closed and stream.active and not playback.cancelled:
                 if not playback.ended and monotonic() - playback.updated > 35:
                     raise ValueError("Missing end of PCM")
-                await asyncio.sleep(.01)
+                await asyncio.sleep(0.01)
         finally:
             if not stream.closed:
                 stream.close()
@@ -113,21 +120,34 @@ class Player(metaclass=SingletonMeta):
 
                         asyncio_loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
 
-                        def render(outdata: AudioArray, frames: int, timing: object, status: object) -> None:
+                        def render(
+                            outdata: AudioArray, frames: int, timing: object, status: object
+                        ) -> None:
                             nonlocal position
                             count: int = min(frames, len(samples) - position)
                             outdata.fill(0)
-                            outdata[:count] = np.clip(samples[position:position + count] * (self.volume / 100), -1, 1)
+                            outdata[:count] = np.clip(
+                                samples[position : position + count] * (self.volume / 100), -1, 1
+                            )
                             if not position and count:
-                                delay: float = getattr(timing, "outputBufferDacTime", 0) - getattr(timing, "currentTime", 0)
-                                asyncio_loop.call_soon_threadsafe(logger.info, "audio_start response=%s monotonic=%.6f",
-                                                                 response_id, monotonic() + delay)
+                                delay: float = getattr(timing, "outputBufferDacTime", 0) - getattr(
+                                    timing, "currentTime", 0
+                                )
+                                asyncio_loop.call_soon_threadsafe(
+                                    logger.info,
+                                    "audio_start response=%s monotonic=%.6f",
+                                    response_id,
+                                    monotonic() + delay,
+                                )
                             position += count
                             if count < frames:
                                 raise sd.CallbackStop
 
                         stream: sd.OutputStream = sd.OutputStream(
-                            samplerate=samplerate, channels=samples.shape[1], dtype="float32", callback=render,
+                            samplerate=samplerate,
+                            channels=samples.shape[1],
+                            dtype="float32",
+                            callback=render,
                         )
                         self.stream = stream
                         try:
@@ -143,7 +163,7 @@ class Player(metaclass=SingletonMeta):
                                 stream.stop()
                                 stream.close()
                             self.stream = None
-            except (sd.PortAudioError, sf.LibsndfileError, OSError, ValueError):
+            except sd.PortAudioError, sf.LibsndfileError, OSError, ValueError:
                 logger.exception("Cannot play audio for response %s", response_id)
             finally:
                 if isinstance(audio_data, Playback):

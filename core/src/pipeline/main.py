@@ -1,4 +1,5 @@
 from dotenv import load_dotenv
+
 load_dotenv()
 
 from core.components import Runtime
@@ -39,5 +40,5 @@ def main() -> None:
     asyncio.run(run_until_stopped(worker))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

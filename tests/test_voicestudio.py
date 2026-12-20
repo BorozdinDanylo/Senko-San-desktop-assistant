@@ -1,4 +1,5 @@
 """Offline speech transport and cancellation tests."""
+
 import asyncio
 from collections.abc import AsyncIterator
 from io import BytesIO
@@ -47,7 +48,9 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
         assert studio.rvc
         self.addAsyncCleanup(studio.close)
         process: Any = AsyncMock(returncode=0)
-        spawn: AsyncMock = self.enterContext(patch.object(studio.rvc, "start", return_value=process))
+        spawn: AsyncMock = self.enterContext(
+            patch.object(studio.rvc, "start", return_value=process)
+        )
         order: list[str] = []
 
         async def launch() -> httpx.AsyncClient:
@@ -66,9 +69,12 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
             order.append("synthesized")
             yield b"input"
 
-        with patch.object(studio, "launch", launch), patch.object(studio, "verify_profile", verify), patch.object(
-            studio, "_pcm", pcm
-        ), patch.object(studio.rvc, "convert", return_value=b"1234"):
+        with (
+            patch.object(studio, "launch", launch),
+            patch.object(studio, "verify_profile", verify),
+            patch.object(studio, "_pcm", pcm),
+            patch.object(studio.rvc, "convert", return_value=b"1234"),
+        ):
             await asyncio.gather(studio.warm(), studio.warm())
         self.assertEqual(order, ["launched", "verified", "synthesized"])
         self.assertTrue(studio.ready)
@@ -127,7 +133,7 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
             abandoned.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await abandoned
-            await asyncio.wait_for(studio.close(), .5)
+            await asyncio.wait_for(studio.close(), 0.5)
         self.assertFalse(studio.conversions)
         self.assertFalse(studio.ready)
 
@@ -201,10 +207,14 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
         def reply(request: httpx.Request) -> httpx.Response:
             body: dict[str, Any] = json.loads(request.content)
             self.assertNotIn("stream_format", body)
-            self.assertEqual((body["speed"], body["num_step"], body["seed"]), (1., 32, 106))
-            return httpx.Response(200, headers={"content-type": "audio/pcm"}, stream=Body([b"a", b"bcd"]))
+            self.assertEqual((body["speed"], body["num_step"], body["seed"]), (1.0, 32, 106))
+            return httpx.Response(
+                200, headers={"content-type": "audio/pcm"}, stream=Body([b"a", b"bcd"])
+            )
 
-        async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(reply)) as client:
+        async with httpx.AsyncClient(
+            base_url="http://localhost", transport=httpx.MockTransport(reply)
+        ) as client:
             studio.http = client
             with patch.object(RvcWorker, "convert", AsyncMock(return_value=converted)) as convert:
                 blocks: list[bytes] = [part async for part in studio.stream("Тест")]
@@ -223,9 +233,14 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
         async def pcm(*args: Any, **kwargs: Any) -> AsyncIterator[bytes]:
             yield b"abcd"
 
-        with patch.object(studio, "_pcm", pcm), patch.object(
-            RvcWorker, "convert", AsyncMock(return_value=b"1234"),
-        ) as convert:
+        with (
+            patch.object(studio, "_pcm", pcm),
+            patch.object(
+                RvcWorker,
+                "convert",
+                AsyncMock(return_value=b"1234"),
+            ) as convert,
+        ):
             first: bytes = await studio.wav("Привіт!")
             self.assertEqual(await studio.wav("Привіт!"), first)
             convert.assert_awaited_once()
@@ -263,40 +278,61 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
             kill.assert_called_once()
             process.communicate.assert_awaited_once()
 
-    async def synthesize(self, blocks: list[bytes], status: int = 200, mime: str = "audio/pcm") -> bytes:
+    async def synthesize(
+        self, blocks: list[bytes], status: int = 200, mime: str = "audio/pcm"
+    ) -> bytes:
         def reply(request: httpx.Request) -> httpx.Response:
             self.assertEqual(request.url.path, "/v1/audio/speech")
-            self.assertEqual(json.loads(request.content), {
-                "input": "Привіт", "voice": "id", "language": "uk", "model": "omnivoice",
-                "stream_format": "audio", "response_format": "pcm", "num_step": 16, "speed": SYNTHESIS_SPEED,
-            })
+            self.assertEqual(
+                json.loads(request.content),
+                {
+                    "input": "Привіт",
+                    "voice": "id",
+                    "language": "uk",
+                    "model": "omnivoice",
+                    "stream_format": "audio",
+                    "response_format": "pcm",
+                    "num_step": 16,
+                    "speed": SYNTHESIS_SPEED,
+                },
+            )
             return httpx.Response(status, headers={"content-type": mime}, stream=Body(blocks))
 
         studio: VoiceStudio = VoiceStudio()
         studio.profile = "id"
-        async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(reply)) as client:
+        async with httpx.AsyncClient(
+            base_url="http://localhost", transport=httpx.MockTransport(reply)
+        ) as client:
             studio.http = client
             parts: list[bytes] = [part async for part in studio._pcm("Привіт")]
             self.assertTrue(all(0 < len(part) <= 9600 and not len(part) % 2 for part in parts))
             return b"".join(parts)
 
     async def test_buffered_wav(self) -> None:
-        tone: bytes = (12000 * np.sin(2 * np.pi * 440 * np.arange(24000) / 24000)).astype("<i2").tobytes()
+        tone: bytes = (
+            (12000 * np.sin(2 * np.pi * 440 * np.arange(24000) / 24000)).astype("<i2").tobytes()
+        )
 
         formats: list[str | None] = []
 
         def reply(request: httpx.Request) -> httpx.Response:
             formats.append(json.loads(request.content).get("stream_format"))
             self.assertAlmostEqual(json.loads(request.content)["speed"], 0.95407, places=5)
-            return httpx.Response(200, headers={"content-type": "audio/pcm"}, stream=Body([tone[:501], tone[501:]]))
+            return httpx.Response(
+                200, headers={"content-type": "audio/pcm"}, stream=Body([tone[:501], tone[501:]])
+            )
 
         studio: VoiceStudio = VoiceStudio()
         studio.profile = "id"
-        async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(reply)) as client:
+        async with httpx.AsyncClient(
+            base_url="http://localhost", transport=httpx.MockTransport(reply)
+        ) as client:
             studio.http = client
             with wave.open(BytesIO(await studio.wav("Test"))) as audio:
                 self.assertEqual(audio.getparams()[:3], (1, 2, 24000))
-                samples: np.ndarray = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2")
+                samples: np.ndarray = np.frombuffer(
+                    audio.readframes(audio.getnframes()), dtype="<i2"
+                )
                 self.assertAlmostEqual(SYNTHESIS_SPEED * 24000 / len(samples), 0.85, places=4)
                 peak: int = int(np.argmax(np.abs(np.fft.rfft(samples))))
                 self.assertAlmostEqual(peak * 24000 / len(samples), 440 * 2 ** (-2 / 12), delta=1)
@@ -327,12 +363,19 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
             calls.append(request.url.path)
             return httpx.Response(200, headers={"content-type": "audio/pcm"}, content=b"12" * 100)
 
-        async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(reply)) as client:
+        async with httpx.AsyncClient(
+            base_url="http://localhost", transport=httpx.MockTransport(reply)
+        ) as client:
             studio.http = client
             studio.directory = TemporaryDirectory()
             Path(studio.directory.name, "api.cuda").touch()
-            with patch.object(studio, "launch", AsyncMock(return_value=client)) as launch, patch.object(
-                studio, "verify_profile", AsyncMock(return_value="id"),
+            with (
+                patch.object(studio, "launch", AsyncMock(return_value=client)) as launch,
+                patch.object(
+                    studio,
+                    "verify_profile",
+                    AsyncMock(return_value="id"),
+                ),
             ):
                 await asyncio.gather(studio.warm(), studio.warm())
                 launch.assert_awaited_once()
@@ -347,7 +390,9 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(request.url.path.startswith("/models/licenses/details/"))
             return httpx.Response(200, json={"acceptance": {"accepted": False}})
 
-        async with httpx.AsyncClient(base_url="http://localhost", transport=httpx.MockTransport(reply)) as client:
+        async with httpx.AsyncClient(
+            base_url="http://localhost", transport=httpx.MockTransport(reply)
+        ) as client:
             with self.assertRaises(PermissionError):
                 await VoiceStudio().verify_profile(client, install=True)
 
@@ -361,7 +406,10 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
             return studio.http
 
-        with patch.object(studio, "launch", launch), patch.dict(os.environ, {"SENKO_TTS_PROVIDER": "voicestudio"}):
+        with (
+            patch.object(studio, "launch", launch),
+            patch.dict(os.environ, {"SENKO_TTS_PROVIDER": "voicestudio"}),
+        ):
             voice: SenkoVoice = SenkoVoice()
             voice.studio = studio
             task: asyncio.Task[None] = asyncio.create_task(voice.tts_worker())
@@ -392,9 +440,15 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"SENKO_TTS_PROVIDER": "voicestudio"}, clear=True):
             voice: SenkoVoice = SenkoVoice(deliver)
         assert voice.studio
-        with patch.object(Queues, "tts_queue", asyncio.Queue()), patch.object(
-            voice.studio, "warm", AsyncMock(),
-        ), patch.object(voice.studio, "stream", stream):
+        with (
+            patch.object(Queues, "tts_queue", asyncio.Queue()),
+            patch.object(
+                voice.studio,
+                "warm",
+                AsyncMock(),
+            ),
+            patch.object(voice.studio, "stream", stream),
+        ):
             task: asyncio.Task[None] = asyncio.create_task(voice.tts_worker())
             try:
                 await Queues.tts_queue.put(("a", "old"))
@@ -406,7 +460,10 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(closed.is_set())
                 await Queues.tts_queue.put(("b", "new"))
                 await asyncio.wait_for(Queues.tts_queue.join(), 1)
-                self.assertEqual([p.action for p in packets], ["start", "chunk", "cancel", "start", "chunk", "end"])
+                self.assertEqual(
+                    [p.action for p in packets],
+                    ["start", "chunk", "cancel", "start", "chunk", "end"],
+                )
                 self.assertEqual(packets[-1].generation, NewMessage.generation)
                 self.assertFalse(task.done())
             finally:
@@ -418,7 +475,10 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
         player: Player = Player.__new__(Player)
         Player.__init__(player)
         output: Any = np.zeros((3, 1), dtype=np.float32)
-        with patch.object(DesktopQueues, "audio_queue", asyncio.Queue()), patch("audio.output.sd.stop"):
+        with (
+            patch.object(DesktopQueues, "audio_queue", asyncio.Queue()),
+            patch("audio.output.sd.stop"),
+        ):
             await player.receive_pcm(Packet("a", "s", 4, 0, "start"))
             with self.assertRaises(ValueError):
                 await player.receive_pcm(Packet("a", "s", 3, 1, "chunk", b"ab"))
@@ -427,12 +487,12 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
             await player.receive_pcm(Packet("a", "s", 4, 1, "chunk", b"\x00\x40"))
             assert player.pcm
             player.pcm.render(output, 3, None, 100)
-            self.assertEqual(output[:, 0].tolist(), [.5, 0, 0])
+            self.assertEqual(output[:, 0].tolist(), [0.5, 0, 0])
             await player.receive_pcm(Packet("a", "s", 4, 2, "chunk", b"\x00\xc0"))
             await player.receive_pcm(Packet("a", "s", 4, 3, "end"))
             with self.assertRaises(sd.CallbackStop):
                 player.pcm.render(output, 3, None, 100)
-            self.assertEqual(output[:, 0].tolist(), [-.5, 0, 0])
+            self.assertEqual(output[:, 0].tolist(), [-0.5, 0, 0])
             await player.interrupt()
             with self.assertRaises(ValueError):
                 await player.receive_pcm(Packet("a", "s", 4, 4, "chunk", b"ab"))

@@ -15,18 +15,9 @@ class AsyncEvent[**P]:
         self._handles.remove(func)
 
     async def emit(self, *args: P.args, **kwargs: P.kwargs) -> None:
-        coroutines: list[Awaitable[None]] = [
-            handles(*args, **kwargs)
-            for handles in self._handles
-        ]
+        coroutines: list[Awaitable[None]] = [handles(*args, **kwargs) for handles in self._handles]
         await asyncio.gather(*coroutines)
 
-    def __call__(
-        self,
-        func: Callable[P, Awaitable[None]]
-    ) -> Callable[P, Awaitable[None]]:
+    def __call__(self, func: Callable[P, Awaitable[None]]) -> Callable[P, Awaitable[None]]:
         self.subscribe(func)
         return func
-
-
-

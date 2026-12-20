@@ -26,5 +26,3 @@ class ToolShema(BaseModel):
     description: str
     parameters: Parameter
     strict: bool = True
-
-

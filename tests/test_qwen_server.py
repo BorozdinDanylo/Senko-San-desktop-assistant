@@ -1,4 +1,5 @@
 """Use ephemeral loopback sockets to check supervised model restarts."""
+
 import socket
 import unittest
 
@@ -10,7 +11,11 @@ class QwenServerTests(unittest.TestCase):
     def test_wait_for_weights_before_starting_core(self) -> None:
         with patch("deployment.qwen.HTTPConnection") as factory, patch("deployment.qwen.sleep"):
             connection: Mock = factory.return_value
-            connection.getresponse.side_effect = [ConnectionRefusedError(), Mock(status=503), Mock(status=200)]
+            connection.getresponse.side_effect = [
+                ConnectionRefusedError(),
+                Mock(status=503),
+                Mock(status=200),
+            ]
             wait_ready(18089)
             factory.assert_called_with("127.0.0.1", 18089, timeout=2)
             connection.request.assert_called_with("GET", "/health")

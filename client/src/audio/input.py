@@ -15,10 +15,10 @@ SAMPLE_RATE = 16_000
 MIN_VOICED_SAMPLES: int = SAMPLE_RATE * 3 // 10
 try:
     MAX_SILENT_LENGTH: float = float(os.getenv("SENKO_ENDPOINT_SECONDS", "0.6"))
-    if not .3 <= MAX_SILENT_LENGTH <= 2:
+    if not 0.3 <= MAX_SILENT_LENGTH <= 2:
         raise ValueError
 except ValueError:
-    MAX_SILENT_LENGTH = .6
+    MAX_SILENT_LENGTH = 0.6
 MIN_VOLUME = -35
 INTERRUPT_SECONDS: float = 2.0
 MICROPHONE_RETRY_DELAY: float = 5.0
@@ -129,21 +129,24 @@ class Microphone:
             return
         self.sound_buffer.append(audio_data)
         self.recorded_samples += len(audio_data)
-        if not self.silent_samples and not self.interrupt_sent and self.recorded_samples >= SAMPLE_RATE * INTERRUPT_SECONDS:
+        if (
+            not self.silent_samples
+            and not self.interrupt_sent
+            and self.recorded_samples >= SAMPLE_RATE * INTERRUPT_SECONDS
+        ):
             self.interrupt_sent = True
             asyncio.run_coroutine_threadsafe(Events.on_interrupt.emit(), self.loop)
-
 
     async def create_stream(self) -> None:
         while True:
             try:
                 with sd.InputStream(
-                        device="pipewire",
-                        samplerate=SAMPLE_RATE,
-                        channels=1,
-                        dtype="float32",
-                        callback=self.sound_buffer_control,
-                        blocksize=1600,  # приблизно 100 ms
+                    device="pipewire",
+                    samplerate=SAMPLE_RATE,
+                    channels=1,
+                    dtype="float32",
+                    callback=self.sound_buffer_control,
+                    blocksize=1600,  # приблизно 100 ms
                 ):
                     self.start_silent_at = monotonic()
                     print("Stream Started")
@@ -153,7 +156,8 @@ class Microphone:
             except sd.PortAudioError as error:
                 logger.warning(
                     "Cannot open microphone: %s; retrying in %s seconds",
-                    error, MICROPHONE_RETRY_DELAY,
+                    error,
+                    MICROPHONE_RETRY_DELAY,
                 )
             finally:
                 self.clear_recording()
@@ -228,5 +232,3 @@ class Microphone:
 
 
 __all__ = ["Microphone"]
-
-

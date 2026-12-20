@@ -35,7 +35,6 @@ class Runtime(metaclass=SingletonMeta):
         self.voice: SenkoVoice = SenkoVoice(self.ipc.send_pcm)
         self.ipc.start()
 
-
     async def finish_response(self) -> None:
         await Queues.audio_queue.join()
         await Queues.text_analiz.join()
@@ -53,13 +52,7 @@ class Runtime(metaclass=SingletonMeta):
             resources.push_async_callback(self.ipc.close)
             resources.push_async_callback(self.voice.close)
 
-
     @staticmethod
     @Events.on_audio_receiving
     async def audio_receiving(audio: AudioArray) -> None:
         await Queues.audio_queue.put(audio)
-
-
-
-
-

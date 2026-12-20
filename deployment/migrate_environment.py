@@ -8,13 +8,17 @@ from dotenv import dotenv_values
 
 
 REQUIRED_KEYS: tuple[str, ...] = (
-    "OPENAI_API_KEY", "SENKO_SAN_API_KEY", "SENKO_SAN_VOICE_ID",
+    "OPENAI_API_KEY",
+    "SENKO_SAN_API_KEY",
+    "SENKO_SAN_VOICE_ID",
 )
 
 
 def environment_text(source: Path) -> str:
     values: dict[str, str | None] = dict(dotenv_values(source, interpolate=False))
-    required: tuple[str, ...] = ("OPENAI_API_KEY",) if values.get("SENKO_TTS_PROVIDER") == "voicestudio" else REQUIRED_KEYS
+    required: tuple[str, ...] = (
+        ("OPENAI_API_KEY",) if values.get("SENKO_TTS_PROVIDER") == "voicestudio" else REQUIRED_KEYS
+    )
     if any(not values.get(key) for key in required):
         raise ValueError("Required Core credentials are missing; values were not printed")
 
@@ -24,7 +28,9 @@ def environment_text(source: Path) -> str:
             raise ValueError("Unsupported environment entry; values were not printed")
         if any(character in value for character in ("\n", "\r", "\0")) or "${" in value:
             raise ValueError("Multiline values and variable interpolation require manual migration")
-        escaped: str = value.replace("\\", "\\\\").replace('"', '\\"').replace('`', '\\`').replace('$', '\\$')
+        escaped: str = (
+            value.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("$", "\\$")
+        )
         lines.append(f'{key}="{escaped}"\n')
 
     return "".join(lines)
@@ -65,14 +71,18 @@ def main() -> None:
         raise SystemExit("Run from an administrator root shell; no credentials were read")
     try:
         migrate_environment(
-            Path("/opt/senko/.env"), Path("/etc/senka/core.env"), Path("/etc/senka/legacy.env"),
+            Path("/opt/senko/.env"),
+            Path("/etc/senka/core.env"),
+            Path("/etc/senka/legacy.env"),
         )
         os.chown("/etc/senka", 0, 0)
         os.chown("/etc/senka/core.env", 0, 0)
         if Path("/etc/senka/legacy.env").exists():
             os.chown("/etc/senka/legacy.env", 0, 0)
-    except (OSError, ValueError):
-        raise SystemExit("Credential migration failed; no values were printed. Inspect paths and format privately.") from None
+    except OSError, ValueError:
+        raise SystemExit(
+            "Credential migration failed; no values were printed. Inspect paths and format privately."
+        ) from None
     print("Core credentials prepared; no values were printed")
 
 

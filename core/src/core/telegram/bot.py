@@ -17,7 +17,12 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 
 class TelegramBot:
-    def __init__(self, config: TelegramConfig, inbox: TelegramInbox, transcribe: Callable[[bytes], Awaitable[str]]) -> None:
+    def __init__(
+        self,
+        config: TelegramConfig,
+        inbox: TelegramInbox,
+        transcribe: Callable[[bytes], Awaitable[str]],
+    ) -> None:
         self.config: TelegramConfig = config
         self.inbox: TelegramInbox = inbox
         self.transcribe: Callable[[bytes], Awaitable[str]] = transcribe
@@ -29,11 +34,14 @@ class TelegramBot:
     async def call(self, method: str, **parameters: Any) -> Any:
         try:
             response: httpx.Response = await self.http.post(
-                f"https://api.telegram.org/bot{self.config.bot_token}/{method}", json=parameters,
+                f"https://api.telegram.org/bot{self.config.bot_token}/{method}",
+                json=parameters,
             )
             data: dict[str, Any] = response.json()
             if not response.is_success or not data.get("ok"):
-                raise RuntimeError(f"Telegram Bot API {method} failed (status {response.status_code})")
+                raise RuntimeError(
+                    f"Telegram Bot API {method} failed (status {response.status_code})"
+                )
             return data["result"]
         except httpx.HTTPError:
             # HTTPX exception strings contain the URL, including the bot token.
@@ -51,8 +59,11 @@ class TelegramBot:
         message: dict[str, Any] = update.get("message", {})
         if self.authorized(message):
             self.inbox.add(
-                "bot", f"{self.identity}:{update['update_id']}",
-                {**message, "_bot_id": self.identity}, offset, self.offset_key,
+                "bot",
+                f"{self.identity}:{update['update_id']}",
+                {**message, "_bot_id": self.identity},
+                offset,
+                self.offset_key,
             )
         else:
             self.inbox.set_offset(offset, self.offset_key)
@@ -63,7 +74,10 @@ class TelegramBot:
                 if self.bot_id is None:
                     self.bot_id = (await self.call("getMe"))["id"]
                 updates: list[dict[str, Any]] = await self.call(
-                    "getUpdates", offset=self.inbox.offset(self.offset_key), timeout=30, allowed_updates=["message"],
+                    "getUpdates",
+                    offset=self.inbox.offset(self.offset_key),
+                    timeout=30,
+                    allowed_updates=["message"],
                 )
                 for update in updates:
                     self.receive(update)
@@ -78,7 +92,8 @@ class TelegramBot:
         audio: io.BytesIO = io.BytesIO()
         try:
             async with self.http.stream(
-                "GET", f"https://api.telegram.org/file/bot{self.config.bot_token}/{file['file_path']}",
+                "GET",
+                f"https://api.telegram.org/file/bot{self.config.bot_token}/{file['file_path']}",
             ) as response:
                 if not response.is_success:
                     raise RuntimeError("Telegram voice download failed")
@@ -95,8 +110,14 @@ class TelegramBot:
 
         photos: list[dict[str, Any]] = message.get("photo", [])
         sticker: dict[str, Any] = message.get("sticker", {})
-        attachment: dict[str, Any] = photos[-1] if photos else (
-            sticker.get("thumbnail", {}) if sticker.get("is_animated") or sticker.get("is_video") else sticker
+        attachment: dict[str, Any] = (
+            photos[-1]
+            if photos
+            else (
+                sticker.get("thumbnail", {})
+                if sticker.get("is_animated") or sticker.get("is_video")
+                else sticker
+            )
         )
         if not attachment:
             return None
@@ -105,7 +126,10 @@ class TelegramBot:
         file: dict[str, Any] = await self.call("getFile", file_id=attachment["file_id"])
         data: bytearray = bytearray()
         try:
-            async with self.http.stream("GET", f"https://api.telegram.org/file/bot{self.config.bot_token}/{file['file_path']}") as response:
+            async with self.http.stream(
+                "GET",
+                f"https://api.telegram.org/file/bot{self.config.bot_token}/{file['file_path']}",
+            ) as response:
                 if not response.is_success:
                     raise RuntimeError("Telegram image download failed")
                 async for chunk in response.aiter_bytes():
@@ -135,7 +159,10 @@ class TelegramBot:
         ids: list[int] = []
         # 2000 code points fit the 4096 UTF-16-unit limit even for astral characters.
         for start in range(0, len(text), 2000):
-            parameters: dict[str, Any] = {"chat_id": self.config.owner_id, "text": text[start:start + 2000]}
+            parameters: dict[str, Any] = {
+                "chat_id": self.config.owner_id,
+                "text": text[start : start + 2000],
+            }
             if reply_to_message_id is not None:
                 parameters["reply_parameters"] = {"message_id": reply_to_message_id}
             result: dict[str, Any] = await self.call("sendMessage", **parameters)
@@ -143,7 +170,10 @@ class TelegramBot:
         return ids
 
     async def send_photo(
-        self, path: str, caption: str = "", reply_to_message_id: int | None = None,
+        self,
+        path: str,
+        caption: str = "",
+        reply_to_message_id: int | None = None,
     ) -> int:
         from core.telegram.citations import render_links
         from core.telegram.media import validate_photo
@@ -163,11 +193,14 @@ class TelegramBot:
                 validate_photo(file, caption)
                 response: httpx.Response = await self.http.post(
                     f"https://api.telegram.org/bot{self.config.bot_token}/sendPhoto",
-                    data=parameters, files={"photo": (photo.name, file)},
+                    data=parameters,
+                    files={"photo": (photo.name, file)},
                 )
             data: dict[str, Any] = response.json()
             if not response.is_success or not data.get("ok"):
-                raise RuntimeError(f"Telegram Bot API sendPhoto failed (status {response.status_code})")
+                raise RuntimeError(
+                    f"Telegram Bot API sendPhoto failed (status {response.status_code})"
+                )
             return data["result"]["message_id"]
         except httpx.HTTPError:
             raise RuntimeError("Telegram Bot API sendPhoto connection failed") from None
