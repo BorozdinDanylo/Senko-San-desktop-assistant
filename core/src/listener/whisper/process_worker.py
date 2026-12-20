@@ -1,4 +1,5 @@
 """Native speech libraries and CUDA live exclusively in this disposable process."""
+
 import io
 import json
 import os
@@ -15,9 +16,13 @@ def main() -> None:
 
     device: str = os.environ.get("SENKO_WHISPER_DEVICE", "cuda")
     model: Any = WhisperModel(
-        os.environ.get("SENKO_WHISPER_MODEL", "large-v3"), device=device,
-        compute_type=os.environ.get("SENKO_WHISPER_COMPUTE_TYPE", "int8" if device == "cpu" else "float16"),
-        cpu_threads=int(os.environ.get("SENKO_WHISPER_CPU_THREADS", "2")), local_files_only=True,
+        os.environ.get("SENKO_WHISPER_MODEL", "large-v3"),
+        device=device,
+        compute_type=os.environ.get(
+            "SENKO_WHISPER_COMPUTE_TYPE", "int8" if device == "cpu" else "float16"
+        ),
+        cpu_threads=int(os.environ.get("SENKO_WHISPER_CPU_THREADS", "2")),
+        local_files_only=True,
     )
     language: str = os.environ.get("SENKO_WHISPER_LANGUAGE", "uk")
     segments: Any
@@ -31,11 +36,16 @@ def main() -> None:
             if device == "cuda":
                 try:
                     segments, _ = model.transcribe(
-                        np.zeros(16000, dtype=np.float32), language=language, vad_filter=False,
-                        temperature=0.0, beam_size=1, max_new_tokens=1, without_timestamps=True,
+                        np.zeros(16000, dtype=np.float32),
+                        language=language,
+                        vad_filter=False,
+                        temperature=0.0,
+                        beam_size=1,
+                        max_new_tokens=1,
+                        without_timestamps=True,
                     )
                     tuple(segments)
-                except (ValueError, RuntimeError):
+                except ValueError, RuntimeError:
                     # An optional warm-up must not prevent a regular request.
                     pass
             ready: bytes = b'{"text":""}'
@@ -49,7 +59,11 @@ def main() -> None:
             return
         result: dict[str, str]
         try:
-            samples: Any = decode_audio(io.BytesIO(audio), sampling_rate=16000) if request["encoded"] else np.frombuffer(audio, dtype="<f4")
+            samples: Any = (
+                decode_audio(io.BytesIO(audio), sampling_rate=16000)
+                if request["encoded"]
+                else np.frombuffer(audio, dtype="<f4")
+            )
             segments, _ = model.transcribe(samples, language=language, vad_filter=True)
             result = {"text": " ".join(segment.text.strip() for segment in segments).strip()}
         except Exception as error:

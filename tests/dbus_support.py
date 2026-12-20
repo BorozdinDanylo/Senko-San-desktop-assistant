@@ -11,7 +11,9 @@ from deployment.configure_dbus import bus_config
 
 class PrivateDaemon:
     def __init__(self) -> None:
-        self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory(prefix="senko-dbus-")
+        self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory(
+            prefix="senko-dbus-"
+        )
         self.root: Path = Path(self.directory.name)
         self.socket: Path = self.root / "senko.sock"
         self.config: Path = self.root / "bus.conf"
@@ -20,12 +22,19 @@ class PrivateDaemon:
         self.config.write_text(bus_config(os.getuid(), [os.getuid()], self.socket))
 
     async def start(self, notify: Path | None = None) -> None:
-        environment: dict[str, str] = {key: value for key, value in os.environ.items() if key != "NOTIFY_SOCKET"}
+        environment: dict[str, str] = {
+            key: value for key, value in os.environ.items() if key != "NOTIFY_SOCKET"
+        }
         if notify is not None:
             environment["NOTIFY_SOCKET"] = str(notify)
         self.process = await asyncio.create_subprocess_exec(
-            "dbus-daemon", "--nofork", "--nopidfile", f"--config-file={self.config}",
-            stdout=self.log, stderr=self.log, env=environment,
+            "dbus-daemon",
+            "--nofork",
+            "--nopidfile",
+            f"--config-file={self.config}",
+            stdout=self.log,
+            stderr=self.log,
+            env=environment,
         )
         async with asyncio.timeout(5):
             while not self.socket.exists():

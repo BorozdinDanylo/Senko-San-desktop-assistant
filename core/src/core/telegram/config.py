@@ -20,9 +20,16 @@ class TelegramConfig:
             owner_id=int(os.getenv("TELEGRAM_OWNER_ID", "").strip() or "0"),
             api_id=int(os.getenv("TELEGRAM_API_ID", "").strip() or "0"),
             api_hash=os.getenv("TELEGRAM_API_HASH", "").strip(),
-            account_enabled=os.getenv("TELEGRAM_ACCOUNT_ENABLED", "").strip().lower() in {"1", "true", "yes"},
-            chat_ids=frozenset(int(value.strip()) for value in os.getenv("TELEGRAM_ACCOUNT_CHAT_IDS", "").split(",") if value.strip()),
-            directory=Path(os.getenv("TELEGRAM_STATE_DIR", "").strip() or str(cls.directory)).expanduser(),
+            account_enabled=os.getenv("TELEGRAM_ACCOUNT_ENABLED", "").strip().lower()
+            in {"1", "true", "yes"},
+            chat_ids=frozenset(
+                int(value.strip())
+                for value in os.getenv("TELEGRAM_ACCOUNT_CHAT_IDS", "").split(",")
+                if value.strip()
+            ),
+            directory=Path(
+                os.getenv("TELEGRAM_STATE_DIR", "").strip() or str(cls.directory)
+            ).expanduser(),
         )
 
     @property

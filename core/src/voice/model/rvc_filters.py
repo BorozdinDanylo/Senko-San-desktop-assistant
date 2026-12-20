@@ -1,4 +1,5 @@
 """Large one-dimensional Gaussian filters for the isolated RVC worker."""
+
 from functools import lru_cache
 
 import numpy as np

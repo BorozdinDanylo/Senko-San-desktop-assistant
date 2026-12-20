@@ -1,4 +1,5 @@
 """One producer on the event loop, one PortAudio callback consuming the deque."""
+
 import asyncio
 from collections import deque
 import logging
@@ -25,12 +26,15 @@ class Playback:
         self.loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
 
     def matches(self, packet: Packet) -> bool:
-        return (packet.response == self.start.response and packet.stream == self.start.stream
-                and packet.generation == self.start.generation)
+        return (
+            packet.response == self.start.response
+            and packet.stream == self.start.stream
+            and packet.generation == self.start.generation
+        )
 
     async def append(self, packet: Packet) -> None:
         while len(self.blocks) >= 5 and not self.cancelled:
-            await asyncio.sleep(.005)
+            await asyncio.sleep(0.005)
         if self.cancelled or self.ended or packet.sequence != self.sequence:
             raise ValueError("Stale or unordered audio")
         self.sequence += 1
@@ -49,11 +53,19 @@ class Playback:
             count: int = min(len(block) - self.offset, frames - position)
             if not self.started:
                 self.started = True
-                delay: float = getattr(timing, "outputBufferDacTime", 0) - getattr(timing, "currentTime", 0)
-                self.loop.call_soon_threadsafe(logger.info, "audio_start response=%s monotonic=%.6f",
-                                               self.start.response, monotonic() + delay)
-            out[position:position + count, 0] = np.clip(
-                block[self.offset:self.offset + count] * (volume / 100), -1, 1,
+                delay: float = getattr(timing, "outputBufferDacTime", 0) - getattr(
+                    timing, "currentTime", 0
+                )
+                self.loop.call_soon_threadsafe(
+                    logger.info,
+                    "audio_start response=%s monotonic=%.6f",
+                    self.start.response,
+                    monotonic() + delay,
+                )
+            out[position : position + count, 0] = np.clip(
+                block[self.offset : self.offset + count] * (volume / 100),
+                -1,
+                1,
             )
             position += count
             self.offset += count

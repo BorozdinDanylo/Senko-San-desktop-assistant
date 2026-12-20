@@ -1,4 +1,5 @@
 """Real isolated PTY lifecycle without Codex/API initialization or owner shell state."""
+
 from pathlib import Path
 import subprocess
 import sys
@@ -6,7 +7,7 @@ import textwrap
 import unittest
 
 
-BOOTSTRAP: str = '''
+BOOTSTRAP: str = """
 import asyncio, importlib, os, sys, threading, types
 from pathlib import Path
 from typing import Any
@@ -19,19 +20,22 @@ with patch("pexpect.spawn") as spawn:
     from tools.terminal.terminal_tool import TerminalTool
     assert TerminalTool.process is None
     spawn.assert_not_called()
-'''
+"""
 
 
 class TerminalLifecycleTests(unittest.TestCase):
     def run_isolated(self, body: str) -> None:
         result: subprocess.CompletedProcess[str] = subprocess.run(
             [sys.executable, "-c", BOOTSTRAP + textwrap.dedent(body)],
-            cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=15,
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
     def test_shell_and_isolated_python_skills_observe_owner_time_after_restart(self) -> None:
-        self.run_isolated('''
+        self.run_isolated("""
             async def main() -> None:
                 # Winter and summer UTC timestamps just before midnight.
                 probe: str = ("python3 -I -c 'from datetime import datetime; "
@@ -47,10 +51,10 @@ class TerminalLifecycleTests(unittest.TestCase):
                 finally:
                     await TerminalTool.close()
             asyncio.run(main())
-        ''')
+        """)
 
     def test_import_is_lazy_and_all_entrypoints_recreate_owned_session(self) -> None:
-        self.run_isolated('''
+        self.run_isolated("""
             async def main() -> None:
                 assert "terminal_command" in TerminalTool.tools
                 assert "terminal_read" in TerminalTool.tools
@@ -72,10 +76,10 @@ class TerminalLifecycleTests(unittest.TestCase):
                 await TerminalTool.close()
                 assert not second.isalive()
             asyncio.run(main())
-        ''')
+        """)
 
     def test_restart_reaps_blocked_shell_and_timeout_recovers(self) -> None:
-        self.run_isolated('''
+        self.run_isolated("""
             async def main() -> None:
                 assert "terminal_restart" in TerminalTool.tools
                 await TerminalTool.command("export OLD=1")
@@ -97,10 +101,10 @@ class TerminalLifecycleTests(unittest.TestCase):
                 assert await TerminalTool.command("echo ready") == "ready"
                 await TerminalTool.close()
             asyncio.run(main())
-        ''')
+        """)
 
     def test_sleep_hook_and_shutdown_reap_shell_and_allow_recreation(self) -> None:
-        self.run_isolated('''
+        self.run_isolated("""
             from types import SimpleNamespace
             from unittest.mock import AsyncMock
             from core.components.runtime import Runtime, close_terminal
@@ -131,10 +135,10 @@ class TerminalLifecycleTests(unittest.TestCase):
                 await Runtime.close(runtime)
                 assert TerminalTool.process is None and not second.isalive()
             asyncio.run(main())
-        ''')
+        """)
 
     def test_close_cancels_waiting_command_and_queued_command_does_not_run(self) -> None:
-        self.run_isolated('''
+        self.run_isolated("""
             async def main() -> None:
                 await TerminalTool.command("printf ready")
                 process: Any = TerminalTool.process
@@ -148,10 +152,10 @@ class TerminalLifecycleTests(unittest.TestCase):
                 assert isinstance(results[1], ValueError), results
                 assert TerminalTool.process is None and not process.isalive()
             asyncio.run(main())
-        ''')
+        """)
 
     def test_repeated_close_during_spawn_joins_thread_before_return(self) -> None:
-        self.run_isolated('''
+        self.run_isolated("""
             async def main() -> None:
                 entered: threading.Event = threading.Event()
                 release: threading.Event = threading.Event()
@@ -175,10 +179,10 @@ class TerminalLifecycleTests(unittest.TestCase):
                     assert TerminalTool.process is None
                     assert TerminalTool.stream is None and TerminalTool.screen_buffer is None
             asyncio.run(main())
-        ''')
+        """)
 
     def test_native_callback_cancellation_does_not_spin(self) -> None:
-        self.run_isolated('''
+        self.run_isolated("""
             async def main() -> None:
                 def cancelled() -> None:
                     raise asyncio.CancelledError
@@ -190,10 +194,10 @@ class TerminalLifecycleTests(unittest.TestCase):
                     raise AssertionError("callback cancellation was swallowed")
                 assert TerminalTool.process is None
             asyncio.run(main())
-        ''')
+        """)
 
     def test_multiline_output_and_prompt_text_cannot_shift_following_results(self) -> None:
-        self.run_isolated(r'''
+        self.run_isolated(r"""
             async def main() -> None:
                 try:
                     output: str = await TerminalTool.command("printf first\nprintf second\n# trailing comment")
@@ -209,10 +213,10 @@ class TerminalLifecycleTests(unittest.TestCase):
                 finally:
                     await TerminalTool.close()
             asyncio.run(main())
-        ''')
+        """)
 
     def test_verbose_command_keeps_both_ends_and_drains_without_desynchronizing(self) -> None:
-        self.run_isolated(r'''
+        self.run_isolated(r"""
             async def main() -> None:
                 try:
                     output: str = await TerminalTool.command("printf 'first%080000dlast' 1")
@@ -231,4 +235,4 @@ class TerminalLifecycleTests(unittest.TestCase):
                 finally:
                     await TerminalTool.close()
             asyncio.run(main())
-        ''')
+        """)

@@ -30,13 +30,18 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
             process.returncode = 0
             process.wait.return_value = 0
             environment: dict[str, str] = {"WAYLAND_DISPLAY": "wayland-0"} if wayland else {}
-            with patch.dict(os.environ, environment, clear=True), patch(
-                "asyncio.create_subprocess_exec", return_value=process,
-            ) as spawn:
+            with (
+                patch.dict(os.environ, environment, clear=True),
+                patch(
+                    "asyncio.create_subprocess_exec",
+                    return_value=process,
+                ) as spawn,
+            ):
                 self.assertEqual(await capture_screen(), PNG)
-            self.assertEqual(spawn.call_args.args, (
-                ("grim", "-t", "png", "-") if wayland else ("import", "-window", "root", "png:-")
-            ))
+            self.assertEqual(
+                spawn.call_args.args,
+                (("grim", "-t", "png", "-") if wayland else ("import", "-window", "root", "png:-")),
+            )
 
     async def test_capture_failure_terminates_process(self) -> None:
         process: Any = AsyncMock()
@@ -85,12 +90,24 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         runtime: Any = unittest.mock.Mock()
         runtime.ipc.capture_screen = AsyncMock(return_value=PNG)
         with patch("core.components.runtime.Runtime", return_value=runtime):
-            result: Any = await Tool.execute(ResponseFunctionToolCall(
-                type="function_call", name="vision_screenshot", arguments="{}", call_id="capture", id="call",
-            ))
+            result: Any = await Tool.execute(
+                ResponseFunctionToolCall(
+                    type="function_call",
+                    name="vision_screenshot",
+                    arguments="{}",
+                    call_id="capture",
+                    id="call",
+                )
+            )
         self.assertEqual(result["call_id"], "capture")
-        self.assertEqual(result["output"], [{
-            "type": "input_image", "detail": "high",
-            "image_url": "data:image/png;base64," + base64.b64encode(PNG).decode("ascii"),
-        }])
+        self.assertEqual(
+            result["output"],
+            [
+                {
+                    "type": "input_image",
+                    "detail": "high",
+                    "image_url": "data:image/png;base64," + base64.b64encode(PNG).decode("ascii"),
+                }
+            ],
+        )
         self.assertIn("vision_screenshot", Tool.tools)

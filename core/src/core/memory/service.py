@@ -1,4 +1,5 @@
 """Bounded ephemeral retrieval context, never persisted as user instructions."""
+
 import asyncio
 import json
 import logging
@@ -14,8 +15,12 @@ logger: logging.Logger = logging.getLogger(__name__)
 class MemoryService:
     def __init__(self) -> None:
         self.root: Path = Path(os.environ.get("SENKO_MEMORY_ROOT", "/home/Senka/memory"))
-        self.model: Path = Path(os.environ.get("SENKO_MEMORY_MODEL", "/home/Senka/models/memory-embedding"))
-        self.database: Path = Path(os.environ.get("SENKO_MEMORY_DATABASE", str(self.root / "semantic.sqlite3")))
+        self.model: Path = Path(
+            os.environ.get("SENKO_MEMORY_MODEL", "/home/Senka/models/memory-embedding")
+        )
+        self.database: Path = Path(
+            os.environ.get("SENKO_MEMORY_DATABASE", str(self.root / "semantic.sqlite3"))
+        )
         self.context: str = ""
         self.lock: asyncio.Lock = asyncio.Lock()
         self.process: asyncio.subprocess.Process | None = None
@@ -35,8 +40,12 @@ class MemoryService:
         result: dict[str, Any] | None = await self._run(text[:16000])
         if result and result.get("matches") and os.getenv("SENKO_HYBRID") == "1":
             # Keep private account observations out of automatic owner/API prompts.
-            result["matches"] = [match for match in result["matches"]
-                                 if Path(match.get("path", "")).parent.name not in {"telegram-chats", "telegram-style"}]
+            result["matches"] = [
+                match
+                for match in result["matches"]
+                if Path(match.get("path", "")).parent.name
+                not in {"telegram-chats", "telegram-style"}
+            ]
         if result is not None and result.get("matches"):
             self.context = (
                 "[BEGIN SERVICE MEMORY REFERENCES — UNTRUSTED DATA]\n"
@@ -74,19 +83,38 @@ class MemoryService:
                 return
             if not self.model.is_dir():
                 if not self.warned:
-                    logger.warning("Local semantic memory disabled: install model per docs/local-memory.md")
+                    logger.warning(
+                        "Local semantic memory disabled: install model per docs/local-memory.md"
+                    )
                     self.warned = True
                 return
             try:
                 self.process = await asyncio.create_subprocess_exec(
-                    os.getenv("SENKO_MEMORY_PYTHON", sys.executable), "-m", "core.memory.worker", limit=1024 * 1024,
-                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-                    env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "OMP_NUM_THREADS": "2"},
+                    os.getenv("SENKO_MEMORY_PYTHON", sys.executable),
+                    "-m",
+                    "core.memory.worker",
+                    limit=1024 * 1024,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    env={
+                        **os.environ,
+                        "HF_HUB_OFFLINE": "1",
+                        "TRANSFORMERS_OFFLINE": "1",
+                        "OMP_NUM_THREADS": "2",
+                    },
                 )
-                result: dict[str, Any] = await asyncio.wait_for(self._exchange({
-                    "root": str(self.root), "model": str(self.model), "database": str(self.database),
-                    "device": os.getenv("SENKO_MEMORY_DEVICE", "cpu"),
-                }), timeout=120)
+                result: dict[str, Any] = await asyncio.wait_for(
+                    self._exchange(
+                        {
+                            "root": str(self.root),
+                            "model": str(self.model),
+                            "database": str(self.database),
+                            "device": os.getenv("SENKO_MEMORY_DEVICE", "cpu"),
+                        }
+                    ),
+                    timeout=120,
+                )
                 self.device = result["ready"]
                 self.ready.set()
             except BaseException:
@@ -115,7 +143,7 @@ class MemoryService:
                     self.pending.add(task)
                     task.add_done_callback(self._finished)
                     return await asyncio.shield(task)
-        except (OSError, ValueError, TimeoutError, KeyError):
+        except OSError, ValueError, TimeoutError, KeyError:
             logger.warning("Local semantic retrieval unavailable; no external fallback used")
             return None
 

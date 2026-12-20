@@ -1,5 +1,13 @@
 # Python style
 
+- KISS — choose the simplest solution that reasonably meets the requirements.
+- YAGNI — implement only what is needed now.
+- SOLID — separate responsibilities so each component has a clear reason to change.
+- Follow PEP 8 for consistent Python style.
+- Prefer guard clauses and early returns over deep nesting.
+- Do not introduce architectural abstractions without a concrete need.
+- Prefer readability over brevity.
+
 - Use explicit type annotations for variables, attributes, function parameters, and return values in new or changed code.
 - Use modern Python syntax: `type Name = ...` for type aliases and PEP 695 square bracket type parameters for generic classes and functions when needed.
 - Separate logical blocks with blank lines and follow the surrounding project style.

@@ -1,4 +1,5 @@
 """Core-owned runtime mode; IPC remains available while workers sleep."""
+
 import asyncio
 from collections.abc import Awaitable, Callable
 from senko_protocol.enum import RuntimeMode

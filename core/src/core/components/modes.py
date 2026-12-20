@@ -1,4 +1,5 @@
 """Suspend audio/dialogue in sleep while preserving background result receivers."""
+
 import asyncio
 from argparse import Namespace
 import gc
@@ -21,8 +22,11 @@ if TYPE_CHECKING:
     from core.components.runtime import Runtime
 
 
-async def silent_tasks(path: Path = Path("/home/Senka/todo.md"), interval: float = 30, client: Any = None) -> None:
+async def silent_tasks(
+    path: Path = Path("/home/Senka/todo.md"), interval: float = 30, client: Any = None
+) -> None:
     from tools import CodexTool
+
     helper: dict[str, Any] = runpy.run_path(str(BASE_DIR / "skills/todo/scripts/tasks.py"))
     discovery_attempted: bool = enabled()
     attempted: str | None = None
@@ -33,7 +37,12 @@ async def silent_tasks(path: Path = Path("/home/Senka/todo.md"), interval: float
             if ModeState.account_wake:
                 await Queues.account.join()
                 ModeState.account_wake = False
-                if not enabled() and not ModeState.background_pending and not CodexTool.tasks and Queues.text_analiz.empty():
+                if (
+                    not enabled()
+                    and not ModeState.background_pending
+                    and not CodexTool.tasks
+                    and Queues.text_analiz.empty()
+                ):
                     await ModeState.request(RuntimeMode.SLEEP)
                     return
                 ModeState.review_pending = False
@@ -54,23 +63,34 @@ async def silent_tasks(path: Path = Path("/home/Senka/todo.md"), interval: float
             if content is not None:
                 tasks: dict[str, dict[str, str]] = helper["parse"](content)[1]
                 if enabled():
-                    reviews: list[str] = [key for key, task in tasks.items()
-                        if key not in reviewed and task.get("notes", "").startswith("telegram-review ")
+                    reviews: list[str] = [
+                        key
+                        for key, task in tasks.items()
+                        if key not in reviewed
+                        and task.get("notes", "").startswith("telegram-review ")
                         and task["status"] in ("pending", "in_progress")
-                        and all(tasks[d]["status"] == "completed" for d in helper["dependencies"](task))]
+                        and all(
+                            tasks[d]["status"] == "completed" for d in helper["dependencies"](task)
+                        )
+                    ]
                     if reviews and client:
                         from core.telegram.local import review
+
                         reviewed.add(reviews[0])
                         try:
                             await review(client, reviews[0], tasks[reviews[0]]["notes"])
                         except Exception as error:
-                            logging.getLogger(__name__).warning("Telegram draft pending (%s)", type(error).__name__)
+                            logging.getLogger(__name__).warning(
+                                "Telegram draft pending (%s)", type(error).__name__
+                            )
                         continue
                 eligible: bool = any(
                     not task.get("notes", "").startswith("telegram-review ")
-                    and task["status"] in ("pending", "in_progress") and all(
+                    and task["status"] in ("pending", "in_progress")
+                    and all(
                         tasks[dep]["status"] == "completed" for dep in helper["dependencies"](task)
-                    ) for task in tasks.values()
+                    )
+                    for task in tasks.values()
                 )
                 if CodexTool.tasks:
                     ModeState.set_work("codex")
@@ -79,7 +99,8 @@ async def silent_tasks(path: Path = Path("/home/Senka/todo.md"), interval: float
                     await Queues.text_analiz.put(
                         "Runtime mode: silent. Execute eligible authorized tasks from /home/Senka/todo.md. "
                         "Use the todo skill; mark verified work completed, preserve it for reporting. "
-                        "Record blockers instead of repeatedly retrying. Current todo.md:\n" + content
+                        "Record blockers instead of repeatedly retrying. Current todo.md:\n"
+                        + content
                     )
                     await Queues.text_analiz.join()
                 elif not discovery_attempted:
@@ -130,29 +151,48 @@ async def run_modes(runtime: Runtime, models: LocalModels) -> None:
                 jobs.append(asyncio.create_task(runtime.senko.live()))
                 if hasattr(runtime.senko, "client") and hasattr(runtime.senko, "memory"):
                     from core.telegram.triage import worker
-                    jobs.append(asyncio.create_task(worker(getattr(runtime.senko, "qwen", None) or runtime.senko.client, runtime.senko.memory)))
+
+                    jobs.append(
+                        asyncio.create_task(
+                            worker(
+                                getattr(runtime.senko, "qwen", None) or runtime.senko.client,
+                                runtime.senko.memory,
+                            )
+                        )
+                    )
                 if hasattr(runtime.senko, "memory"):
                     jobs.append(asyncio.create_task(runtime.senko.memory.watch()))
                 if mode == RuntimeMode.ACTIVE:
                     from listener.whisper.stt import SpeechToText
+
                     runtime.stt = SpeechToText()
                     runtime.stt.qwen = getattr(runtime.senko, "qwen", None)
-                    jobs.extend([
-                        asyncio.create_task(runtime.stt.worker()),
-                        asyncio.create_task(runtime.voice.tts_worker()),
-                        asyncio.create_task(runtime.voice.speak()),
-                    ])
+                    jobs.extend(
+                        [
+                            asyncio.create_task(runtime.stt.worker()),
+                            asyncio.create_task(runtime.voice.tts_worker()),
+                            asyncio.create_task(runtime.voice.speak()),
+                        ]
+                    )
                     notice: str | None = ModeState.pending_voice
                     ModeState.pending_voice = None
                     if notice is not None and Queues.text_analiz.empty():
                         await Queues.tts_queue.put((uuid4().hex, notice))
                 else:
-                    jobs.append(asyncio.create_task(silent_tasks(client=runtime.senko.client) if enabled() else silent_tasks()))
+                    jobs.append(
+                        asyncio.create_task(
+                            silent_tasks(client=runtime.senko.client)
+                            if enabled()
+                            else silent_tasks()
+                        )
+                    )
             changed: asyncio.Task[bool] = asyncio.create_task(ModeState.changed.wait())
             try:
                 done: set[asyncio.Task[Any]]
                 pending_jobs: set[asyncio.Task[Any]]
-                done, pending_jobs = await asyncio.wait([changed, *jobs], return_when=asyncio.FIRST_COMPLETED)
+                done, pending_jobs = await asyncio.wait(
+                    [changed, *jobs], return_when=asyncio.FIRST_COMPLETED
+                )
                 for job in done:
                     await job
             finally:

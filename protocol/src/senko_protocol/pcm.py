@@ -1,4 +1,5 @@
 """One ordered PCM16 little-endian stream per speech fragment."""
+
 from dataclasses import dataclass
 
 RATE: int = 24000

@@ -1,4 +1,5 @@
 """Offline cold start and search benchmark. Use synthetic Markdown in a disposable index."""
+
 import asyncio
 import logging
 import os
@@ -17,18 +18,32 @@ from core.speech import SpeechService
 
 def gpu(pids: set[int]) -> int:
     result: str = subprocess.check_output(
-        ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"], text=True)
-    return sum(int(used) for pid, used in (line.split(", ") for line in result.splitlines())
-               if int(pid) in pids and used.isdecimal())
+        ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+        text=True,
+    )
+    return sum(
+        int(used)
+        for pid, used in (line.split(", ") for line in result.splitlines())
+        if int(pid) in pids and used.isdecimal()
+    )
 
 
 async def main() -> None:
     speech: SpeechService = SpeechService.shared()
     memory: MemoryService = MemoryService()
     sample: bytes = Path("/usr/share/sounds/alsa/Front_Center.wav").read_bytes()
-    cases: dict[str, str] = {"desk": "Робочий стіл стоїть біля вікна.", "food": "На сніданок вівсянка.",
-                             "train": "Поїзд до Берліна відправляється о восьмій.", "sound": "Front center speaker."}
-    questions: list[str] = ["Де робочий стіл?", "Що на сніданок?", "Коли поїзд до Берліна?", "Front center"]
+    cases: dict[str, str] = {
+        "desk": "Робочий стіл стоїть біля вікна.",
+        "food": "На сніданок вівсянка.",
+        "train": "Поїзд до Берліна відправляється о восьмій.",
+        "sound": "Front center speaker.",
+    }
+    questions: list[str] = [
+        "Де робочий стіл?",
+        "Що на сніданок?",
+        "Коли поїзд до Берліна?",
+        "Front center",
+    ]
     with tempfile.TemporaryDirectory() as folder:
         memory.root = Path(folder)
         memory.database = memory.root / "vectors.db"
@@ -51,7 +66,11 @@ async def main() -> None:
                         pass
                 peak_ram = max(peak_ram, rss)
                 peak_gpu = max(peak_gpu, await asyncio.to_thread(gpu, pids))
-                await asyncio.sleep(5 if ModeState.mode == RuntimeMode.SLEEP and os.getenv("SENKO_BENCH_SLEEP") else .1)
+                await asyncio.sleep(
+                    5
+                    if ModeState.mode == RuntimeMode.SLEEP and os.getenv("SENKO_BENCH_SLEEP")
+                    else 0.1
+                )
 
         async def warm(worker: SpeechService | MemoryService) -> None:
             await worker.warm()
@@ -72,16 +91,28 @@ async def main() -> None:
             samples: list[float] = []
             for i in range(40):
                 tick = monotonic()
-                matches: list = await memory.search(text if i == 0 and text else questions[(i - 1) % 4])
+                matches: list = await memory.search(
+                    text if i == 0 and text else questions[(i - 1) % 4]
+                )
                 if i == 0:
-                    print("startup through first retrieval seconds", round(monotonic() - started, 3))
+                    print(
+                        "startup through first retrieval seconds", round(monotonic() - started, 3)
+                    )
                 samples.append(1000 * (monotonic() - tick))
-                hits += int(bool(matches) and Path(matches[0]["path"]).stem == list(cases)[(i - 1) % 4])
+                hits += int(
+                    bool(matches) and Path(matches[0]["path"]).stem == list(cases)[(i - 1) % 4]
+                )
             tick = monotonic()
             await speech.transcribe(sample, encoded=True)
             print("repeat STT seconds", monotonic() - tick)
-            await asyncio.sleep(.3)
-            print("top1", hits, "/40 median, p95 ms", round(median(samples), 3), round(sorted(samples)[37], 3))
+            await asyncio.sleep(0.3)
+            print(
+                "top1",
+                hits,
+                "/40 median, p95 ms",
+                round(median(samples), 3),
+                round(sorted(samples)[37], 3),
+            )
             if os.getenv("SENKO_BENCH_SLEEP"):
                 models: LocalModels = LocalModels(memory)
                 ModeState.mode = RuntimeMode.ACTIVE
@@ -112,7 +143,13 @@ async def main() -> None:
                 await sampler
             except asyncio.CancelledError:
                 pass
-            print("peak RSS and GPU MiB", round(peak_ram / 2**20), peak_gpu, "remaining GPU MiB", gpu(pids))
+            print(
+                "peak RSS and GPU MiB",
+                round(peak_ram / 2**20),
+                peak_gpu,
+                "remaining GPU MiB",
+                gpu(pids),
+            )
 
 
 if __name__ == "__main__":

@@ -39,16 +39,33 @@ async def measure() -> None:
             after: Any = process.cpu_times()
             memory: Any = process.memory_full_info()
             result: dict[str, Any] = {
-                "run": run, "rss_mib": memory.rss / 2**20,
-                "pss_mib": memory.pss / 2**20, "uss_mib": memory.uss / 2**20,
-                "cpu_percent_one_core": ((after.user + after.system) - (before.user + before.system)) / elapsed * 100,
-                "socket_seconds": socket_seconds, "authenticated_ready_seconds": ready_seconds,
+                "run": run,
+                "rss_mib": memory.rss / 2**20,
+                "pss_mib": memory.pss / 2**20,
+                "uss_mib": memory.uss / 2**20,
+                "cpu_percent_one_core": (
+                    (after.user + after.system) - (before.user + before.system)
+                )
+                / elapsed
+                * 100,
+                "socket_seconds": socket_seconds,
+                "authenticated_ready_seconds": ready_seconds,
                 "idle_window_seconds": elapsed,
             }
             results.append(result)
             print(json.dumps(result), flush=True)
             await daemon.stop()
-        print("MEAN", json.dumps({key: statistics.mean(result[key] for result in results) for key in results[0] if key != "run"}), flush=True)
+        print(
+            "MEAN",
+            json.dumps(
+                {
+                    key: statistics.mean(result[key] for result in results)
+                    for key in results[0]
+                    if key != "run"
+                }
+            ),
+            flush=True,
+        )
     finally:
         await daemon.close()
 

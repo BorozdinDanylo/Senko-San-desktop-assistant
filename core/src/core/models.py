@@ -1,4 +1,5 @@
 """One sleep deadline for both independent native workers."""
+
 import asyncio
 import logging
 from time import monotonic
@@ -46,8 +47,13 @@ class LocalModels:
         try:
             await worker.warm()
             if worker.process:
-                logger.info("%s ready pid=%d seconds=%.3f device=%s", type(worker).__name__,
-                            worker.process.pid, monotonic() - started, getattr(worker, "device", "whisper"))
+                logger.info(
+                    "%s ready pid=%d seconds=%.3f device=%s",
+                    type(worker).__name__,
+                    worker.process.pid,
+                    monotonic() - started,
+                    getattr(worker, "device", "whisper"),
+                )
         except (OSError, ValueError, TimeoutError, KeyError) as error:
             logger.warning("%s unavailable (%s)", type(worker).__name__, type(error).__name__)
 
@@ -69,8 +75,11 @@ class LocalModels:
         try:
             for task in self.loading.values():
                 task.cancel()
-            await asyncio.gather(*self.loading.values(), *(worker.close() for worker in self.workers),
-                                 return_exceptions=True)
+            await asyncio.gather(
+                *self.loading.values(),
+                *(worker.close() for worker in self.workers),
+                return_exceptions=True,
+            )
             self.loading.clear()
         finally:
             self.releasing = False

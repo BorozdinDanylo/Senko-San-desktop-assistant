@@ -13,12 +13,11 @@ type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhig
 
 SENKO_MODEL_NAME: ChatModel = "gpt-6-luna"
 SENKO_THINK_MODE: ReasoningEffort = "low"
-SENKO_TEMPERATURE = .7
+SENKO_TEMPERATURE = 0.7
 
 SENKO_REASONING_MODE: Reasoning = {
     "effort": SENKO_THINK_MODE,
 }
-
 
 
 class NewMessage:
@@ -32,7 +31,7 @@ class NewMessage:
 
     @classmethod
     def spoken(cls, text: str):
-        if not cls.full_text[len(cls.spoken_text):].startswith(f"{text} "):
+        if not cls.full_text[len(cls.spoken_text) :].startswith(f"{text} "):
             return
 
         cls.spoken_text += f"{text} "

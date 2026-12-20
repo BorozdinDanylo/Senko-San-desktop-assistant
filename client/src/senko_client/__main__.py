@@ -24,5 +24,5 @@ def run() -> None:
     asyncio.run(run_until_stopped(main))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     run()

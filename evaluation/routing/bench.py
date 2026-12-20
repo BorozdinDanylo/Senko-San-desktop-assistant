@@ -1,4 +1,5 @@
 """Offline diagnostic for llama-server listening on a loopback port."""
+
 import csv
 import json
 import sys
@@ -50,16 +51,25 @@ PROBES: tuple[str, ...] = (
 )
 
 
-def classify(http: OpenerDirector, port: int, context: str, transcript: str, guided: bool = False) -> tuple[str, float]:
+def classify(
+    http: OpenerDirector, port: int, context: str, transcript: str, guided: bool = False
+) -> tuple[str, float]:
     speech: str = json.dumps([context, transcript], ensure_ascii=False)
     if guided:
-        speech = json.dumps({"previous_senko": context or None, "speech": transcript}, ensure_ascii=False)
+        speech = json.dumps(
+            {"previous_senko": context or None, "speech": transcript}, ensure_ascii=False
+        )
 
     payload: dict[str, Any] = {
-        "messages": [{"role": "system", "content": GUIDED if guided else PROMPT}, {"role": "user", "content": speech}],
-        "temperature": 0, "max_tokens": 6, "seed": 42,
+        "messages": [
+            {"role": "system", "content": GUIDED if guided else PROMPT},
+            {"role": "user", "content": speech},
+        ],
+        "temperature": 0,
+        "max_tokens": 6,
+        "seed": 42,
         "chat_template_kwargs": {"enable_thinking": False},
-        "grammar": 'root ::= [IULBAH]',
+        "grammar": "root ::= [IULBAH]",
     }
     request: Request = Request(
         f"http://127.0.0.1:{port}/v1/chat/completions",
@@ -79,7 +89,9 @@ def classify(http: OpenerDirector, port: int, context: str, transcript: str, gui
 def answer(http: OpenerDirector, port: int, question: str) -> tuple[str, float]:
     payload: dict[str, Any] = {
         "messages": [{"role": "system", "content": PERSONA}, {"role": "user", "content": question}],
-        "temperature": 0, "max_tokens": 128, "stream": True,
+        "temperature": 0,
+        "max_tokens": 128,
+        "stream": True,
         "chat_template_kwargs": {"enable_thinking": False},
     }
     request: Request = Request(
@@ -110,7 +122,10 @@ def main(port: int, prefix: Path) -> None:
     for guided in (False, True):
         classify(http, port, "", "Сенко, доброго вечора.", guided)
         output: Path = prefix.with_suffix(".guided.out" if guided else ".out")
-        with Path(__file__).with_name("cases.tsv").open(encoding="utf-8") as file, output.open("w") as results:
+        with (
+            Path(__file__).with_name("cases.tsv").open(encoding="utf-8") as file,
+            output.open("w") as results,
+        ):
             for index, row in enumerate(csv.DictReader(file, delimiter="\t"), 1):
                 label, ms = classify(http, port, row["context"], row["transcript"], guided)
                 print(index, row["label"], label, ms, file=results, flush=True)

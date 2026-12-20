@@ -1,4 +1,5 @@
 """History must stay bounded across model calls and failed compaction."""
+
 import asyncio
 import os
 import json
@@ -23,30 +24,42 @@ class HistoryBudgetTests(unittest.IsolatedAsyncioTestCase):
         prompt: Path = root / "prompt"
         prompt.write_text("Instructions", encoding="utf-8")
         paths: Any = patch.multiple(
-            types, HISTORY_DB_PATH=root / "history.db", SYSTEM_SENKO_PROMPT=prompt,
-            MAIN_MEMORIES_PATH=root / "missing", NOTES_TO_NEXT_START_PATH=root / "missing",
+            types,
+            HISTORY_DB_PATH=root / "history.db",
+            SYSTEM_SENKO_PROMPT=prompt,
+            MAIN_MEMORIES_PATH=root / "missing",
+            NOTES_TO_NEXT_START_PATH=root / "missing",
         )
         paths.start()
         self.addCleanup(paths.stop)
         self.history: types.History = types.History.__new__(types.History)
         self.history._encoding = tiktoken.get_encoding("o200k_base")
-        self.create: AsyncMock = AsyncMock(return_value=SimpleNamespace(
-            status="completed", output_text="Compact summary",
-        ))
+        self.create: AsyncMock = AsyncMock(
+            return_value=SimpleNamespace(
+                status="completed",
+                output_text="Compact summary",
+            )
+        )
         self.history.summary_client = SimpleNamespace(
-            responses=SimpleNamespace(create=self.create), close=AsyncMock(),
+            responses=SimpleNamespace(create=self.create),
+            close=AsyncMock(),
         )
         await self.history.load()
         self.addAsyncCleanup(self.history.close)
 
     async def rows(self) -> list[tuple[Any, ...]]:
         assert self.history._db is not None
-        async with self.history._db.execute("SELECT chunk_id, position, data FROM messages ORDER BY position") as cursor:
+        async with self.history._db.execute(
+            "SELECT chunk_id, position, data FROM messages ORDER BY position"
+        ) as cursor:
             return list(await cursor.fetchall())
 
     async def test_reasoning_is_neither_persisted_nor_loaded(self) -> None:
         reasoning: dict[str, Any] = {
-            "type": "reasoning", "id": "rs_old", "summary": [], "encrypted_content": "ciphertext" * 1000,
+            "type": "reasoning",
+            "id": "rs_old",
+            "summary": [],
+            "encrypted_content": "ciphertext" * 1000,
         }
         await self.history.add(reasoning)
         self.assertEqual(await self.rows(), [])
@@ -89,7 +102,9 @@ class HistoryBudgetTests(unittest.IsolatedAsyncioTestCase):
     async def test_oversized_single_chunk_is_summarized_in_bounded_batches(self) -> None:
         content: str = "Дуже важлива пам’ять <|endoftext|>. " * 100
         await self.history.add({"role": "user", "content": content})
-        with patch.multiple(types, MAX_TOKEN_SIZE=200, COMPRESS_TO_SIZE=100, SUMMARY_BATCH_CHARS=250):
+        with patch.multiple(
+            types, MAX_TOKEN_SIZE=200, COMPRESS_TO_SIZE=100, SUMMARY_BATCH_CHARS=250
+        ):
             await self.history.prepare_request()
         self.assertGreater(self.create.await_count, 1)
         parts: list[str] = [
@@ -120,8 +135,13 @@ class HistoryBudgetTests(unittest.IsolatedAsyncioTestCase):
         await self.history.add({"role": "user", "content": "Keep original"})
         before: str = json.dumps(self.history._history)
         assert self.history._db is not None
-        with patch.object(types, "COMPRESS_TO_SIZE", 10), patch.object(
-            self.history._db, "executemany", side_effect=RuntimeError("write failure"),
+        with (
+            patch.object(types, "COMPRESS_TO_SIZE", 10),
+            patch.object(
+                self.history._db,
+                "executemany",
+                side_effect=RuntimeError("write failure"),
+            ),
         ):
             with self.assertRaises(RuntimeError):
                 await self.history.compressing()
@@ -139,11 +159,17 @@ class HistoryBudgetTests(unittest.IsolatedAsyncioTestCase):
         await self.history.add({"role": "user", "content": "Old conversation. " * 500})
         self.history._history.append([])
         self.history._chunk_id += 1
-        await self.history.add({"type": "function_call", "name": "inspect", "call_id": "recent", "arguments": "{}"})
-        await self.history.add({"type": "function_call_output", "call_id": "recent", "output": "Verified"})
+        await self.history.add(
+            {"type": "function_call", "name": "inspect", "call_id": "recent", "arguments": "{}"}
+        )
+        await self.history.add(
+            {"type": "function_call_output", "call_id": "recent", "output": "Verified"}
+        )
         startup: types.ResponseInputParam = self.history._history[0]
         pair: types.ResponseInputParam = self.history._history[-1]
-        with patch.multiple(types, MAX_TOKEN_SIZE=500, COMPRESS_TO_SIZE=200, SUMMARY_OUTPUT_TOKENS=20):
+        with patch.multiple(
+            types, MAX_TOKEN_SIZE=500, COMPRESS_TO_SIZE=200, SUMMARY_OUTPUT_TOKENS=20
+        ):
             await self.history.prepare_request()
         self.assertEqual(self.history._history[0], startup)
         self.assertEqual(self.history._history[-1], pair)

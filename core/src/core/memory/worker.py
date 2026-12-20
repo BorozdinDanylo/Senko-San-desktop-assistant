@@ -1,4 +1,5 @@
 """Persistent offline embedding worker. No memory data leaves this process/machine."""
+
 import hashlib
 import json
 import os
@@ -24,7 +25,9 @@ def main() -> None:
     device: str = "cuda" if request.get("device") == "cuda" and torch.cuda.is_available() else "cpu"
 
     def load(target: str) -> Any:
-        return SentenceTransformer(str(model_path), device=target, local_files_only=True, trust_remote_code=False)
+        return SentenceTransformer(
+            str(model_path), device=target, local_files_only=True, trust_remote_code=False
+        )
 
     model: Any
     try:
@@ -39,19 +42,27 @@ def main() -> None:
     for model_file in sorted(model_path.rglob("*")):
         if model_file.is_file():
             stat: os.stat_result = model_file.stat()
-            fingerprint.update(f"{model_file.relative_to(model_path)}:{stat.st_size}:{stat.st_mtime_ns}".encode())
+            fingerprint.update(
+                f"{model_file.relative_to(model_path)}:{stat.st_size}:{stat.st_mtime_ns}".encode()
+            )
 
     def embed(texts: Sequence[str]) -> list[list[float]]:
         nonlocal device
         try:
-            return model.encode(list(texts), normalize_embeddings=True, show_progress_bar=False, batch_size=8).tolist()
+            return model.encode(
+                list(texts), normalize_embeddings=True, show_progress_bar=False, batch_size=8
+            ).tolist()
         except torch.cuda.OutOfMemoryError:
             device = "cpu"
             model.to(device)
             torch.cuda.empty_cache()
-            return model.encode(list(texts), normalize_embeddings=True, show_progress_bar=False, batch_size=8).tolist()
+            return model.encode(
+                list(texts), normalize_embeddings=True, show_progress_bar=False, batch_size=8
+            ).tolist()
 
-    index: MemoryIndex = MemoryIndex(Path(request["root"]), Path(request["database"]), embed, fingerprint.hexdigest())
+    index: MemoryIndex = MemoryIndex(
+        Path(request["root"]), Path(request["database"]), embed, fingerprint.hexdigest()
+    )
     try:
         print(json.dumps({"ready": device}), flush=True)
         line: str
@@ -59,7 +70,12 @@ def main() -> None:
             query: str = json.loads(line)["query"]
             changed: int = 0 if query else index.refresh()
             matches: list[dict[str, object]] = index.search(query) if query else []
-            print(json.dumps({"changed": changed, "matches": matches, "device": device}, ensure_ascii=False), flush=True)
+            print(
+                json.dumps(
+                    {"changed": changed, "matches": matches, "device": device}, ensure_ascii=False
+                ),
+                flush=True,
+            )
     finally:
         index.close()
 

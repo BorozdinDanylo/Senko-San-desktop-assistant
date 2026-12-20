@@ -1,4 +1,5 @@
 """Durable receipt before acknowledging Telegram updates or queuing LLM input."""
+
 import json
 from pathlib import Path
 import sqlite3
@@ -25,8 +26,12 @@ class TelegramInbox:
         self.queued: set[int] = set()
 
     def add(
-        self, source: str, event_key: str, payload: dict[str, Any],
-        offset: int | None = None, offset_key: str = "bot_offset",
+        self,
+        source: str,
+        event_key: str,
+        payload: dict[str, Any],
+        offset: int | None = None,
+        offset_key: str = "bot_offset",
     ) -> None:
         with self.db:
             self.db.execute(
@@ -37,25 +42,36 @@ class TelegramInbox:
                 self.db.execute("INSERT OR REPLACE INTO state VALUES(?, ?)", (offset_key, offset))
 
     def seen(self, key: str) -> bool:
-        return self.db.execute("SELECT 1 FROM inbox WHERE source='account' AND event_key=?", (key,)).fetchone() is not None
+        return (
+            self.db.execute(
+                "SELECT 1 FROM inbox WHERE source='account' AND event_key=?", (key,)
+            ).fetchone()
+            is not None
+        )
 
     def discard(self, key: str) -> None:
         with self.db:
-            self.db.execute("INSERT OR IGNORE INTO inbox(source,event_key,payload,accepted) VALUES('account',?,'{}',1)",
-                            (key,))
+            self.db.execute(
+                "INSERT OR IGNORE INTO inbox(source,event_key,payload,accepted) VALUES('account',?,'{}',1)",
+                (key,),
+            )
 
     def set_offset(self, offset: int, key: str = "bot_offset") -> None:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO state VALUES(?, ?)", (key, offset))
 
     def offset(self, key: str = "bot_offset") -> int:
-        row: tuple[int] | None = self.db.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
+        row: tuple[int] | None = self.db.execute(
+            "SELECT value FROM state WHERE key=?", (key,)
+        ).fetchone()
         return row[0] if row else 0
 
     def pending(self) -> list[tuple[int, str, dict[str, Any]]]:
         return [
             (row[0], row[1], json.loads(row[2]))
-            for row in self.db.execute("SELECT id,source,payload FROM inbox WHERE accepted=0 ORDER BY id")
+            for row in self.db.execute(
+                "SELECT id,source,payload FROM inbox WHERE accepted=0 ORDER BY id"
+            )
             if row[0] not in self.queued
         ]
 
@@ -66,16 +82,21 @@ class TelegramInbox:
 
     def acknowledge_batch(self, ids: list[int], status: int) -> None:
         with self.db:
-            self.db.executemany("UPDATE inbox SET accepted=? WHERE id=?", [(status, key) for key in ids])
+            self.db.executemany(
+                "UPDATE inbox SET accepted=? WHERE id=?", [(status, key) for key in ids]
+            )
         self.queued.difference_update(ids)
 
     def mark_viewed(self, owner: int, chat: int, boundary: int) -> None:
         with self.db:
-            self.db.execute("""
+            self.db.execute(
+                """
                 UPDATE inbox SET accepted=1 WHERE source='account' AND accepted=0
                 AND json_extract(payload,'$.owner_id')=? AND json_extract(payload,'$.chat_id')=?
                 AND json_extract(payload,'$.chat_type')!='channel' AND json_extract(payload,'$.message_id')<=?
-            """, (owner, chat, boundary))
+            """,
+                (owner, chat, boundary),
+            )
 
     def close(self) -> None:
         self.db.close()
@@ -100,14 +121,20 @@ class TelegramInbox:
         with self.db:
             self.db.executemany(
                 "UPDATE actions SET result=? WHERE source='account' AND owner=? AND chat=? AND message=? AND kind=?",
-                [(str(result), row["owner_id"], row["chat_id"], row["message_id"], kind) for row in rows])
+                [
+                    (str(result), row["owner_id"], row["chat_id"], row["message_id"], kind)
+                    for row in rows
+                ],
+            )
 
     def account_row(self, key: str) -> dict[str, Any] | None:
         row: tuple[str] | None = self.db.execute(
-            "SELECT payload FROM inbox WHERE source='account' AND event_key=?", (key,)).fetchone()
+            "SELECT payload FROM inbox WHERE source='account' AND event_key=?", (key,)
+        ).fetchone()
         return json.loads(row[0]) if row else None
 
     def outcome(self, row: dict[str, Any], kind: str) -> tuple[str | None] | None:
         return self.db.execute(
             "SELECT result FROM actions WHERE source='account' AND owner=? AND chat=? AND message=? AND kind=?",
-            (row["owner_id"], row["chat_id"], row["message_id"], kind)).fetchone()
+            (row["owner_id"], row["chat_id"], row["message_id"], kind),
+        ).fetchone()

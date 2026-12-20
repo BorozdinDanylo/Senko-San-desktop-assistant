@@ -1,4 +1,5 @@
 """Offline checks for trusted routing, per-turn capabilities and Telegram replay."""
+
 import asyncio
 from collections.abc import AsyncIterator
 import json
@@ -30,7 +31,9 @@ from tools.local import Policy, calculate, todo, write_memory
 
 
 def call(name: str, **args: Any) -> ResponseFunctionToolCall:
-    return ResponseFunctionToolCall(type="function_call", call_id="test", name=name, arguments=json.dumps(args))
+    return ResponseFunctionToolCall(
+        type="function_call", call_id="test", name=name, arguments=json.dumps(args)
+    )
 
 
 class HybridTests(unittest.IsolatedAsyncioTestCase):
@@ -38,13 +41,37 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         self.root: Path = Path(self.enterContext(tempfile.TemporaryDirectory()))
         key: Path = self.root / "key"
         key.write_text("test-only")
-        self.enterContext(patch.dict(os.environ, SENKO_KEY_FILE=str(key), SENKO_HYBRID="1",
-            SENKO_LOCAL_TOOLS="write", SENKO_MEMORY_ROOT=str(self.root), SENKO_USAGE_DB=str(self.root / "usage"),
-            SENKO_MCP_RULES="{}", SENKO_TEXT_ROOT=str(self.root), SENKO_ACCOUNT_TASKS="1", SENKO_ACCOUNT_SEND="1"))
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                SENKO_KEY_FILE=str(key),
+                SENKO_HYBRID="1",
+                SENKO_LOCAL_TOOLS="write",
+                SENKO_MEMORY_ROOT=str(self.root),
+                SENKO_USAGE_DB=str(self.root / "usage"),
+                SENKO_MCP_RULES="{}",
+                SENKO_TEXT_ROOT=str(self.root),
+                SENKO_ACCOUNT_TASKS="1",
+                SENKO_ACCOUNT_SEND="1",
+            )
+        )
         self.enterContext(patch("tools.local.TODO", self.root / "todo.md"))
-        self.enterContext(patch.multiple(ModeState, mode=RuntimeMode.SILENT, silent=True, account_wake=False,
-            request_handler=None, publish=None, background_pending=0, review_pending=False, requested=None))
-        self.enterContext(patch.multiple(Queues, text_analiz=asyncio.Queue(), account=asyncio.Queue()))
+        self.enterContext(
+            patch.multiple(
+                ModeState,
+                mode=RuntimeMode.SILENT,
+                silent=True,
+                account_wake=False,
+                request_handler=None,
+                publish=None,
+                background_pending=0,
+                review_pending=False,
+                requested=None,
+            )
+        )
+        self.enterContext(
+            patch.multiple(Queues, text_analiz=asyncio.Queue(), account=asyncio.Queue())
+        )
         self.local: Qwen = Qwen()
         self.addAsyncCleanup(self.local.client.close)
         self.memory: MemoryService = MemoryService()
@@ -52,16 +79,32 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         self.inbox: TelegramInbox = TelegramInbox(self.root / "inbox")
         self.addCleanup(self.inbox.close)
         self.service: Any = SimpleNamespace(
-            inbox=self.inbox, config=SimpleNamespace(owner_id=1, account_enabled=True),
+            inbox=self.inbox,
+            config=SimpleNamespace(owner_id=1, account_enabled=True),
             bot=SimpleNamespace(send=AsyncMock(return_value=[20])),
-            account=SimpleNamespace(eligible=lambda *_: True, send=AsyncMock(return_value=19),
-                                    ready=True, read_boundary=AsyncMock(return_value=0)))
+            account=SimpleNamespace(
+                eligible=lambda *_: True,
+                send=AsyncMock(return_value=19),
+                ready=True,
+                read_boundary=AsyncMock(return_value=0),
+            ),
+        )
         self.enterContext(patch.object(TelegramService, "current", self.service))
-        self.row: dict[str, Any] = dict(chat_id=2, sender_id=3, message_id=4, owner_id=1,
-            text="як справи?", chat_type="private", received_at=0, delay=300)
+        self.row: dict[str, Any] = dict(
+            chat_id=2,
+            sender_id=3,
+            message_id=4,
+            owner_id=1,
+            text="як справи?",
+            chat_type="private",
+            received_at=0,
+            delay=300,
+        )
 
     async def test_classifier_rejects_bad_codes_and_truncation(self) -> None:
-        choice: Any = SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content="IGNORE"))
+        choice: Any = SimpleNamespace(
+            finish_reason="stop", message=SimpleNamespace(content="IGNORE")
+        )
         create: AsyncMock = AsyncMock(return_value=SimpleNamespace(choices=[choice]))
         with patch.object(self.local.client.chat.completions, "create", create):
             with self.assertRaises(InvalidRoute):
@@ -84,7 +127,9 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         speaker.memory = self.memory
         mock: AsyncMock = AsyncMock(return_value=Route.MEDIUM)
         with patch.object(self.local, "classify", mock):
-            message: IncomingMessage = IncomingMessage("metadata", owner_text="  [Background Codex Task]  ")
+            message: IncomingMessage = IncomingMessage(
+                "metadata", owner_text="  [Background Codex Task]  "
+            )
             await speaker.select(message, meter.Trace("bot"))
             await speaker.select(message, meter.Trace("bot"))
             self.assertEqual(speaker.route, Route.MEDIUM)
@@ -110,7 +155,10 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         speaker.history.prepare_request = AsyncMock(side_effect=AssertionError())
         speaker.history.add = AsyncMock()
         create: AsyncMock = AsyncMock(return_value=chunks())
-        with patch.object(self.local.client.responses, "create", create), patch.object(meter, "begin", side_effect=AssertionError()):
+        with (
+            patch.object(self.local.client.responses, "create", create),
+            patch.object(meter, "begin", side_effect=AssertionError()),
+        ):
             await speaker.respond()
         speaker.history.add.assert_awaited_once_with({"role": "assistant", "content": "Привіт!"})
         self.assertNotIn("web_search", str(create.call_args.kwargs))
@@ -120,11 +168,13 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_preempt_generation_only(self) -> None:
         started: asyncio.Event = asyncio.Event()
+
         async def generate() -> str:
             if not started.is_set():
                 started.set()
                 await asyncio.Event().wait()
             return "finished"
+
         task: asyncio.Task[str] = asyncio.create_task(self.local.background(generate))
         await started.wait()
         with self.local.foreground():
@@ -139,8 +189,12 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
             await calculate("2**10000")
         (self.root / "link.md").symlink_to("/etc/passwd")
         item: ResponseFunctionToolCall
-        for item in (call("terminal_command", command="true"), call("time_now", zone=42),
-                     call("filesystem_line_count", path="link.md"), call("calculate", expression=1)):
+        for item in (
+            call("terminal_command", command="true"),
+            call("time_now", zone=42),
+            call("filesystem_line_count", path="link.md"),
+            call("calculate", expression=1),
+        ):
             self.assertFalse(json.loads((await policy.execute(item))["output"])["success"])
         item = call("calculate", expression="3*2")
         self.assertTrue(json.loads((await policy.execute(item))["output"])["success"])
@@ -164,21 +218,36 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
                 self.service.account.read_boundary.return_value = 4
                 await TelegramService.dispatch(self.service, [(2, self.row)])
                 self.assertEqual(Queues.account.qsize(), 1)
-            await TelegramService.dispatch(self.service, [(3, dict(self.row, chat_type="channel", delay=0))])
+            await TelegramService.dispatch(
+                self.service, [(3, dict(self.row, chat_type="channel", delay=0))]
+            )
             self.assertEqual(Queues.account.qsize(), 2)
 
     async def test_isolated_no_actions_or_private_attachments(self) -> None:
         decision: str = json.dumps(dict(notice="", observation="", matches_task=True))
-        create: AsyncMock = AsyncMock(return_value=SimpleNamespace(choices=[
-            SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")]))
+        create: AsyncMock = AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[
+                    SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")
+                ]
+            )
+        )
         with patch.object(self.local.client.chat.completions, "create", create):
-            await process(self.local, self.memory, Delivery(dict(self.row, attachment="PRIVATE"), meter.Trace("account"), lambda _: None))
+            await process(
+                self.local,
+                self.memory,
+                Delivery(
+                    dict(self.row, attachment="PRIVATE"), meter.Trace("account"), lambda _: None
+                ),
+            )
         self.assertNotIn("PRIVATE", str(create.call_args))
         self.service.bot.send.assert_not_awaited()
         self.service.account.send.assert_not_awaited()
 
     async def test_grants_revocation_and_restart(self) -> None:
-        grant: dict[str, Any] = dict(reply="ack", executor="qwen", review=False, template="Approved")
+        grant: dict[str, Any] = dict(
+            reply="ack", executor="qwen", review=False, template="Approved"
+        )
         os.environ["SENKO_MCP_RULES"] = json.dumps({"2": {"ignore": True, "senders": {"3": grant}}})
         scope: Rule = rule(2, 3)
         self.assertTrue(rule(2, 4).ignore)
@@ -196,17 +265,26 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         self.inbox.add("account", "1:2:4", self.row)
         marker: str = "telegram-review 1:2:4 " + signature(rule(2, 3))
         await todo("add", description="test", priority="normal", effort="unknown", notes=marker)
-        client: Any = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(
-            return_value=SimpleNamespace(status="completed", output_text="draft", usage=None))))
+        client: Any = SimpleNamespace(
+            responses=SimpleNamespace(
+                create=AsyncMock(
+                    return_value=SimpleNamespace(
+                        status="completed", output_text="draft", usage=None
+                    )
+                )
+            )
+        )
         with patch.object(meter, "allowed", return_value=True):
             for _ in range(2):
                 ModeState.mode = RuntimeMode.SILENT
                 ModeState.account_wake = True
-                task: asyncio.Task[None] = asyncio.create_task(silent_tasks(self.root / "todo.md", .001, client))
+                task: asyncio.Task[None] = asyncio.create_task(
+                    silent_tasks(self.root / "todo.md", 0.001, client)
+                )
                 try:
                     async with asyncio.timeout(2):
                         while ModeState.mode != RuntimeMode.SLEEP:
-                            await asyncio.sleep(.005)
+                            await asyncio.sleep(0.005)
                 finally:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
@@ -222,11 +300,20 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         self.service.config.bot_enabled = True
         scheduler: Scheduler = Scheduler(self.root / "scheduler")
         self.addCleanup(scheduler.close)
-        deadline: datetime = (datetime.now(UTC) + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+        deadline: datetime = (datetime.now(UTC) + timedelta(days=1)).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
         policy: Policy = Policy(Source.TEXT, "Постав будильник на 10:00 UTC.", self.memory)
         with patch.object(Scheduler, "current", scheduler):
-            result: Any = await policy.execute(call("time_create_alarm", text="test",
-                at=deadline.isoformat(), zone="UTC", repeat=None))
+            result: Any = await policy.execute(
+                call(
+                    "time_create_alarm",
+                    text="test",
+                    at=deadline.isoformat(),
+                    zone="UTC",
+                    repeat=None,
+                )
+            )
         self.assertTrue(json.loads(result["output"])["success"])
         scheduler.prepare_due(deadline.timestamp() + 86400)
         scheduler.deliver()
@@ -245,7 +332,9 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         speaker.route = Route.MEDIUM
         speaker.memory = self.memory
         speaker.vision_outputs = {}
-        speaker.history = SimpleNamespace(prepare_request=AsyncMock(), add=AsyncMock(), get=lambda: [])
+        speaker.history = SimpleNamespace(
+            prepare_request=AsyncMock(), add=AsyncMock(), get=lambda: []
+        )
         create: AsyncMock = AsyncMock(return_value=chunks())
         speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
         with patch.object(meter, "begin") as begin:
@@ -260,7 +349,9 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         os.environ["SENKO_CODEX_ROOT"] = str(self.root)
         request: str = "Знайди документацію за допомогою Codex"
         policy: Policy = Policy(Source.TEXT, request, self.memory)
-        with patch.object(CodexTool, "launch", new_callable=AsyncMock, return_value="Turn ID: test") as launch:
+        with patch.object(
+            CodexTool, "launch", new_callable=AsyncMock, return_value="Turn ID: test"
+        ) as launch:
             await policy.execute(call("delegate"))
             await policy.execute(call("delegate"))
             launch.assert_awaited_once()
@@ -287,10 +378,12 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         self.service.bot.send.assert_awaited_once()
 
     async def test_private_notes_excluded_from_automatic_owner_context(self) -> None:
-        result: dict[str, Any] = {"matches": [
-            {"path": "telegram-chats/2.md", "excerpt": "PRIVATE"},
-            {"path": "project.md", "excerpt": "PUBLIC"},
-        ]}
+        result: dict[str, Any] = {
+            "matches": [
+                {"path": "telegram-chats/2.md", "excerpt": "PRIVATE"},
+                {"path": "project.md", "excerpt": "PUBLIC"},
+            ]
+        }
         with patch.object(self.memory, "_run", new_callable=AsyncMock, return_value=result):
             await self.memory.retrieve("project")
         self.assertIn("PUBLIC", self.memory.context)
@@ -299,8 +392,10 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
     async def test_unavailable_transports_are_excluded_without_mutating_registry(self) -> None:
         from senko.models.speaker import api_schemas
 
-        schemas: list[Any] = [{"name": name} for name in ("time_now", "telegrambot_send_message",
-                                                          "telegramaccount_send_message")]
+        schemas: list[Any] = [
+            {"name": name}
+            for name in ("time_now", "telegrambot_send_message", "telegramaccount_send_message")
+        ]
         self.service.config.bot_enabled = True
         self.assertEqual(api_schemas(schemas, False), schemas)
         self.assertEqual(api_schemas(schemas, True), schemas[:2])
@@ -315,14 +410,22 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         speaker.memory = self.memory
         query: str = "А котра зараз година в Берліні?"
         raw: str = '{"datetime":"2026-02-01T10:21:09+01:00","utc":"2026-02-01T09:21:09+00:00"}'
-        with patch("tools.time.TimeTool.now", new_callable=AsyncMock, return_value=raw) as clock, patch.object(
-            self.local.client.chat.completions, "create", side_effect=AssertionError(),
-        ), patch.object(self.local.client.responses, "create", side_effect=AssertionError()):
+        with (
+            patch("tools.time.TimeTool.now", new_callable=AsyncMock, return_value=raw) as clock,
+            patch.object(
+                self.local.client.chat.completions,
+                "create",
+                side_effect=AssertionError(),
+            ),
+            patch.object(self.local.client.responses, "create", side_effect=AssertionError()),
+        ):
             await speaker.select(query, meter.Trace("bot"))
             await speaker.respond()
             clock.assert_awaited_once_with("Europe/Berlin")
             self.service.bot.send.assert_awaited_once_with("У Берліні зараз 10:21.", None)
-            speaker.history.add.assert_awaited_once_with({"role": "assistant", "content": "У Берліні зараз 10:21."})
+            speaker.history.add.assert_awaited_once_with(
+                {"role": "assistant", "content": "У Берліні зараз 10:21."}
+            )
         self.assertIsNone(Policy(Source.TEXT, query + " Постав таймер.", self.memory).clock)
         with patch.dict(os.environ, SENKO_LOCAL_TOOLS="none"), self.assertRaises(ValueError):
             await speaker.select(query, meter.Trace("bot"))
@@ -355,11 +458,11 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         generate: AsyncMock = AsyncMock(return_value="done")
         with patch.object(Queues, "tts_queue", queue):
             task: asyncio.Task[str] = asyncio.create_task(self.local.background(generate))
-            await asyncio.sleep(.01)
+            await asyncio.sleep(0.01)
             generate.assert_not_awaited()
             with self.local.foreground():
                 queue.task_done()
-                await asyncio.sleep(.01)
+                await asyncio.sleep(0.01)
                 generate.assert_not_awaited()
             self.assertEqual(await asyncio.wait_for(task, 1), "done")
 
@@ -373,7 +476,9 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(spoken_clock(20, 32).endswith("тридцять дві хвилини"))
 
     async def test_oldest_unread_triggers_a_single_assessment_with_later_messages(self) -> None:
-        later: dict[str, Any] = dict(self.row, message_id=5, received_at=120, text="друге повідомлення")
+        later: dict[str, Any] = dict(
+            self.row, message_id=5, received_at=120, text="друге повідомлення"
+        )
         batch: list[tuple[int, dict[str, Any]]] = [(1, self.row), (2, later)]
         with patch("core.telegram.service.time", return_value=299):
             await TelegramService.dispatch(self.service, batch)
@@ -385,13 +490,20 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         delivery: Delivery = Queues.account.get_nowait()
         self.assertEqual(delivery.payload["messages"], [self.row, later])
         decision: str = json.dumps(dict(notice="", observation="", matches_task=False))
-        create: AsyncMock = AsyncMock(return_value=SimpleNamespace(choices=[
-            SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")]))
+        create: AsyncMock = AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[
+                    SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")
+                ]
+            )
+        )
         with patch.object(self.local.client.chat.completions, "create", create):
             await process(self.local, self.memory, delivery)
         create.assert_awaited_once()
         data: dict[str, Any] = json.loads(create.call_args.kwargs["messages"][-1]["content"])
-        self.assertEqual([entry["text"] for entry in data["messages"]], [self.row["text"], later["text"]])
+        self.assertEqual(
+            [entry["text"] for entry in data["messages"]], [self.row["text"], later["text"]]
+        )
         self.service.bot.send.assert_not_awaited()
         self.service.account.send.assert_not_awaited()
 
@@ -411,10 +523,17 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         new: dict[str, Any] = dict(self.row, message_id=5, text="new text")
         batch: dict[str, Any] = dict(self.row, messages=[self.row, new])
         decision: str = json.dumps(dict(notice="check new", observation="", matches_task=False))
-        create: AsyncMock = AsyncMock(return_value=SimpleNamespace(choices=[
-            SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")]))
+        create: AsyncMock = AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[
+                    SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")
+                ]
+            )
+        )
         with patch.object(self.local.client.chat.completions, "create", create):
-            await process(self.local, self.memory, Delivery(batch, meter.Trace("account"), lambda _: None))
+            await process(
+                self.local, self.memory, Delivery(batch, meter.Trace("account"), lambda _: None)
+            )
         self.assertNotIn(self.row["text"], str(create.call_args))
         self.service.bot.send.assert_awaited_once_with("check new", None)
         self.assertEqual(self.inbox.outcome(self.row, "notice"), (None,))
@@ -429,15 +548,26 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(Scheduler, "current", scheduler):
             listing: Policy = Policy(Source.TEXT, "Покажи нагадування", self.memory)
             names: set[str] = {s["name"] for s in listing.schemas}
-            self.assertFalse(names & {"time_cancel", "time_update", "time_create_alarm", "time_create_timer"})
+            self.assertFalse(
+                names & {"time_cancel", "time_update", "time_create_alarm", "time_create_timer"}
+            )
             result: Any = await listing.execute(call("time_list", offset=0))
             self.assertEqual(json.loads(result["output"])["result"], "[]")
             cancel: Policy = Policy(Source.TEXT, "Скасуй нагадування", self.memory)
             result = await cancel.execute(call("time_cancel", schedule_id=internal))
             self.assertFalse(json.loads(result["output"])["success"])
             edit: Policy = Policy(Source.TEXT, "Зміни нагадування", self.memory)
-            result = await edit.execute(call("time_update", schedule_id=internal, text="changed",
-                at="2026-03-01T10:00:00", zone="UTC", repeat_seconds=None, repeat=None))
+            result = await edit.execute(
+                call(
+                    "time_update",
+                    schedule_id=internal,
+                    text="changed",
+                    at="2026-03-01T10:00:00",
+                    zone="UTC",
+                    repeat_seconds=None,
+                    repeat=None,
+                )
+            )
             self.assertFalse(json.loads(result["output"])["success"])
         self.assertEqual(scheduler.list()[0]["text"], "private follow-up")
         self.assertEqual(scheduler.list()[0]["active"], 1)
@@ -450,7 +580,9 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(scheduler.close)
         policy: Policy = Policy(Source.TEXT, "Нагадай мені", self.memory)
         with patch.object(Scheduler, "current", scheduler):
-            result: Any = await policy.execute(call("time_create_timer", text="test", seconds=10, repeat_seconds=None))
+            result: Any = await policy.execute(
+                call("time_create_timer", text="test", seconds=10, repeat_seconds=None)
+            )
         identifier: str = json.loads(json.loads(result["output"])["result"])["schedule_id"]
         scheduler.update(identifier, "changed", 0, None, None, "Asia/Tokyo")
         scheduler.prepare_due(5)
@@ -471,27 +603,45 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(status="completed", output_text="draft", usage=None)
 
         client: Any = SimpleNamespace(responses=SimpleNamespace(create=revoke))
-        with patch("core.telegram.local.todo", new_callable=AsyncMock) as update, patch.object(meter, "begin"):
+        with (
+            patch("core.telegram.local.todo", new_callable=AsyncMock) as update,
+            patch.object(meter, "begin"),
+        ):
             await review(client, "task", marker)
             self.assertEqual(update.call_args.kwargs["status"], "blocked")
         self.service.bot.send.assert_not_awaited()
         self.service.account.send.assert_not_awaited()
 
     async def test_long_first_message_preserves_followup_and_cannot_trigger_reply(self) -> None:
-        os.environ["SENKO_MCP_RULES"] = '{"2":{"reply":"ack","executor":"qwen","review":false,"template":"ok"}}'
+        os.environ["SENKO_MCP_RULES"] = (
+            '{"2":{"reply":"ack","executor":"qwen","review":false,"template":"ok"}}'
+        )
         first: dict[str, Any] = dict(self.row, text="довге повідомлення " * 1200)
         later: dict[str, Any] = dict(self.row, message_id=5, text="Уточнення")
         decision: str = json.dumps(dict(notice="", observation="", matches_task=True))
-        create: AsyncMock = AsyncMock(return_value=SimpleNamespace(choices=[
-            SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")]))
+        create: AsyncMock = AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[
+                    SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")
+                ]
+            )
+        )
         with patch.object(self.local.client.chat.completions, "create", create):
-            await process(self.local, self.memory, Delivery(
-                dict(first, messages=[first, later]), meter.Trace("account"), lambda _: None,
-            ))
+            await process(
+                self.local,
+                self.memory,
+                Delivery(
+                    dict(first, messages=[first, later]),
+                    meter.Trace("account"),
+                    lambda _: None,
+                ),
+            )
             payload: dict[str, Any] = json.loads(create.call_args.kwargs["messages"][-1]["content"])
             self.assertTrue(payload["abridged"])
             self.assertEqual(payload["messages"][-1]["text"], later["text"])
-            await process(self.local, self.memory, Delivery(first, meter.Trace("account"), lambda _: None))
+            await process(
+                self.local, self.memory, Delivery(first, meter.Trace("account"), lambda _: None)
+            )
         self.service.account.send.assert_not_awaited()
 
     async def test_microphone_preempts_background_before_stt_and_releases_on_error(self) -> None:
@@ -548,11 +698,15 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         self.inbox.add("account", "1:2:5", later)
         self.assertTrue(self.inbox.claim([self.row], "notice"))
         with patch("core.telegram.service.time", return_value=300):
-            await TelegramService.dispatch(self.service, [(k, r) for k, _, r in self.inbox.pending()])
+            await TelegramService.dispatch(
+                self.service, [(k, r) for k, _, r in self.inbox.pending()]
+            )
         self.assertTrue(Queues.account.empty())
         self.assertEqual(self.inbox.pending(), [(2, "account", later)])
         with patch("core.telegram.service.time", return_value=420):
-            await TelegramService.dispatch(self.service, [(k, r) for k, _, r in self.inbox.pending()])
+            await TelegramService.dispatch(
+                self.service, [(k, r) for k, _, r in self.inbox.pending()]
+            )
         self.assertEqual(Queues.account.get_nowait().payload["messages"], [later])
         self.assertEqual(self.inbox.outcome(self.row, "notice"), (None,))
 
@@ -572,10 +726,17 @@ class HybridTests(unittest.IsolatedAsyncioTestCase):
         ]
         batch: dict[str, Any] = dict(self.row, messages=rows)
         decision: str = json.dumps(dict(notice="", observation="", matches_task=False))
-        create: AsyncMock = AsyncMock(return_value=SimpleNamespace(choices=[
-            SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")]))
+        create: AsyncMock = AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[
+                    SimpleNamespace(message=SimpleNamespace(content=decision), finish_reason="stop")
+                ]
+            )
+        )
         with patch.object(self.local.client.chat.completions, "create", create):
-            await process(self.local, self.memory, Delivery(batch, meter.Trace("account"), lambda _: None))
+            await process(
+                self.local, self.memory, Delivery(batch, meter.Trace("account"), lambda _: None)
+            )
         create.assert_awaited_once()
         data: dict[str, Any] = json.loads(create.call_args.kwargs["messages"][-1]["content"])
         self.assertEqual(data["messages"], [entry["text"] for entry in rows])

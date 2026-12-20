@@ -14,8 +14,16 @@ from senko_client.components import Events
 from senko_protocol.const import MAX_AUDIO_SIZE
 from senko_protocol.pcm import RATE, CHANNELS, Packet
 from senko_protocol.dbus import (
-    BusClient, OperationService, CORE_NAME, CORE_PATH, CORE_INTERFACE,
-    DESKTOP_PATH, DESKTOP_INTERFACE, MAX_PAYLOAD_SIZE, desktop_name, request_name,
+    BusClient,
+    OperationService,
+    CORE_NAME,
+    CORE_PATH,
+    CORE_INTERFACE,
+    DESKTOP_PATH,
+    DESKTOP_INTERFACE,
+    MAX_PAYLOAD_SIZE,
+    desktop_name,
+    request_name,
 )
 from senko_protocol.enum import MicrophoneActions, RuntimeMode
 from senko_protocol.typing import AudioArray
@@ -36,76 +44,100 @@ class DesktopService(OperationService):
         await connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "SetMode", "s", ["active"])
 
     @method()
-    async def CaptureScreen(self, operation: 's', deadline_ms: 'u') -> 'ay':
+    async def CaptureScreen(self, operation: "s", deadline_ms: "u") -> "ay":
         from senko_client.vision import capture_screen
 
         return await self.perform(operation, deadline_ms, capture_screen)
 
     @method()
-    def GetMicrophone(self) -> 'bb':
+    def GetMicrophone(self) -> "bb":
         return [self.microphone.status, self.microphone.active]
 
     @method()
-    async def SetMicrophone(self, operation: 's', deadline_ms: 'u', action: 's') -> 'bb':
+    async def SetMicrophone(self, operation: "s", deadline_ms: "u", action: "s") -> "bb":
         async def change() -> list[bool]:
             try:
                 requested: MicrophoneActions = MicrophoneActions[action.upper()]
             except KeyError:
-                raise DBusError("org.senko.Error.InvalidArgument", "Use on, off, or switch") from None
+                raise DBusError(
+                    "org.senko.Error.InvalidArgument", "Use on, off, or switch"
+                ) from None
             async with self.lock:
-                enabling: bool = requested == MicrophoneActions.ON or (requested == MicrophoneActions.SWITCH and not self.microphone.status)
+                enabling: bool = requested == MicrophoneActions.ON or (
+                    requested == MicrophoneActions.SWITCH and not self.microphone.status
+                )
                 if enabling:
                     await self.wake_core()
                     self.mode = RuntimeMode.ACTIVE
                 await self.microphone.set_status(requested)
                 return [self.microphone.status, self.microphone.active]
+
         return await self.perform(operation, deadline_ms, change)
 
     @method()
-    async def TogglePushToTalk(self, operation: 's', deadline_ms: 'u') -> 'bbb':
+    async def TogglePushToTalk(self, operation: "s", deadline_ms: "u") -> "bbb":
         async def change() -> list[bool]:
             async with self.lock:
                 if not self.microphone.push_to_talk:
                     await self.wake_core()
                     self.mode = RuntimeMode.ACTIVE
                 await self.microphone.toggle_push_to_talk()
-                return [self.microphone.status, self.microphone.active, self.microphone.push_to_talk]
+                return [
+                    self.microphone.status,
+                    self.microphone.active,
+                    self.microphone.push_to_talk,
+                ]
+
         return await self.perform(operation, deadline_ms, change)
 
     @method()
-    async def FinishPushToTalk(self) -> 'b':
+    async def FinishPushToTalk(self) -> "b":
         async with self.lock:
             return await self.microphone.finish_push_to_talk(restore=False)
 
     @method()
     async def StreamPCM(
-        self, operation: 's', deadline_ms: 'u', response: 's', stream: 's', generation: 'u',
-        sequence: 'u', action: 's', rate: 'u', channels: 'u', data: 'ay',
-    ) -> '':
+        self,
+        operation: "s",
+        deadline_ms: "u",
+        response: "s",
+        stream: "s",
+        generation: "u",
+        sequence: "u",
+        action: "s",
+        rate: "u",
+        channels: "u",
+        data: "ay",
+    ) -> "":
         async def receive() -> None:
             if self.mode != RuntimeMode.ACTIVE and action != "cancel":
                 raise DBusError("org.senko.Error.Sleeping", "Playback inactive")
             if rate != RATE or channels != CHANNELS:
                 raise DBusError("org.senko.Error.InvalidAudio", "Expected PCM16 LE mono 24 kHz")
             try:
-                await Player().receive_pcm(Packet(response, stream, generation, sequence, action, data))
+                await Player().receive_pcm(
+                    Packet(response, stream, generation, sequence, action, data)
+                )
             except ValueError as error:
                 raise DBusError("org.senko.Error.InvalidAudio", str(error)) from None
+
         await self.perform(operation, deadline_ms, receive)
 
     @method()
-    async def WaitPlayback(self, operation: 's', deadline_ms: 'u') -> '':
+    async def WaitPlayback(self, operation: "s", deadline_ms: "u") -> "":
         async def wait() -> None:
             from senko_client.components import Queues
+
             await Queues.audio_queue.join()
+
         await self.perform(operation, deadline_ms, wait)
 
     @method()
-    async def Interrupt(self) -> '':
+    async def Interrupt(self) -> "":
         await Events.on_interrupt.emit()
 
     @signal()
-    def MicrophoneChanged(self, enabled: bool, active: bool) -> 'bb':
+    def MicrophoneChanged(self, enabled: bool, active: bool) -> "bb":
         return [enabled, active]
 
 
@@ -126,8 +158,10 @@ class DesktopIPC:
     async def interrupt_speech(self) -> None:
         await self.player.interrupt()
         try:
-            await self.connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "InterruptSpeech", timeout=2)
-        except (DBusError, OSError, EOFError, TimeoutError):
+            await self.connection.call(
+                CORE_NAME, CORE_PATH, CORE_INTERFACE, "InterruptSpeech", timeout=2
+            )
+        except DBusError, OSError, EOFError, TimeoutError:
             logging.getLogger(__name__).warning("Could not interrupt Core speech")
 
     async def setup(self, bus: MessageBus) -> None:
@@ -135,14 +169,18 @@ class DesktopIPC:
         bus.export(DESKTOP_PATH, self.service)
         # Static public introspection lets Desktop subscribe before Core exists.
         node: str = f'''<node><interface name="{CORE_INTERFACE}"><signal name="WorkStatus"><arg type="s"/><arg type="s"/></signal><signal name="VoicePhase"><arg type="s"/><arg type="s"/></signal><signal name="ModeChanged"><arg type="s"/></signal><signal name="AudioOutput"><arg type="s"/><arg type="ay"/></signal><signal name="ResponseStarted"><arg type="s"/></signal></interface></node>'''
-        interface: Any = bus.get_proxy_object(CORE_NAME, CORE_PATH, node).get_interface(CORE_INTERFACE)
+        interface: Any = bus.get_proxy_object(CORE_NAME, CORE_PATH, node).get_interface(
+            CORE_INTERFACE
+        )
         interface.on_work_status(self.work_status)
         interface.on_voice_phase(self.voice_phase)
         interface.on_mode_changed(self.mode_notified)
         interface.on_audio_output(self.receive_audio)
         interface.on_response_started(self.player.response_started)
         daemon_node: str = '<node><interface name="org.freedesktop.DBus"><signal name="NameOwnerChanged"><arg type="s"/><arg type="s"/><arg type="s"/></signal></interface></node>'
-        daemon: Any = bus.get_proxy_object("org.freedesktop.DBus", "/org/freedesktop/DBus", daemon_node).get_interface("org.freedesktop.DBus")
+        daemon: Any = bus.get_proxy_object(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", daemon_node
+        ).get_interface("org.freedesktop.DBus")
         daemon.on_name_owner_changed(self.owner_changed)
         await request_name(bus, desktop_name())
         self.mode_wakeup.set()
@@ -190,11 +228,15 @@ class DesktopIPC:
             self.mode_wakeup.clear()
             try:
                 await self.connection.wait_ready()
-                result: list[Any] = await self.connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "GetMode")
+                result: list[Any] = await self.connection.call(
+                    CORE_NAME, CORE_PATH, CORE_INTERFACE, "GetMode"
+                )
                 await self.apply_mode(RuntimeMode(result[0]))
-                result = await self.connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, "GetWorkStatus")
+                result = await self.connection.call(
+                    CORE_NAME, CORE_PATH, CORE_INTERFACE, "GetWorkStatus"
+                )
                 await Events.on_work_status.emit(result[0], result[1])
-            except (ConnectionError, OSError, EOFError, DBusError, TimeoutError):
+            except ConnectionError, OSError, EOFError, DBusError, TimeoutError:
                 await self.apply_mode(RuntimeMode.SLEEP)
             await self.mode_wakeup.wait()
 
@@ -222,8 +264,13 @@ class DesktopIPC:
         await Events.on_voice_phase.emit("", "processing")
         try:
             await self.connection.call(
-                CORE_NAME, CORE_PATH, CORE_INTERFACE, "SubmitAudio", "ay",
-                [audio.astype("<f4", copy=False).tobytes()], cancellable=True,
+                CORE_NAME,
+                CORE_PATH,
+                CORE_INTERFACE,
+                "SubmitAudio",
+                "ay",
+                [audio.astype("<f4", copy=False).tobytes()],
+                cancellable=True,
             )
         except (DBusError, OSError, EOFError, TimeoutError) as error:
             await Events.on_voice_phase.emit("", "idle")

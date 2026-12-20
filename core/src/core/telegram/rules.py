@@ -1,4 +1,5 @@
 """Owner-maintained numeric scopes. Never derive privileges from correspondence."""
+
 from dataclasses import dataclass
 import json
 import logging
@@ -27,8 +28,17 @@ def rule(chat: int, sender: int | None) -> Rule:
         if active.get("exclude") is True:
             return Rule(ignore=True)
         reply: str = active.get("reply", "")
-        fields: set[str] = {"ignore", "notify", "reply", "senders", "executor", "template",
-                            "review", "analyze_only", "exclude"}
+        fields: set[str] = {
+            "ignore",
+            "notify",
+            "reply",
+            "senders",
+            "executor",
+            "template",
+            "review",
+            "analyze_only",
+            "exclude",
+        }
         if not isinstance(reply, str) or set(active) - fields:
             return Rule()
         notify: bool = active.get("notify") is True
@@ -41,11 +51,12 @@ def rule(chat: int, sender: int | None) -> Rule:
             return Rule()
         if set(active) & {"review", "template", "executor", "analyze_only"}:
             from core.routing import enabled
+
             if not enabled():
                 return Rule(ignore=ignore or active.get("analyze_only") is True, notify=notify)
         if active.get("analyze_only") is True:
             return Rule(ignore=ignore, analyze_only=True)
         return Rule(ignore, notify, reply, executor, active.get("review") is not False, template)
-    except (ValueError, AttributeError, TypeError):
+    except ValueError, AttributeError, TypeError:
         logging.getLogger(__name__).warning("Invalid SENKO_MCP_RULES, evaluating without grants")
         return Rule()

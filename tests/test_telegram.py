@@ -1,4 +1,5 @@
 """Offline Telegram transport, authorization, persistence and wake-up contracts."""
+
 import asyncio
 import os
 from dataclasses import replace
@@ -34,16 +35,26 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.directory.cleanup)
         self.enterContext(patch.dict(os.environ, SENKO_USAGE_DB=self.directory.name + "/usage.db"))
         self.config: TelegramConfig = TelegramConfig(
-            bot_token="999:test-secret", owner_id=42, api_id=123, api_hash="test-hash",
-            account_enabled=True, directory=Path(self.directory.name),
+            bot_token="999:test-secret",
+            owner_id=42,
+            api_id=123,
+            api_hash="test-hash",
+            account_enabled=True,
+            directory=Path(self.directory.name),
         )
         self.service: TelegramService = TelegramService(self.config)
         self.addCleanup(self.service.inbox.close)
         self.addAsyncCleanup(self.service.bot.close)
         self.queue: asyncio.Queue[str | IncomingMessage] = asyncio.Queue()
         state: Any = patch.multiple(
-            ModeState, mode=RuntimeMode.SLEEP, changed=asyncio.Event(), background_pending=0,
-            publish=None, silent=False, requested=None, request_handler=None,
+            ModeState,
+            mode=RuntimeMode.SLEEP,
+            changed=asyncio.Event(),
+            background_pending=0,
+            publish=None,
+            silent=False,
+            requested=None,
+            request_handler=None,
         )
         state.start()
         self.addCleanup(state.stop)
@@ -52,12 +63,18 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(queue_patch.stop)
 
     def message(self, sender: int = 42, chat: int = 42, kind: str = "private") -> dict[str, Any]:
-        return {"message_id": 7, "from": {"id": sender, "first_name": "Owner"},
-                "chat": {"id": chat, "type": kind}, "text": "Привіт"}
+        return {
+            "message_id": 7,
+            "from": {"id": sender, "first_name": "Owner"},
+            "chat": {"id": chat, "type": kind},
+            "text": "Привіт",
+        }
 
     def test_bot_rejects_other_users_and_groups_before_persistence(self) -> None:
         message: dict[str, Any]
-        for index, message in enumerate((self.message(sender=8), self.message(chat=-10, kind="group"), self.message(chat=8))):
+        for index, message in enumerate(
+            (self.message(sender=8), self.message(chat=-10, kind="group"), self.message(chat=8))
+        ):
             self.service.bot.receive({"update_id": index, "message": message})
         self.assertEqual(self.service.inbox.pending(), [])
         self.assertEqual(self.service.inbox.offset(self.service.bot.offset_key), 3)
@@ -91,7 +108,9 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Привіт", incoming.text)
             self.assertEqual(ModeState.mode, RuntimeMode.SILENT)
             self.assertEqual(ModeState.background_pending, 1)
-            self.assertEqual(self.service.inbox.db.execute("SELECT accepted FROM inbox").fetchone()[0], 0)
+            self.assertEqual(
+                self.service.inbox.db.execute("SELECT accepted FROM inbox").fetchone()[0], 0
+            )
             tools: Any = SimpleNamespace(Tool=SimpleNamespace())
             with patch.dict("sys.modules", {"tools": tools}):
                 module: Any = importlib.import_module("senko.models.speaker")
@@ -100,7 +119,9 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             speaker.history = SimpleNamespace(add=AsyncMock())
             await speaker.accept_input(incoming)
             speaker.history.add.assert_awaited_once_with({"role": "user", "content": incoming.text})
-            self.assertEqual(self.service.inbox.db.execute("SELECT accepted FROM inbox").fetchone()[0], 1)
+            self.assertEqual(
+                self.service.inbox.db.execute("SELECT accepted FROM inbox").fetchone()[0], 1
+            )
             self.assertEqual(ModeState.background_pending, 0)
             self.queue.task_done()
         finally:
@@ -122,9 +143,11 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         speaker.memory: Any = SimpleNamespace(context="", retrieve=AsyncMock())
         writing: asyncio.Event = asyncio.Event()
         finish: asyncio.Event = asyncio.Event()
+
         async def add(message: Any) -> None:
             writing.set()
             await finish.wait()
+
         speaker.history = SimpleNamespace(add=AsyncMock(side_effect=add))
         speaker.respond = AsyncMock()
         acknowledge: Mock = Mock()
@@ -194,7 +217,10 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         ids: list[int] = await self.service.bot.send("Відповідь <test>", 7)
         self.assertEqual(ids, [8])
         self.service.bot.call.assert_awaited_once_with(
-            "sendMessage", chat_id=42, text="Відповідь <test>", reply_parameters={"message_id": 7},
+            "sendMessage",
+            chat_id=42,
+            text="Відповідь <test>",
+            reply_parameters={"message_id": 7},
         )
 
     async def test_bot_splits_long_unicode_messages(self) -> None:
@@ -203,15 +229,21 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         calls: list[Any] = self.service.bot.call.call_args_list
         self.assertEqual(len(calls), 3)
         self.assertEqual("".join(call.kwargs["text"] for call in calls), "🦊" * 5000)
-        self.assertTrue(all(len(call.kwargs["text"].encode("utf-16-le")) // 2 <= 4096 for call in calls))
+        self.assertTrue(
+            all(len(call.kwargs["text"].encode("utf-16-le")) // 2 <= 4096 for call in calls)
+        )
 
     async def test_bot_voice_download_passes_original_bytes_to_transcriber(self) -> None:
         requests: list[httpx.Request] = []
+
         def respond(request: httpx.Request) -> httpx.Response:
             requests.append(request)
             if request.url.path.endswith("getFile"):
-                return httpx.Response(200, json={"ok": True, "result": {"file_path": "voice/file.oga"}})
+                return httpx.Response(
+                    200, json={"ok": True, "result": {"file_path": "voice/file.oga"}}
+                )
             return httpx.Response(200, content=b"OggS-test-voice")
+
         await self.service.bot.http.aclose()
         self.service.bot.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         transcribe: AsyncMock = AsyncMock(return_value="Голосове прохання")
@@ -233,7 +265,9 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         buffer: io.BytesIO = io.BytesIO()
         container: Any = av.open(buffer, mode="w", format="ogg")
         stream: Any = container.add_stream("libopus", rate=48000)
-        frame: Any = av.AudioFrame.from_ndarray(np.zeros((1, 4800), dtype=np.int16), format="s16", layout="mono")
+        frame: Any = av.AudioFrame.from_ndarray(
+            np.zeros((1, 4800), dtype=np.int16), format="s16", layout="mono"
+        )
         frame.sample_rate = 48000
         packet: Any
         for packet in stream.encode(frame):
@@ -241,7 +275,9 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         for packet in stream.encode(None):
             container.mux(packet)
         container.close()
-        speech: Any = SimpleNamespace(transcribe=AsyncMock(return_value="Розпізнано"), close=AsyncMock())
+        speech: Any = SimpleNamespace(
+            transcribe=AsyncMock(return_value="Розпізнано"), close=AsyncMock()
+        )
         with patch("core.speech.SpeechService.shared", return_value=speech):
             self.assertEqual(await self.service.transcribe(buffer.getvalue()), "Розпізнано")
         speech.transcribe.assert_awaited_once_with(buffer.getvalue(), encoded=True)
@@ -249,6 +285,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
     async def test_http_errors_do_not_expose_bot_token(self) -> None:
         def fail(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError(f"Failed: {request.url}", request=request)
+
         await self.service.bot.http.aclose()
         self.service.bot.http = httpx.AsyncClient(transport=httpx.MockTransport(fail))
         with self.assertRaises(RuntimeError) as error:
@@ -257,9 +294,20 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
 
     def account_event(self, chat_id: int = -100123) -> Any:
         return SimpleNamespace(
-            chat_id=chat_id, sender_id=55, out=False, is_channel=True, is_group=True,
-            chat=SimpleNamespace(title="Test group"), sender=SimpleNamespace(first_name="Alice", username="alice"),
-            message=SimpleNamespace(id=9, date=datetime.now(timezone.utc), raw_text="Тест", post_author=None, reply_to_msg_id=7),
+            chat_id=chat_id,
+            sender_id=55,
+            out=False,
+            is_channel=True,
+            is_group=True,
+            chat=SimpleNamespace(title="Test group"),
+            sender=SimpleNamespace(first_name="Alice", username="alice"),
+            message=SimpleNamespace(
+                id=9,
+                date=datetime.now(timezone.utc),
+                raw_text="Тест",
+                post_author=None,
+                reply_to_msg_id=7,
+            ),
         )
 
     async def test_unread_windows_and_partial_read(self) -> None:
@@ -273,11 +321,15 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             with patch("core.telegram.account.time", return_value=received):
                 await account.receive(event)
         with patch("core.telegram.service.time", return_value=300):
-            await self.service.dispatch([(key, row) for key, _, row in self.service.inbox.pending()])
+            await self.service.dispatch(
+                [(key, row) for key, _, row in self.service.inbox.pending()]
+            )
         self.assertTrue(Queues.account.empty())
         self.assertEqual(len(self.service.inbox.pending()), 2)
         with patch("core.telegram.service.time", return_value=330):
-            await self.service.dispatch([(key, row) for key, _, row in self.service.inbox.pending()])
+            await self.service.dispatch(
+                [(key, row) for key, _, row in self.service.inbox.pending()]
+            )
         delivery: Any = Queues.account.get_nowait()
         self.assertEqual([row["message_id"] for row in delivery.payload["messages"]], [10, 11])
         delivery.acknowledge(1)
@@ -296,11 +348,15 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         event.is_group = False
         peer: types.InputPeerChat = types.InputPeerChat(100123)
         event.get_input_chat = AsyncMock(return_value=peer)
-        folder: types.DialogFilter = types.DialogFilter(2, types.TextWithEntities("Senko", []), [], [], [])
-        client: AsyncMock = AsyncMock(side_effect=[
-            types.PeerNotifySettings(mute_until=datetime.fromtimestamp(0, timezone.utc)),
-            SimpleNamespace(filters=[folder]),
-        ])
+        folder: types.DialogFilter = types.DialogFilter(
+            2, types.TextWithEntities("Senko", []), [], [], []
+        )
+        client: AsyncMock = AsyncMock(
+            side_effect=[
+                types.PeerNotifySettings(mute_until=datetime.fromtimestamp(0, timezone.utc)),
+                SimpleNamespace(filters=[folder]),
+            ]
+        )
         notifications: TelegramNotifications = TelegramNotifications(client)
         self.assertIsNone(await notifications.delay(event))
         folder.include_peers.append(peer)
@@ -312,7 +368,9 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         event.chat.has_link = True
         event.message.chat = event.chat
         event.message.reply_to = SimpleNamespace(reply_to_top_id=4, reply_to_msg_id=7)
-        root: Any = SimpleNamespace(fwd_from=SimpleNamespace(saved_from_peer=types.PeerChannel(123)))
+        root: Any = SimpleNamespace(
+            fwd_from=SimpleNamespace(saved_from_peer=types.PeerChannel(123))
+        )
         account.client = SimpleNamespace(get_messages=AsyncMock(return_value=root))
         await account.receive(event)
         account.client.get_messages.assert_awaited_once_with(event.chat_id, ids=4)
@@ -322,18 +380,37 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         from core import meter
         from core.telegram.triage import Delivery, assess
 
-        delivery: Delivery = Delivery({"message_id": 2, "chat_type": "channel", "chat_id": -77,
-                                       "text": "Technology"}, meter.Trace("account"), Mock())
+        delivery: Delivery = Delivery(
+            {"message_id": 2, "chat_type": "channel", "chat_id": -77, "text": "Technology"},
+            meter.Trace("account"),
+            Mock(),
+        )
         meter.activate(delivery.trace)
-        memory: Any = SimpleNamespace(root=Path(self.directory.name), search=AsyncMock(return_value=[]))
-        call: Any = SimpleNamespace(type="function_call", call_id="abc", name="save_note",
-                                    arguments='{"kind":"technology","text":"# New technology"}')
-        create: AsyncMock = AsyncMock(side_effect=[SimpleNamespace(status="completed", output=[call]),
-                                                  SimpleNamespace(status="completed", output=[], output_text="0")])
-        self.enterContext(patch.dict("sys.modules", {"tools": SimpleNamespace(Tool=SimpleNamespace(tools_shamas=[]))}))
+        memory: Any = SimpleNamespace(
+            root=Path(self.directory.name), search=AsyncMock(return_value=[])
+        )
+        call: Any = SimpleNamespace(
+            type="function_call",
+            call_id="abc",
+            name="save_note",
+            arguments='{"kind":"technology","text":"# New technology"}',
+        )
+        create: AsyncMock = AsyncMock(
+            side_effect=[
+                SimpleNamespace(status="completed", output=[call]),
+                SimpleNamespace(status="completed", output=[], output_text="0"),
+            ]
+        )
+        self.enterContext(
+            patch.dict(
+                "sys.modules", {"tools": SimpleNamespace(Tool=SimpleNamespace(tools_shamas=[]))}
+            )
+        )
         await assess(SimpleNamespace(responses=SimpleNamespace(create=create)), memory, delivery)
         self.assertIn({"type": "web_search"}, create.call_args_list[0].kwargs["tools"])
-        self.assertIn("# New technology", (memory.root / "telegram-technologies/-77-2.md").read_text())
+        self.assertIn(
+            "# New technology", (memory.root / "telegram-technologies/-77-2.md").read_text()
+        )
 
     async def test_muted_chat_requires_senko_folder_and_tracks_changes(self) -> None:
         account: TelegramAccount = self.service.account
@@ -344,7 +421,9 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         muted: types.PeerNotifySettings = types.PeerNotifySettings(
             mute_until=datetime.now(timezone.utc) + timedelta(days=1),
         )
-        folder: types.DialogFilter = types.DialogFilter(2, types.TextWithEntities("Other", []), [], [peer], [])
+        folder: types.DialogFilter = types.DialogFilter(
+            2, types.TextWithEntities("Other", []), [], [peer], []
+        )
         filters: Any = SimpleNamespace(filters=[folder])
         client: AsyncMock = AsyncMock(side_effect=[muted, filters, muted, filters])
         account.notifications = TelegramNotifications(client)
@@ -363,12 +442,16 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         event: Any = self.account_event()
         peer: types.InputPeerChat = types.InputPeerChat(100123)
         event.get_input_chat = AsyncMock(return_value=peer)
-        folder: types.DialogFilter = types.DialogFilter(2, types.TextWithEntities("Senko", []), [], [], [], groups=True)
-        client: AsyncMock = AsyncMock(side_effect=[
-            types.PeerNotifySettings(),
-            types.PeerNotifySettings(mute_until=datetime.now(timezone.utc) + timedelta(days=1)),
-            SimpleNamespace(filters=[folder]),
-        ])
+        folder: types.DialogFilter = types.DialogFilter(
+            2, types.TextWithEntities("Senko", []), [], [], [], groups=True
+        )
+        client: AsyncMock = AsyncMock(
+            side_effect=[
+                types.PeerNotifySettings(),
+                types.PeerNotifySettings(mute_until=datetime.now(timezone.utc) + timedelta(days=1)),
+                SimpleNamespace(filters=[folder]),
+            ]
+        )
         notifications: TelegramNotifications = TelegramNotifications(client)
         self.assertTrue(await notifications.delay(event))
         folder.exclude_peers = [peer]
@@ -382,7 +465,12 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
     async def test_expired_mute_checks_folder(self) -> None:
         event: Any = self.account_event()
         event.get_input_chat = AsyncMock(return_value=types.InputPeerChat(100123))
-        client: AsyncMock = AsyncMock(side_effect=[types.PeerNotifySettings(mute_until=datetime.fromtimestamp(0, timezone.utc)), SimpleNamespace(filters=[])])
+        client: AsyncMock = AsyncMock(
+            side_effect=[
+                types.PeerNotifySettings(mute_until=datetime.fromtimestamp(0, timezone.utc)),
+                SimpleNamespace(filters=[]),
+            ]
+        )
         self.assertEqual(await TelegramNotifications(client).delay(event), 300)
         self.assertEqual(client.await_count, 2)
 
@@ -432,7 +520,9 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_switching_bots_does_not_reuse_another_bots_offset(self) -> None:
         self.service.bot.receive({"update_id": 100, "message": self.message()})
-        other: TelegramBot = TelegramBot(replace(self.config, bot_token="888:other"), self.service.inbox, AsyncMock())
+        other: TelegramBot = TelegramBot(
+            replace(self.config, bot_token="888:other"), self.service.inbox, AsyncMock()
+        )
         try:
             self.assertEqual(self.service.inbox.offset(other.offset_key), 0)
             other.receive({"update_id": 100, "message": self.message()})
@@ -443,9 +533,14 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
     async def test_account_tools_use_personal_client_and_explicit_read_boundary(self) -> None:
         account: TelegramAccount = self.service.account
         account.ready = True
-        account.client = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(id=10)), send_read_acknowledge=AsyncMock())
+        account.client = SimpleNamespace(
+            send_message=AsyncMock(return_value=SimpleNamespace(id=10)),
+            send_read_acknowledge=AsyncMock(),
+        )
         self.assertEqual(await account.send(-100123, "reply", 9), 10)
-        account.client.send_message.assert_awaited_once_with(-100123, "reply", reply_to=9, parse_mode=None)
+        account.client.send_message.assert_awaited_once_with(
+            -100123, "reply", reply_to=9, parse_mode=None
+        )
         await account.mark_read(-100123, 9)
         account.client.send_read_acknowledge.assert_awaited_once_with(-100123, max_id=9)
         with self.assertRaises(ValueError):
@@ -460,11 +555,20 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
     async def test_chat_search_paginates_and_filters_allowed_recipients(self) -> None:
         account: TelegramAccount = self.service.account
         account.ready = True
+
         async def dialogs() -> Any:
             chat_id: int
             for chat_id in (1, 2, 3):
-                yield SimpleNamespace(id=chat_id, name="Alice", is_user=True, is_group=False,
-                                      entity=SimpleNamespace(first_name="Saved Alice", username="alice", contact=True))
+                yield SimpleNamespace(
+                    id=chat_id,
+                    name="Alice",
+                    is_user=True,
+                    is_group=False,
+                    entity=SimpleNamespace(
+                        first_name="Saved Alice", username="alice", contact=True
+                    ),
+                )
+
         account.client = SimpleNamespace(iter_dialogs=dialogs)
         page: dict[str, Any] = await account.list_chats("@ALICE", 0, 1)
         self.assertEqual(page["chats"][0]["chat_id"], 1)
@@ -480,23 +584,40 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
     async def test_history_range_identifies_owner_and_group_authors_in_reading_order(self) -> None:
         account: TelegramAccount = self.service.account
         account.ready = True
+
         async def messages(*args: Any, **kwargs: Any) -> Any:
             message_id: int
             sender_id: int
             name: str
-            for message_id, sender_id, name in ((30, 55, "Alice"), (29, 42, "Owner"), (28, 66, "Bob")):
+            for message_id, sender_id, name in (
+                (30, 55, "Alice"),
+                (29, 42, "Owner"),
+                (28, 66, "Bob"),
+            ):
                 yield SimpleNamespace(
-                    id=message_id, sender_id=sender_id,
+                    id=message_id,
+                    sender_id=sender_id,
                     sender=SimpleNamespace(first_name=name, username=name.lower()),
-                    out=sender_id == 42, raw_text=f"Message {message_id}",
-                    reply_to_msg_id=27, date=None,
+                    out=sender_id == 42,
+                    raw_text=f"Message {message_id}",
+                    reply_to_msg_id=27,
+                    date=None,
                 )
-        account.client = SimpleNamespace(iter_messages=Mock(side_effect=messages), send_read_acknowledge=AsyncMock())
+
+        account.client = SimpleNamespace(
+            iter_messages=Mock(side_effect=messages), send_read_acknowledge=AsyncMock()
+        )
         result: dict[str, Any] = await account.get_history(-100123, 4, 3, None)
-        account.client.iter_messages.assert_called_once_with(-100123, limit=3, add_offset=4, max_id=0)
+        account.client.iter_messages.assert_called_once_with(
+            -100123, limit=3, add_offset=4, max_id=0
+        )
         self.assertEqual([message["message_id"] for message in result["messages"]], [28, 29, 30])
-        self.assertEqual([message["is_owner"] for message in result["messages"]], [False, True, False])
-        self.assertEqual([message["sender_name"] for message in result["messages"]], ["Bob", "Owner", "Alice"])
+        self.assertEqual(
+            [message["is_owner"] for message in result["messages"]], [False, True, False]
+        )
+        self.assertEqual(
+            [message["sender_name"] for message in result["messages"]], ["Bob", "Owner", "Alice"]
+        )
         self.assertEqual(result["messages"][0]["sender_username"], "bob")
         self.assertEqual(result["messages"][0]["reply_to_message_id"], 27)
         self.assertEqual(result["next_before_message_id"], 28)
@@ -508,12 +629,21 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         account: TelegramAccount = self.service.account
         account.ready = True
         message: Any = SimpleNamespace(
-            id=5, sender=None, sender_id=None, get_sender=AsyncMock(side_effect=ValueError("hidden")),
-            raw_text="", out=True, post_author="Channel signature", photo=True, media=True,
+            id=5,
+            sender=None,
+            sender_id=None,
+            get_sender=AsyncMock(side_effect=ValueError("hidden")),
+            raw_text="",
+            out=True,
+            post_author="Channel signature",
+            photo=True,
+            media=True,
             fwd_from=SimpleNamespace(),
         )
+
         async def messages(*args: Any, **kwargs: Any) -> Any:
             yield message
+
         account.client = SimpleNamespace(iter_messages=Mock(side_effect=messages))
         result: dict[str, Any] = await account.get_history(-100123, 0, 10, None)
         item: dict[str, Any] = result["messages"][0]
@@ -524,9 +654,11 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(item["has_image"])
         self.assertTrue(item["is_forwarded"])
         self.assertIsNone(result["next_before_message_id"])
+
         async def empty(*args: Any, **kwargs: Any) -> Any:
             if False:
                 yield None
+
         account.client.iter_messages.side_effect = empty
         self.assertEqual((await account.get_history(-100123, 0, 10, None))["messages"], [])
 
@@ -551,10 +683,15 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
     async def test_account_sticker_uses_thumbnail_without_marking_read(self) -> None:
         account: TelegramAccount = self.service.account
         account.ready = True
-        message: Any = SimpleNamespace(sticker=True, photo=None,
+        message: Any = SimpleNamespace(
+            sticker=True,
+            photo=None,
             file=SimpleNamespace(size=100, mime_type="application/x-tgsticker"),
-            download_media=AsyncMock(return_value=b"thumbnail"))
-        account.client = SimpleNamespace(get_messages=AsyncMock(return_value=message), send_read_acknowledge=AsyncMock())
+            download_media=AsyncMock(return_value=b"thumbnail"),
+        )
+        account.client = SimpleNamespace(
+            get_messages=AsyncMock(return_value=message), send_read_acknowledge=AsyncMock()
+        )
         self.assertEqual(await account.image(42, 9), b"thumbnail")
         message.download_media.assert_awaited_once_with(file=bytes, thumb=-1)
         account.client.send_read_acknowledge.assert_not_awaited()
@@ -565,16 +702,30 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
     async def test_bot_photo_and_animated_sticker_download(self) -> None:
         def respond(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, content=b"image")
+
         await self.service.bot.http.aclose()
         self.service.bot.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         self.service.bot.call = AsyncMock(return_value={"file_path": "image.webp"})
-        self.assertEqual(await self.service.bot.image({"photo": [{"file_id": "small"}, {"file_id": "large"}]}), b"image")
+        self.assertEqual(
+            await self.service.bot.image({"photo": [{"file_id": "small"}, {"file_id": "large"}]}),
+            b"image",
+        )
         self.service.bot.call.assert_awaited_with("getFile", file_id="large")
-        await self.service.bot.image({"sticker": {"is_animated": True, "file_id": "tgs", "thumbnail": {"file_id": "preview"}}})
+        await self.service.bot.image(
+            {
+                "sticker": {
+                    "is_animated": True,
+                    "file_id": "tgs",
+                    "thumbnail": {"file_id": "preview"},
+                }
+            }
+        )
         self.service.bot.call.assert_awaited_with("getFile", file_id="preview")
         self.service.bot.call.reset_mock()
         with self.assertRaises(ValueError):
-            await self.service.bot.image({"photo": [{"file_id": "large", "file_size": 21 * 1024 * 1024}]})
+            await self.service.bot.image(
+                {"photo": [{"file_id": "large", "file_size": 21 * 1024 * 1024}]}
+            )
         self.service.bot.call.assert_not_awaited()
 
     async def test_image_description_normalizes_raster_and_calls_vision(self) -> None:
@@ -587,13 +738,19 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         encoder.pix_fmt = "rgb24"
         frame: Any = av.VideoFrame(2, 2, "rgb24")
         data: bytes = b"".join(bytes(packet) for packet in encoder.encode(frame))
-        client: Any = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(return_value=SimpleNamespace(output_text="A sticker"))))
+        client: Any = SimpleNamespace(
+            responses=SimpleNamespace(
+                create=AsyncMock(return_value=SimpleNamespace(output_text="A sticker"))
+            )
+        )
         context: Any = AsyncMock()
         context.__aenter__.return_value = client
         with patch("openai.AsyncOpenAI", return_value=context):
             self.assertEqual(await describe_image(data), "A sticker")
         request: Any = client.responses.create.call_args.kwargs
-        self.assertTrue(request["input"][0]["content"][1]["image_url"].startswith("data:image/png;base64,"))
+        self.assertTrue(
+            request["input"][0]["content"][1]["image_url"].startswith("data:image/png;base64,")
+        )
 
     async def test_image_failure_preserves_caption(self) -> None:
         self.service.bot.image = AsyncMock(side_effect=RuntimeError("unavailable"))
@@ -605,8 +762,11 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
     async def test_account_wrong_identity_never_becomes_ready(self) -> None:
         self.config.session_path.touch()
         client: Any = SimpleNamespace(
-            add_event_handler=Mock(), connect=AsyncMock(), is_user_authorized=AsyncMock(return_value=True),
-            get_me=AsyncMock(return_value=SimpleNamespace(id=99, bot=False)), disconnect=AsyncMock(),
+            add_event_handler=Mock(),
+            connect=AsyncMock(),
+            is_user_authorized=AsyncMock(return_value=True),
+            get_me=AsyncMock(return_value=SimpleNamespace(id=99, bot=False)),
+            disconnect=AsyncMock(),
         )
         with patch("telethon.TelegramClient", return_value=client):
             await self.service.account.run()
@@ -614,15 +774,25 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         client.disconnect.assert_awaited()
 
     async def test_blank_configuration_disables_network(self) -> None:
-        with patch.dict("os.environ", {}, clear=True), patch("core.telegram.service.TelegramService") as service:
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("core.telegram.service.TelegramService") as service,
+        ):
             await telegram_worker()
             service.assert_not_called()
 
     def test_empty_env_values_use_defaults(self) -> None:
-        with patch.dict("os.environ", {
-            "TELEGRAM_OWNER_ID": "", "TELEGRAM_API_ID": "", "TELEGRAM_STATE_DIR": "",
-            "TELEGRAM_ACCOUNT_ENABLED": "", "TELEGRAM_ACCOUNT_CHAT_IDS": "",
-        }, clear=True):
+        with patch.dict(
+            "os.environ",
+            {
+                "TELEGRAM_OWNER_ID": "",
+                "TELEGRAM_API_ID": "",
+                "TELEGRAM_STATE_DIR": "",
+                "TELEGRAM_ACCOUNT_ENABLED": "",
+                "TELEGRAM_ACCOUNT_CHAT_IDS": "",
+            },
+            clear=True,
+        ):
             config: TelegramConfig = TelegramConfig.from_env()
         self.assertFalse(config.bot_enabled)
         self.assertFalse(config.account_enabled)
@@ -634,9 +804,13 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict("sys.modules", {"tools": package}):
             module: Any = importlib.import_module("tools.telegram")
         bot: Any = SimpleNamespace(send=AsyncMock(return_value=[1]))
-        account: Any = SimpleNamespace(send=AsyncMock(return_value=2), mark_read=AsyncMock(),
-                                       list_chats=AsyncMock(return_value={"chats": []}), image=AsyncMock(return_value=None),
-                                       get_history=AsyncMock(return_value={"messages": []}))
+        account: Any = SimpleNamespace(
+            send=AsyncMock(return_value=2),
+            mark_read=AsyncMock(),
+            list_chats=AsyncMock(return_value={"chats": []}),
+            image=AsyncMock(return_value=None),
+            get_history=AsyncMock(return_value={"messages": []}),
+        )
         with patch.object(TelegramService, "current", SimpleNamespace(bot=bot, account=account)):
             await module.TelegramBotTool.send_message("owner", None)
             await module.TelegramAccountTool.send_message(-100123, "as owner", 9)
@@ -650,16 +824,29 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         account.list_chats.assert_awaited_once_with("alice", 0, 10)
         account.image.assert_awaited_once_with(-100123, 9)
         account.get_history.assert_awaited_once_with(-100123, 4, 10, None)
-        self.assertTrue({"telegrambot_send_message", "telegramaccount_send_message", "telegramaccount_mark_read", "telegramaccount_get_history"} <= module.Tool.tools.keys())
-
+        self.assertTrue(
+            {
+                "telegrambot_send_message",
+                "telegramaccount_send_message",
+                "telegramaccount_mark_read",
+                "telegramaccount_get_history",
+            }
+            <= module.Tool.tools.keys()
+        )
 
     async def test_mcp_rechecks_inbox_and_exceptions_before_wake(self) -> None:
         self.enterContext(patch("core.telegram.service.time", return_value=9999999999))
         self.service.account.read_boundary = AsyncMock(return_value=0)
         self.enterContext(patch.object(Queues, "account", asyncio.Queue()))
         self.enterContext(patch.object(ModeState, "account_wake", False))
-        self.enterContext(patch.dict(os.environ, SENKO_MCP_RULES=json.dumps(
-            {"-100123": {"ignore": True, "senders": {"55": {"notify": True}}}})))
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                SENKO_MCP_RULES=json.dumps(
+                    {"-100123": {"ignore": True, "senders": {"55": {"notify": True}}}}
+                ),
+            )
+        )
         account: TelegramAccount = self.service.account
         account.ready = True
         for chat, sender in [(42, 55), (999, 55), (-100123, 42), (-100123, 999), (-100123, 72)]:
@@ -667,13 +854,16 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             event.sender_id = sender
             event.message.id = sender
             await account.receive(event)
-            self.service.inbox.add("account", f"old-{chat}-{sender}",
-                                   {"chat_id": chat, "owner_id": 42, "sender_id": sender})
+            self.service.inbox.add(
+                "account",
+                f"old-{chat}-{sender}",
+                {"chat_id": chat, "owner_id": 42, "sender_id": sender},
+            )
         self.assertEqual(ModeState.mode, RuntimeMode.SLEEP)
         await account.receive(self.account_event())
         await account.receive(self.account_event())
         task: asyncio.Task[None] = asyncio.create_task(self.service.deliver())
-        await asyncio.sleep(.01)
+        await asyncio.sleep(0.01)
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         self.assertTrue(self.queue.empty())
@@ -690,7 +880,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             for _ in range(2):
                 self.service.bot.receive({"update_id": 1, "message": self.message()})
             task: asyncio.Task[None] = asyncio.create_task(self.service.deliver())
-            await asyncio.sleep(.01)
+            await asyncio.sleep(0.01)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             self.assertEqual(self.queue.qsize(), 1)
@@ -704,10 +894,17 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
     async def test_mcp_skip_is_one_call_and_malformed_is_not_skip(self) -> None:
         from core import meter
         from core.telegram.triage import Delivery, assess
-        delivery: Delivery = Delivery({"message_id": 1, "chat_id": 77, "sender_id": 99, "text": "ordinary"},
-                                      meter.Trace("account"), Mock())
+
+        delivery: Delivery = Delivery(
+            {"message_id": 1, "chat_id": 77, "sender_id": 99, "text": "ordinary"},
+            meter.Trace("account"),
+            Mock(),
+        )
         meter.current.set(delivery.trace)
-        memory: Any = SimpleNamespace(root=Path(self.directory.name), search=AsyncMock(return_value=[{"text": "word " * 3000}]))
+        memory: Any = SimpleNamespace(
+            root=Path(self.directory.name),
+            search=AsyncMock(return_value=[{"text": "word " * 3000}]),
+        )
         from core.telegram import notes
 
         notes.save_note(notes.paths(memory.root, 77, 1), "context", "Release coordination", "77/1")
@@ -736,37 +933,66 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await assess(client, memory, delivery)
 
-
     async def test_isolated_assessment_limits_chat_and_delivers_one_notice(self) -> None:
         from core import meter
         from core.telegram.triage import Delivery, assess
 
-        delivery: Delivery = Delivery({"owner_id": 42, "message_id": 1, "chat_id": 77, "sender_id": 99, "text": "Decision?"},
-                                      meter.Trace("account"), Mock())
+        delivery: Delivery = Delivery(
+            {"owner_id": 42, "message_id": 1, "chat_id": 77, "sender_id": 99, "text": "Decision?"},
+            meter.Trace("account"),
+            Mock(),
+        )
         meter.activate(delivery.trace)
-        memory: Any = SimpleNamespace(root=Path(self.directory.name), search=AsyncMock(return_value=[]))
-        history: Any = SimpleNamespace(type="function_call", call_id="abc", name="telegramaccount_get_history",
-                                       arguments='{"chat_id":77}')
+        memory: Any = SimpleNamespace(
+            root=Path(self.directory.name), search=AsyncMock(return_value=[])
+        )
+        history: Any = SimpleNamespace(
+            type="function_call",
+            call_id="abc",
+            name="telegramaccount_get_history",
+            arguments='{"chat_id":77}',
+        )
         decide: Any = SimpleNamespace(status="completed", output_text="1", output=[])
         lookup: Any = SimpleNamespace(status="completed", output_text="", output=[history])
-        notice: Any = SimpleNamespace(status="completed", output_text="Потрібне рішення.", output=[])
+        notice: Any = SimpleNamespace(
+            status="completed", output_text="Потрібне рішення.", output=[]
+        )
         create: AsyncMock = AsyncMock(side_effect=[decide, lookup, notice])
         client: Any = SimpleNamespace(responses=SimpleNamespace(create=create))
-        tools: Any = SimpleNamespace(tools_shamas=[{"name": name} for name in (
-            "telegramaccount_get_history", "telegramaccount_send_message", "terminal_command")],
-            execute=AsyncMock(return_value={"output": '{"success":true}'}))
+        tools: Any = SimpleNamespace(
+            tools_shamas=[
+                {"name": name}
+                for name in (
+                    "telegramaccount_get_history",
+                    "telegramaccount_send_message",
+                    "terminal_command",
+                )
+            ],
+            execute=AsyncMock(return_value={"output": '{"success":true}'}),
+        )
         self.enterContext(patch.dict("sys.modules", {"tools": SimpleNamespace(Tool=tools)}))
         self.enterContext(patch.object(TelegramService, "current", self.service))
-        send: AsyncMock = self.enterContext(patch.object(self.service.bot, "send", new_callable=AsyncMock))
+        send: AsyncMock = self.enterContext(
+            patch.object(self.service.bot, "send", new_callable=AsyncMock)
+        )
         await assess(client, memory, delivery)
         tools.execute.assert_awaited_once_with(history)
         send.assert_awaited_once_with("Потрібне рішення.", None)
-        self.assertEqual({schema["name"] for schema in create.call_args.kwargs["tools"]},
-                         {"telegramaccount_get_history", "search_memory", "save_note"})
+        self.assertEqual(
+            {schema["name"] for schema in create.call_args.kwargs["tools"]},
+            {"telegramaccount_get_history", "search_memory", "save_note"},
+        )
         with meter.database() as db:
-            self.assertEqual(db.execute("SELECT count(*),count(DISTINCT event) FROM calls WHERE source='account'").fetchone(),
-                             (3, 1))
-        for name, chat in (("telegramaccount_get_history", 78), ("telegramaccount_send_message", 77)):
+            self.assertEqual(
+                db.execute(
+                    "SELECT count(*),count(DISTINCT event) FROM calls WHERE source='account'"
+                ).fetchone(),
+                (3, 1),
+            )
+        for name, chat in (
+            ("telegramaccount_get_history", 78),
+            ("telegramaccount_send_message", 77),
+        ):
             history.arguments = json.dumps({"chat_id": chat})
             history.name = name
             create.side_effect = [decide, lookup]
@@ -794,7 +1020,9 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         rows: list[dict[str, int]] = [first, dict(first, message_id=2)]
         delivery: Delivery = Delivery(dict(first, messages=rows), meter.Trace("account"), Mock())
         self.enterContext(patch.object(TelegramService, "current", self.service))
-        send: AsyncMock = self.enterContext(patch.object(self.service.bot, "send", side_effect=TimeoutError))
+        send: AsyncMock = self.enterContext(
+            patch.object(self.service.bot, "send", side_effect=TimeoutError)
+        )
         with self.assertRaises(TimeoutError):
             await delivery.notify(rows, "Потрібне рішення.")
         self.assertTrue(delivery.acted)
@@ -809,21 +1037,45 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         from core import meter
         from core.telegram.triage import Delivery, assess
 
-        row: dict[str, Any] = {"owner_id": 42, "chat_id": 77, "message_id": 1, "sender_id": 99, "text": "Confirm?"}
-        delivery: Delivery = Delivery(dict(row, messages=[row, dict(row, message_id=2)]), meter.Trace("account"), Mock())
+        row: dict[str, Any] = {
+            "owner_id": 42,
+            "chat_id": 77,
+            "message_id": 1,
+            "sender_id": 99,
+            "text": "Confirm?",
+        }
+        delivery: Delivery = Delivery(
+            dict(row, messages=[row, dict(row, message_id=2)]), meter.Trace("account"), Mock()
+        )
         meter.activate(delivery.trace)
-        memory: Any = SimpleNamespace(root=Path(self.directory.name), search=AsyncMock(return_value=[]))
-        history: Any = SimpleNamespace(type="function_call", call_id="abc", name="telegramaccount_get_history",
-                                       arguments='{"chat_id":77}')
-        reply: Any = SimpleNamespace(type="function_call", call_id="def", name="telegramaccount_send_message",
-                                     arguments='{"chat_id":77,"text":"ok"}')
-        create: AsyncMock = AsyncMock(return_value=SimpleNamespace(status="completed", output=[history, reply]))
+        memory: Any = SimpleNamespace(
+            root=Path(self.directory.name), search=AsyncMock(return_value=[])
+        )
+        history: Any = SimpleNamespace(
+            type="function_call",
+            call_id="abc",
+            name="telegramaccount_get_history",
+            arguments='{"chat_id":77}',
+        )
+        reply: Any = SimpleNamespace(
+            type="function_call",
+            call_id="def",
+            name="telegramaccount_send_message",
+            arguments='{"chat_id":77,"text":"ok"}',
+        )
+        create: AsyncMock = AsyncMock(
+            return_value=SimpleNamespace(status="completed", output=[history, reply])
+        )
         client: Any = SimpleNamespace(responses=SimpleNamespace(create=create))
         success: dict[str, str] = {"output": '{"success":true}'}
-        tools: Any = SimpleNamespace(tools_shamas=[], execute=AsyncMock(side_effect=[success, TimeoutError, success]))
+        tools: Any = SimpleNamespace(
+            tools_shamas=[], execute=AsyncMock(side_effect=[success, TimeoutError, success])
+        )
         self.enterContext(patch.dict("sys.modules", {"tools": SimpleNamespace(Tool=tools)}))
         self.enterContext(patch.object(TelegramService, "current", self.service))
-        self.enterContext(patch.dict(os.environ, SENKO_HYBRID="0", SENKO_MCP_RULES='{"77":{"reply":"confirm"}}'))
+        self.enterContext(
+            patch.dict(os.environ, SENKO_HYBRID="0", SENKO_MCP_RULES='{"77":{"reply":"confirm"}}')
+        )
         with self.assertRaises(TimeoutError):
             await assess(client, memory, delivery)
         self.assertTrue(delivery.acted)
@@ -831,7 +1083,10 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.inbox.outcome(dict(row, message_id=2), "reply"), (None,))
         with self.assertRaisesRegex(ValueError, "prior Telegram reply"):
             await assess(client, memory, delivery)
-        self.assertEqual([entry.args[0] for entry in tools.execute.await_args_list], [history, reply, history])
+        self.assertEqual(
+            [entry.args[0] for entry in tools.execute.await_args_list], [history, reply, history]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

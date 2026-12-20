@@ -1,4 +1,5 @@
 """One-time interactive login; never prompts from the runtime service."""
+
 import asyncio
 import argparse
 import getpass
@@ -17,7 +18,10 @@ def display_qr(url: str) -> None:
 
     code: qrcode.QRCode = qrcode.QRCode(border=4)
     code.add_data(url)
-    print("Telegram on your phone: Settings > Devices > Link Desktop Device. Scan this QR code:", flush=True)
+    print(
+        "Telegram on your phone: Settings > Devices > Link Desktop Device. Scan this QR code:",
+        flush=True,
+    )
     code.print_ascii(invert=True)
     print("Waiting for confirmation on your phone; Ctrl+C cancels.", flush=True)
 
@@ -64,7 +68,9 @@ async def authorize(*, qr: bool = False) -> None:
     config.prepare_directory()
     config.session_path.touch(mode=0o600, exist_ok=True)
     config.session_path.chmod(0o600)
-    client: TelegramClient = TelegramClient(str(config.session_path), config.api_id, config.api_hash)
+    client: TelegramClient = TelegramClient(
+        str(config.session_path), config.api_id, config.api_hash
+    )
     try:
         if qr:
             await client.connect()
@@ -83,6 +89,10 @@ async def authorize(*, qr: bool = False) -> None:
 
 if __name__ == "__main__":
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--qr", action="store_true", help="Log in by scanning a terminal QR code instead of requesting a phone code")
+    parser.add_argument(
+        "--qr",
+        action="store_true",
+        help="Log in by scanning a terminal QR code instead of requesting a phone code",
+    )
     arguments: argparse.Namespace = parser.parse_args()
     asyncio.run(authorize(qr=arguments.qr))

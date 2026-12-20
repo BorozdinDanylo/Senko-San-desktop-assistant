@@ -90,7 +90,9 @@ class FileSystemTests(unittest.IsolatedAsyncioTestCase):
         self.path.write_text(text)
         headings: list[Any] = markdown_headings(text)
         self.assertEqual([item.title for item in headings], ["Root", "Same", "Same", "Next"])
-        self.assertEqual([item.identifier for item in headings], ["root:1", "same:1", "same:2", "next:1"])
+        self.assertEqual(
+            [item.identifier for item in headings], ["root:1", "same:1", "same:2", "next:1"]
+        )
         self.assertEqual(headings[1].path, ("Root", "Same"))
         self.assertEqual((headings[0].start_line, headings[0].end_line), (2, 10))
         result: dict[str, Any] = json.loads(await FileSystem.section(str(self.path), "same:2"))
@@ -103,7 +105,16 @@ class FileSystemTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(json.loads(await FileSystem.headings(str(self.path)))["headings"]), 4)
 
     async def test_registered_tools(self) -> None:
-        self.assertTrue({"filesystem_line_count", "filesystem_read_lines", "filesystem_replace_lines", "filesystem_headings", "filesystem_section"} <= Tool.tools.keys())
+        self.assertTrue(
+            {
+                "filesystem_line_count",
+                "filesystem_read_lines",
+                "filesystem_replace_lines",
+                "filesystem_headings",
+                "filesystem_section",
+            }
+            <= Tool.tools.keys()
+        )
 
 
 if __name__ == "__main__":

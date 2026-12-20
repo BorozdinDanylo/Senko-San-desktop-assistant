@@ -44,22 +44,29 @@ class SenkoVoice:
                 try:
                     await self.studio.warm()
                 except Exception as error:
-                    logger.warning("VoiceStudio startup failed (%s). Check local setup", type(error).__name__)
+                    logger.warning(
+                        "VoiceStudio startup failed (%s). Check local setup", type(error).__name__
+                    )
                     await self.studio.close()
             while True:
                 response_id: str
                 text: str
                 response_id, text = await Queues.tts_queue.get()
                 try:
-                    self.active = asyncio.create_task(self.generate(response_id, text, NewMessage.generation))
+                    self.active = asyncio.create_task(
+                        self.generate(response_id, text, NewMessage.generation)
+                    )
                     await self.active
                 except asyncio.CancelledError:
                     worker: asyncio.Task[None] | None = asyncio.current_task()
                     if worker and worker.cancelling():
                         raise
                 except Exception as error:
-                    reason: str = (f"HTTP {error.response.status_code}" if isinstance(error, httpx.HTTPStatusError)
-                                   else type(error).__name__)
+                    reason: str = (
+                        f"HTTP {error.response.status_code}"
+                        if isinstance(error, httpx.HTTPStatusError)
+                        else type(error).__name__
+                    )
                     logger.warning("Speech unavailable response=%s (%s)", response_id, reason)
                     await Events.on_voice_phase.emit(response_id, "idle")
                 finally:
@@ -80,9 +87,14 @@ class SenkoVoice:
                 assert self.client is not None
                 audio = await fish.convert(self.client, text)
             if generation == NewMessage.generation:
-                self.audio_queue.put_nowait(AudioDict(
-                    text=text, audio=audio, generation=generation, response_id=response_id,
-                ))
+                self.audio_queue.put_nowait(
+                    AudioDict(
+                        text=text,
+                        audio=audio,
+                        generation=generation,
+                        response_id=response_id,
+                    )
+                )
             return
 
         stream: str = uuid4().hex
@@ -98,7 +110,9 @@ class SenkoVoice:
                         await self.deliver(Packet(response_id, stream, generation, 0, "start"))
                     if generation != NewMessage.generation:
                         return
-                    await self.deliver(Packet(response_id, stream, generation, sequence, "chunk", block))
+                    await self.deliver(
+                        Packet(response_id, stream, generation, sequence, "chunk", block)
+                    )
                     sequence += 1
             if generation == NewMessage.generation:
                 await self.deliver(Packet(response_id, stream, generation, sequence, "end"))
