@@ -23,6 +23,7 @@ from tools.time import TimeTool
 class SchedulerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
+        self.enterContext(patch.dict("os.environ", SENKO_USAGE_DB=self.directory.name + "/usage.db"))
         self.path: Path = Path(self.directory.name) / "scheduler.db"
         self.scheduler: Scheduler = Scheduler(self.path)
 
@@ -32,6 +33,17 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
 
     def pending_count(self) -> int:
         return self.scheduler.db.execute("SELECT COUNT(*) FROM schedule_events WHERE accepted=0").fetchone()[0]
+
+    async def test_default_owner_zone_is_berlin_even_on_utc_host(self) -> None:
+        with patch.dict("os.environ", {"SENKO_TIMEZONE": "", "TZ": "UTC"}):
+            self.assertEqual(json.loads(await TimeTool.now(None))["timezone"], "Europe/Berlin")
+            self.assertEqual(json.loads(await TimeTool.now("Europe/Kyiv"))["timezone"], "Europe/Kyiv")
+            self.scheduler.create("summer", datetime(2026, 7, 1, 10, tzinfo=ZoneInfo("UTC")).timestamp())
+            self.scheduler.create("winter", datetime(2026, 1, 1, 10, tzinfo=ZoneInfo("UTC")).timestamp())
+            times: dict[str, str] = {row["text"]: row["wall_time"] for row in self.scheduler.list()}
+            self.assertEqual(times, {"summer": "12:00:00", "winter": "11:00:00"})
+        with patch.dict("os.environ", {"SENKO_TIMEZONE": "Europe/Paris"}):
+            self.assertEqual(json.loads(await TimeTool.now(None))["timezone"], "Europe/Paris")
 
     async def test_restart_keeps_events_until_history_acceptance(self) -> None:
         identifier: str = self.scheduler.create("check authorized task", 100)

@@ -1,5 +1,6 @@
 """Offline VoiceStudio process and prepared OmniVoice profile."""
 import asyncio
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Iterator
 from contextlib import aclosing, suppress
 import hashlib
@@ -17,6 +18,7 @@ import wave
 
 import av
 import httpx
+import numpy as np
 from senko_protocol.pcm import BLOCK_BYTES, CHANNELS, RATE
 
 from voice.model.rvc import RvcWorker
@@ -35,6 +37,21 @@ HASHES: dict[str, str] = {
 }
 
 
+def playback_offset(pcm: bytes) -> int:
+    """Skip near-silent RVC padding, keeping at least 60 ms before the first soft onset."""
+    frame: int = RATE // 100
+    count: int = min(len(pcm) // (2 * frame), 50)
+    if not count:
+        return 0
+    # Scan up to 500 ms in 10 ms frames. Keep any sustained sound above
+    # -60 dBFS RMS or a brief peak above -50 dBFS, including soft consonants.
+    prefix: np.ndarray = np.frombuffer(pcm, "<i2", count=count * frame).reshape(count, frame).astype(np.int32)
+    active: np.ndarray = np.flatnonzero(
+        (np.mean(prefix * prefix, axis=1) > 32 ** 2) | (np.max(np.abs(prefix), axis=1) > 100)
+    )
+    return 2 * frame * max(0, int(active[0]) - 6) if active.size else 0
+
+
 class VoiceStudio:
     def __init__(self) -> None:
         self.root: Path = Path(os.getenv("SENKO_VS_RUNTIME_DIR", "~/senko-lab-tts/voice-runtime")).expanduser().resolve()
@@ -46,7 +63,14 @@ class VoiceStudio:
         self.directory: TemporaryDirectory[str] | None = None
         self.ready: bool = False
         self.profile: str = ""
+        self.recent: OrderedDict[tuple[str, str], bytes] = OrderedDict()
+        self.conversions: set[asyncio.Task[bytes]] = set()
         self.lock: asyncio.Lock = asyncio.Lock()
+
+    def check_root(self) -> None:
+        metadata: os.stat_result = self.root.stat()
+        if metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+            raise PermissionError("VoiceStudio runtime must be private")
 
     async def launch(self) -> httpx.AsyncClient:
         if self.process is not None:
@@ -55,8 +79,7 @@ class VoiceStudio:
         lab: Path = root.parent
         source: Path = lab / "vs-test/vs"
         python: Path = root / "server/bin/python"
-        if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
-            raise PermissionError("VoiceStudio runtime must be private")
+        self.check_root()
         for name in ("data", "home", "hf"):
             (root / name).mkdir(mode=0o700, exist_ok=True)
         self.directory = TemporaryDirectory(dir=root)
@@ -118,6 +141,12 @@ class VoiceStudio:
 
     async def close(self) -> None:
         async with self.lock:
+            self.recent.clear()
+            task: asyncio.Task[bytes]
+            for task in self.conversions:
+                task.cancel()
+            if self.conversions:
+                await asyncio.gather(*self.conversions, return_exceptions=True)
             if self.rvc:
                 await self.rvc.close()
             if self.http:
@@ -192,6 +221,9 @@ class VoiceStudio:
         async with self.lock:
             if self.ready:
                 return
+            if self.rvc:
+                self.check_root()
+                await self.rvc.prepare()
             http: httpx.AsyncClient = await self.launch()
             self.profile = await self.verify_profile(http)
             async for _ in self.stream("Доброго ранку! Як ти спав?", cold=True):
@@ -213,15 +245,49 @@ class VoiceStudio:
                 writer.writeframesraw(block)
         return output.getvalue()
 
+    def conversion_done(self, task: asyncio.Task[bytes]) -> None:
+        self.conversions.discard(task)
+        if not task.cancelled():
+            task.exception()
+
+    async def convert(self, pcm: bytes) -> bytes:
+        assert self.rvc
+        if not self.ready:
+            return await self.rvc.convert(pcm)
+        # A healthy converter can drain one interrupted frame much faster
+        # than it can reload weights. Its lock serializes the following request.
+        task: asyncio.Task[bytes] = asyncio.create_task(self.rvc.convert(pcm))
+        self.conversions.add(task)
+        task.add_done_callback(self.conversion_done)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # Never play or cache the abandoned result. A stuck frame still
+            # triggers the worker's existing pipe teardown within two seconds.
+            timeout: asyncio.TimerHandle = asyncio.get_running_loop().call_later(2, task.cancel)
+            task.add_done_callback(lambda _: timeout.cancel())
+            raise
+
     async def stream(self, text: str, *, cold: bool = False, buffered: bool = False) -> AsyncIterator[bytes]:
         if self.rvc:
-            # Pitch and noise estimates need a whole phrase, never arbitrary HTTP chunks.
-            audio: bytearray = bytearray()
-            async with aclosing(self._pcm(text, cold=cold, buffered=True)) as raw:
-                async for chunk in raw:
-                    audio.extend(chunk)
-            converted: bytes = await self.rvc.convert(bytes(audio))
-            for start in range(0, len(converted), BLOCK_BYTES):
+            # Only seeded RVC phrases are reusable. Keep at most 2 MiB in RAM
+            # for this active profile, and never cache partial conversions.
+            key: tuple[str, str] = (self.profile, text)
+            converted: bytes | None = self.recent.get(key) if self.ready and not cold else None
+            if converted is None:
+                audio: bytearray = bytearray()
+                async with aclosing(self._pcm(text, cold=cold, buffered=True)) as raw:
+                    async for chunk in raw:
+                        audio.extend(chunk)
+                converted = await self.convert(bytes(audio))
+                if self.ready and not cold and len(text) <= 100 and len(converted) <= 256 * 1024:
+                    self.recent[key] = converted
+                    if len(self.recent) > 8:
+                        self.recent.popitem(last=False)
+            else:
+                self.recent.move_to_end(key)
+            offset: int = 0 if buffered or cold else playback_offset(converted)
+            for start in range(offset, len(converted), BLOCK_BYTES):
                 yield converted[start:start + BLOCK_BYTES]
             return
 

@@ -1,6 +1,7 @@
 import asyncio
 import importlib
 import sys
+import tempfile
 import types
 import unittest
 from typing import Any
@@ -11,6 +12,10 @@ from core.components import Queues
 
 
 class IntegrationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        root: str = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict("os.environ", SENKO_USAGE_DB=root + "/usage.db"))
+
     async def test_stream_tool_continuation_and_history_order(self):
         fake_tool = types.SimpleNamespace(tools_shamas=[], execute=AsyncMock(return_value={
             'type': 'function_call_output', 'call_id': 'call', 'output': '{"success":true}'
@@ -28,7 +33,8 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                 yield event
 
         client = AsyncMock(side_effect=[
-            stream([types.SimpleNamespace(type='response.output_item.done', item=call)]),
+            stream([types.SimpleNamespace(type='response.output_item.done', item=call),
+                    types.SimpleNamespace(type="response.completed", response=types.SimpleNamespace(usage=None))]),
             stream([types.SimpleNamespace(type='response.output_text.delta', delta='Готово.'),
                     types.SimpleNamespace(type='response.output_text.delta', delta=' Деталі')]),
             stream([]),
@@ -94,6 +100,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         async def stream() -> Any:
             yield types.SimpleNamespace(type="response.output_text.delta", delta="Завдання передано Codex.")
             yield types.SimpleNamespace(type="response.output_item.done", item=call)
+            yield types.SimpleNamespace(type="response.completed", response=types.SimpleNamespace(usage=None))
         fake_tool.execute.side_effect = execute
         speaker: Any = module.Speaker.__new__(module.Speaker)
         speaker.memory: Any = types.SimpleNamespace(context="", retrieve=AsyncMock())

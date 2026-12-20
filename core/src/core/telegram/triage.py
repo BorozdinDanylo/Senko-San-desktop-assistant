@@ -10,8 +10,11 @@ from typing import Any
 from uuid import uuid4
 
 import tiktoken
+from openai import APIConnectionError, InternalServerError
 
 from core import meter
+from core.clock import owner_now
+from core.routing import Qwen, enabled
 from core.components.mode import ModeState
 from core.components.queues import Queues
 from core.memory.service import MemoryService
@@ -44,7 +47,24 @@ class Delivery:
     acted: bool = False
 
     def valid(self) -> bool:
-        return meter.allowed("account")
+        return enabled() or meter.allowed("account")
+
+    async def notify(self, rows: list[dict[str, Any]], notice: str) -> None:
+        from core.telegram.service import TelegramService
+
+        service: TelegramService | None = TelegramService.current
+        if not service or any(row["owner_id"] != service.config.owner_id for row in rows):
+            raise ValueError("Telegram owner unavailable")
+        if not service.inbox.claim(rows, "notice"):
+            return
+        self.acted = True
+        result: object
+        if ModeState.mode == RuntimeMode.ACTIVE:
+            result = uuid4().hex
+            await Queues.tts_queue.put((str(result), notice))
+        else:
+            result = await service.bot.send(notice, None)
+        service.inbox.confirm(rows, "notice", result)
 
 
 def bounded(value: object, limit: int) -> str:
@@ -100,7 +120,7 @@ async def assess(client: Any, memory: MemoryService, delivery: Delivery) -> None
     internal: set[str] = {"owner_id", "received_at", "delay", "received_day"}
     content: dict[str, Any] = {
         "messages": [{key: value for key, value in row.items() if key not in internal} for row in rows],
-        "chat_notes": saved,
+        "chat_notes": saved, "owner_time": owner_now().isoformat(timespec="minutes"),
     }
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": json.dumps(content, ensure_ascii=False) + "\nReferences: " + bounded(matches, 512)}
@@ -142,21 +162,15 @@ async def assess(client: Any, memory: MemoryService, delivery: Delivery) -> None
     for index in range(1, 13):
         delivery.trace.round = index
         response: Any = await request(client, delivery, messages, schemas)
+        if any(rule(chat, row.get("sender_id")) != grant for row, grant in zip(rows, scopes, strict=True)):
+            return
         calls: list[Any] = [item for item in response.output if item.type == "function_call"]
         if not calls:
             notice: str = response.output_text.strip()
             if not notice or (scope.notify and notice == "0"):
                 raise ValueError("Missing Telegram assessment")
-            if notice != "0":
-                from core.telegram.service import TelegramService
-                delivery.acted = True
-                if ModeState.mode == RuntimeMode.ACTIVE:
-                    if generation == NewMessage.generation:
-                        await Queues.tts_queue.put((uuid4().hex, notice))
-                elif TelegramService.current:
-                    await TelegramService.current.bot.send(notice, None)
-                else:
-                    raise ValueError("Telegram unavailable")
+            if notice != "0" and (ModeState.mode != RuntimeMode.ACTIVE or generation == NewMessage.generation):
+                await delivery.notify(rows, notice)
             return
         call: Any
         for call in calls:
@@ -175,10 +189,24 @@ async def assess(client: Any, memory: MemoryService, delivery: Delivery) -> None
                 raise ValueError("Unauthorized tool or chat")
             else:
                 if call.name == "telegramaccount_send_message":
+                    from core.telegram.service import TelegramService
+
+                    service: TelegramService | None = TelegramService.current
                     if not history_checked or sent or not scope.reply or scope != rule(chat, sender):
                         raise ValueError("Unauthorized reply")
+                    if not service or not service.config.account_enabled or any(
+                        row["owner_id"] != service.config.owner_id or row["chat_id"] != chat
+                        or not service.account.eligible(chat, row.get("sender_id")) for row in rows
+                    ):
+                        raise ValueError("Telegram account unavailable")
+                    if not service.inbox.claim(rows, "reply"):
+                        raise ValueError("Check prior Telegram reply before retrying")
                     delivery.acted = sent = True
-                result = (await Tool.execute(call))["output"]
+                    result = (await Tool.execute(call))["output"]
+                    if json.loads(result).get("success") is True:
+                        service.inbox.confirm(rows, "reply", call.call_id)
+                else:
+                    result = (await Tool.execute(call))["output"]
                 if call.name == "telegramaccount_get_history":
                     history_checked = bool(json.loads(result).get("success"))
             messages.extend([{"type": "function_call", "name": call.name, "arguments": call.arguments,
@@ -193,8 +221,17 @@ async def worker(client: Any, memory: MemoryService) -> None:
         meter.activate(delivery.trace)
         meter.mark("queue", delivery.trace.queued)
         try:
-            async with asyncio.timeout(180):
-                await assess(client, memory, delivery)
+            async with asyncio.timeout(None if isinstance(client, Qwen) else 180):
+                if isinstance(client, Qwen):
+                    from core.telegram.local import process
+                    await process(client, memory, delivery)
+                    if ModeState.review_pending and ModeState.mode == RuntimeMode.ACTIVE:
+                        await Queues.text_analiz.join()
+                        if Queues.audio_queue.empty() and Queues.text_analiz.empty():
+                            ModeState.review_pending = False
+                            await ModeState.request(RuntimeMode.SILENT)
+                else:
+                    await assess(client, memory, delivery)
             delivery.acknowledge(1)
         except meter.BudgetExceeded:
             delivery.acknowledge(1)
@@ -206,6 +243,10 @@ async def worker(client: Any, memory: MemoryService) -> None:
             raise
         except Exception as error:
             logger.warning("Telegram assessment failed event=%s error=%s", delivery.trace.event, type(error).__name__)
-            delivery.acknowledge(-1)
+            if isinstance(client, Qwen) and not delivery.acted and isinstance(error, (TimeoutError, ConnectionError, APIConnectionError, InternalServerError)):
+                Queues.account.put_nowait(delivery)
+                await asyncio.sleep(10)
+            else:
+                delivery.acknowledge(-1)
         finally:
             Queues.account.task_done()

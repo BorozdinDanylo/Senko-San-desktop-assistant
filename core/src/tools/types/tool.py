@@ -96,10 +96,19 @@ class Tool:
         return FunctionToolParamAdapter.validate_python(new_tool_shema.model_dump())
 
     @classmethod
-    async def execute(cls, tool_call: ResponseFunctionToolCall) -> FunctionCallOutput:
+    async def execute(cls, tool_call: ResponseFunctionToolCall, *, allowed: frozenset[str] | None = None) -> FunctionCallOutput:
         try:
+            if allowed is not None and tool_call.name not in allowed:
+                raise PermissionError("Tool outside request policy")
             func: F = cls.tools[tool_call.name]
             args: Args = json.loads(tool_call.arguments)
+
+            if allowed is not None:
+                inspect.signature(func).bind(**args)
+                hints: dict[str, Any] = get_type_hints(func)
+                key: str
+                for key in args:
+                    args[key] = TypeAdapter(hints[key]).validate_json(json.dumps(args[key]), strict=True)
 
             result: ToolResult = await func(**args)
 
@@ -122,7 +131,7 @@ class Tool:
         return FunctionCallOutput(
             call_id=tool_call.call_id,
             type="function_call_output",
-            output=json.dumps(output),
+            output=json.dumps(output, ensure_ascii=False, separators=(",", ":")),
         )
 
     @classmethod

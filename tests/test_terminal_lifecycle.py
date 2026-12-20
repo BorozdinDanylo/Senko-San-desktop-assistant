@@ -30,6 +30,25 @@ class TerminalLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+    def test_shell_and_isolated_python_skills_observe_owner_time_after_restart(self) -> None:
+        self.run_isolated('''
+            async def main() -> None:
+                # Winter and summer UTC timestamps just before midnight.
+                probe: str = ("python3 -I -c 'from datetime import datetime; "
+                              "print(datetime.fromtimestamp(1767308400), datetime.fromtimestamp(1782946800))'")
+                try:
+                    with patch.dict(os.environ, TZ="UTC", SENKO_TIMEZONE=""):
+                        assert await TerminalTool.command('printf %s "$TZ"') == "Europe/Berlin"
+                        assert await TerminalTool.command(probe) == "2026-01-02 00:00:00 2026-07-02 01:00:00"
+                        assert os.environ["TZ"] == "UTC"
+                        os.environ["SENKO_TIMEZONE"] = "UTC"
+                        await TerminalTool.restart()
+                        assert await TerminalTool.command(probe) == "2026-01-01 23:00:00 2026-07-01 23:00:00"
+                finally:
+                    await TerminalTool.close()
+            asyncio.run(main())
+        ''')
+
     def test_import_is_lazy_and_all_entrypoints_recreate_owned_session(self) -> None:
         self.run_isolated('''
             async def main() -> None:
@@ -52,6 +71,31 @@ class TerminalLifecycleTests(unittest.TestCase):
                 assert await TerminalTool.command("printf '%s' \\\"${SENKO_TEST_VAR-unset}\\\"") == "unset"
                 await TerminalTool.close()
                 assert not second.isalive()
+            asyncio.run(main())
+        ''')
+
+    def test_restart_reaps_blocked_shell_and_timeout_recovers(self) -> None:
+        self.run_isolated('''
+            async def main() -> None:
+                assert "terminal_restart" in TerminalTool.tools
+                await TerminalTool.command("export OLD=1")
+                first: Any = TerminalTool.process
+                blocked: asyncio.Task[str] = asyncio.create_task(TerminalTool.command("read -r WAIT"))
+                await asyncio.sleep(.05)
+                await asyncio.wait_for(TerminalTool.restart(), 2)
+                assert blocked.cancelled() and not first.isalive()
+                assert await TerminalTool.command('echo "${OLD-unset}"') == "unset"
+                second: Any = TerminalTool.process
+                with patch.object(TerminalTool, "timeout", .1):
+                    try:
+                        await TerminalTool.command("read -r WAIT")
+                    except TimeoutError as error:
+                        assert "side effects" in str(error)
+                    else:
+                        raise AssertionError("stalled command did not time out")
+                assert not second.isalive()
+                assert await TerminalTool.command("echo ready") == "ready"
+                await TerminalTool.close()
             asyncio.run(main())
         ''')
 
@@ -145,5 +189,46 @@ class TerminalLifecycleTests(unittest.TestCase):
                 else:
                     raise AssertionError("callback cancellation was swallowed")
                 assert TerminalTool.process is None
+            asyncio.run(main())
+        ''')
+
+    def test_multiline_output_and_prompt_text_cannot_shift_following_results(self) -> None:
+        self.run_isolated(r'''
+            async def main() -> None:
+                try:
+                    output: str = await TerminalTool.command("printf first\nprintf second\n# trailing comment")
+                    assert output == "firstsecond", repr(output)
+                    assert await TerminalTool.command("printf third") == "third"
+                    literal: str = await TerminalTool.command("printf '__SENKO_PROMPT__ is text'")
+                    assert literal == "__SENKO_PROMPT__ is text", repr(literal)
+                    assert await TerminalTool.command("printf valid") == "valid"
+                    here: str = await TerminalTool.command("cat <<'EOF'\nПривіт, 'Сенко'!\nEOF")
+                    assert here == "Привіт, 'Сенко'!", repr(here)
+                    await TerminalTool.command("false")
+                    assert await TerminalTool.command('printf %s "$?"') == "1"
+                finally:
+                    await TerminalTool.close()
+            asyncio.run(main())
+        ''')
+
+    def test_verbose_command_keeps_both_ends_and_drains_without_desynchronizing(self) -> None:
+        self.run_isolated(r'''
+            async def main() -> None:
+                try:
+                    output: str = await TerminalTool.command("printf 'first%080000dlast' 1")
+                    assert output.startswith("first") and output.endswith("1last")
+                    assert "characters omitted" in output and len(output) < TerminalTool.output_limit + 100
+                    assert await TerminalTool.command("printf next") == "next"
+                    with patch.object(TerminalTool, "timeout", .15):
+                        try:
+                            await TerminalTool.command("yes verbose")
+                        except TimeoutError:
+                            pass
+                        else:
+                            raise AssertionError("continuous output ignored timeout")
+                    assert TerminalTool.process is None
+                    assert await TerminalTool.command("printf fresh") == "fresh"
+                finally:
+                    await TerminalTool.close()
             asyncio.run(main())
         ''')

@@ -103,6 +103,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
 
         async def capture_stream() -> AsyncIterator[Any]:
             yield SimpleNamespace(type="response.output_item.done", item=call)
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
 
         create: AsyncMock = AsyncMock(side_effect=[capture_stream(), stream_text("I see the desktop.")])
         self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
@@ -187,6 +188,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         async def stream() -> AsyncIterator[Any]:
             yield SimpleNamespace(type="response.output_item.done", item=first_call)
             yield SimpleNamespace(type="response.output_item.done", item=last_call)
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
         async def execute(call: ResponseFunctionToolCall) -> dict[str, str]:
             if call.call_id == "last":
                 second_tool.set()
@@ -230,6 +232,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         async def first() -> AsyncIterator[Any]:
             yield SimpleNamespace(type="response.output_text.delta", delta="Стара відповідь.")
             yield SimpleNamespace(type="response.output_item.done", item=call)
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
         async def create(**kwargs: Any) -> Any:
             return first() if len(response_ids) == 1 else stream_text("Відповідь з урахуванням уточнення.")
         async def execute(tool_call: ResponseFunctionToolCall) -> dict[str, str]:
@@ -294,6 +297,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
                 )
                 async def first() -> AsyncIterator[Any]:
                     yield SimpleNamespace(type="response.output_item.done", item=call)
+                    yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
                 async def execute(tool_call: ResponseFunctionToolCall) -> dict[str, str]:
                     ModeState.requested = target
                     executing.set()
@@ -331,6 +335,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         async def first() -> AsyncIterator[Any]:
             yield SimpleNamespace(type="response.output_text.delta", delta="Перевіряю.")
             yield SimpleNamespace(type="response.output_item.done", item=call)
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
 
         async def execute(tool_call: ResponseFunctionToolCall) -> dict[str, str]:
             executing.set()
@@ -452,6 +457,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
                 async def first() -> AsyncIterator[Any]:
                     yield SimpleNamespace(type="response.output_text.delta", delta="Початок відповіді.")
                     yield SimpleNamespace(type="response.output_item.done", item=call)
+                    yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
 
                 async def execute(tool_call: ResponseFunctionToolCall) -> dict[str, str]:
                     ModeState.requested = target
@@ -565,6 +571,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         async def batch(calls: list[ResponseFunctionToolCall]) -> AsyncIterator[Any]:
             for call in calls:
                 yield SimpleNamespace(type="response.output_item.done", item=call)
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
 
         async def create(**kwargs: Any) -> Any:
             inputs.append(kwargs["input"])
@@ -618,6 +625,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         async def first() -> AsyncIterator[Any]:
             yield SimpleNamespace(type="response.output_text.delta", delta="Перевіряю.")
             yield SimpleNamespace(type="response.output_item.done", item=call)
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
 
         self.tools.execute.return_value = {
             "type": "function_call_output", "call_id": "check", "output": "verified",
@@ -667,6 +675,7 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         )
         async def stream() -> AsyncIterator[Any]:
             yield SimpleNamespace(type="response.output_item.done", item=call)
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
 
         create: AsyncMock = AsyncMock(side_effect=[stream(), stream_text("Done.")])
         self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
@@ -742,3 +751,72 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(TimeoutError):
                 await self.speaker.generate_response()
         self.assertTrue(closed.is_set())
+
+    async def tool_stream(self, *identifiers: str, complete: bool = True) -> AsyncIterator[Any]:
+        identifier: str
+        for identifier in identifiers:
+            call: ResponseFunctionToolCall = ResponseFunctionToolCall(
+                type="function_call", call_id=identifier, name="terminal_command", arguments="{}",
+            )
+            yield SimpleNamespace(type="response.output_item.done", item=call)
+        if complete:
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
+
+    async def test_truncated_and_duplicate_tool_batches_are_never_dispatched(self) -> None:
+        create: AsyncMock = AsyncMock(side_effect=[
+            self.tool_stream("one", complete=False), self.tool_stream("one", "one"),
+        ])
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        before: list[Any] = list(self.history.get())
+        with self.assertRaisesRegex(ValueError, "Interrupted"):
+            await self.speaker.generate_response()
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            await self.speaker.generate_response()
+        self.tools.execute.assert_not_awaited()
+        self.assertEqual(self.history.get(), before)
+
+    async def test_timeout_marks_unknown_and_unstarted_actions_after_reload(self) -> None:
+        create: AsyncMock = AsyncMock(return_value=self.tool_stream("done", "stalled", "later"))
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        self.tools.execute.side_effect = [
+            {"type": "function_call_output", "call_id": "done", "output": "verified"}, TimeoutError(),
+        ]
+        with self.assertRaises(TimeoutError):
+            await self.speaker.generate_response()
+        self.assertEqual(self.tools.execute.await_count, 2)
+        await self.history.close()
+        await self.history.load()
+        results: list[Any] = [item for item in self.history.get() if item.get("type") == "function_call_output"]
+        self.assertEqual([item["call_id"] for item in results], ["done", "stalled", "later"])
+        self.assertEqual(results[0]["output"], "verified")
+        self.assertIn("unknown", results[1]["output"])
+        self.assertIn("Not executed", results[2]["output"])
+
+    async def test_repeated_cancel_during_result_commit_preserves_exactly_one_output(self) -> None:
+        create: AsyncMock = AsyncMock(return_value=self.tool_stream("one"))
+        self.speaker.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        self.tools.execute.return_value = {"type": "function_call_output", "call_id": "one", "output": "saved"}
+        entered: asyncio.Event = asyncio.Event()
+        release: asyncio.Event = asyncio.Event()
+        original: Any = self.history.add
+
+        async def paused(entry: Any) -> None:
+            if entry.get("type") == "function_call_output":
+                entered.set()
+                await release.wait()
+            await original(entry)
+
+        with patch.object(self.history, "add", paused):
+            task: asyncio.Task[bool] = asyncio.create_task(self.speaker.generate_response())
+            await asyncio.wait_for(entered.wait(), 2)
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        await self.history.add({"role": "user", "content": "next"})
+        await self.history.close()
+        await self.history.load()
+        self.assertEqual([i.get("output") for i in self.history.get() if "output" in i], ["saved"])
+        self.assertEqual(self.history.get()[-1]["content"], "next")

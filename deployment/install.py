@@ -24,7 +24,7 @@ from deployment.configure_dbus import bus_config
 SOURCE: Path = Path(__file__).resolve().parents[1]
 PAYLOAD: tuple[str, ...] = (
     'pyproject.toml', 'uv.lock', 'README.md', 'core', 'client', 'protocol',
-    'deployment', 'skills', 'scripts', 'docs', 'senko_prompt.md',
+    'deployment', 'skills', 'scripts', 'docs', 'senko_prompt.md', 'local_prompt.md',
 )
 KEYS: tuple[str, ...] = ('OPENAI_API_KEY', 'SENKO_SAN_API_KEY', 'SENKO_SAN_VOICE_ID')
 TELEGRAM_CREDENTIAL_KEYS: tuple[str, ...] = (
@@ -162,7 +162,7 @@ def runtime_settings(values: dict[str, str]) -> dict[str, str]:
     if result.get('SENKO_TIMEZONE', '').strip():
         ZoneInfo(result['SENKO_TIMEZONE'])
     else:
-        result['SENKO_TIMEZONE'] = ''
+        result['SENKO_TIMEZONE'] = 'Europe/Berlin'
     return result
 
 
@@ -520,9 +520,9 @@ def install(desktop_user: str, credentials: str, layout: Layout, *, offline: boo
     configure_telegram(layout, core)
     for directory in ('/etc/systemd/system', '/etc/systemd/user'):
         layout.path(directory).mkdir(parents=True, exist_ok=True)
-    for unit in SYSTEM_UNITS:
+    for unit in (*SYSTEM_UNITS, 'senka-qwen.service'):
         content: str = (layout.target / 'deployment' / unit).read_text()
-        if unit == 'senka-core.service':
+        if unit in ('senka-core.service', 'senka-qwen.service'):
             content = content.replace('Group=senka\n', f'Group={grp.getgrgid(core.pw_gid).gr_name}\n')
         write_config(layout.path(f'/etc/systemd/system/{unit}'), content, 0, backup)
     write_config(layout.path(f'/etc/systemd/user/{CLIENT_UNIT}'),

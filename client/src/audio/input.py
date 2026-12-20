@@ -8,11 +8,17 @@ import sounddevice as sd
 import numpy as np
 import asyncio
 import logging
+import os
 
 
 SAMPLE_RATE = 16_000
-MAX_SILENT_LENGTH = .8
-MIN_SPEECH_CHUNKS_LENGTH = 12
+MIN_VOICED_SAMPLES: int = SAMPLE_RATE * 3 // 10
+try:
+    MAX_SILENT_LENGTH: float = float(os.getenv("SENKO_ENDPOINT_SECONDS", "0.6"))
+    if not .3 <= MAX_SILENT_LENGTH <= 2:
+        raise ValueError
+except ValueError:
+    MAX_SILENT_LENGTH = .6
 MIN_VOLUME = -35
 INTERRUPT_SECONDS: float = 2.0
 MICROPHONE_RETRY_DELAY: float = 5.0
@@ -47,6 +53,8 @@ class Microphone:
         self.loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
 
         self.recorded_samples: int = 0
+        self.voiced_samples: int = 0
+        self.silent_samples: int = 0
         self.interrupt_sent: bool = False
 
         self.recording_lock: RLock = RLock()
@@ -117,11 +125,11 @@ class Microphone:
             return
 
         audio_data: np.ndarray = indata[:, 0].copy()
-        if not self.push_to_talk:
-            self.silent_check(audio_data)
+        if not self.push_to_talk and self.silent_check(audio_data):
+            return
         self.sound_buffer.append(audio_data)
         self.recorded_samples += len(audio_data)
-        if not self.interrupt_sent and self.recorded_samples >= SAMPLE_RATE * INTERRUPT_SECONDS:
+        if not self.silent_samples and not self.interrupt_sent and self.recorded_samples >= SAMPLE_RATE * INTERRUPT_SECONDS:
             self.interrupt_sent = True
             asyncio.run_coroutine_threadsafe(Events.on_interrupt.emit(), self.loop)
 
@@ -158,27 +166,39 @@ class Microphone:
         with self.recording_lock:
             self.sound_buffer.clear()
             self.recorded_samples = 0
+            self.voiced_samples = 0
+            self.silent_samples = 0
             self.interrupt_sent = False
 
-    def silent_check(self, audio: np.ndarray) -> None:
-        time_now: float = monotonic()
-
+    def silent_check(self, audio: np.ndarray) -> bool:
+        """Consume idle/end frames. Count samples so callback jitter cannot cut a phrase."""
         if is_speaking(audio):
-            self.start_silent_at = time_now
+            self.start_silent_at = monotonic()
+            self.voiced_samples += len(audio)
+            self.silent_samples = 0
+            return False
 
-        if (self.start_silent_at + MAX_SILENT_LENGTH < time_now
-                and self.sound_buffer
-                and len(self.sound_buffer) > MIN_SPEECH_CHUNKS_LENGTH
-        ):
+        if not self.voiced_samples:
+            # Keep one quiet frame for soft consonants at the start of speech.
+            self.sound_buffer[:] = [audio]
+            return True
+
+        self.silent_samples += len(audio)
+        if self.silent_samples < SAMPLE_RATE * MAX_SILENT_LENGTH:
+            return False
+
+        if self.voiced_samples >= MIN_VOICED_SAMPLES:
             speech_end.set(self.start_silent_at)
+            # Keep internal pauses and 100 ms of trailing context for Whisper.
+            recording: np.ndarray = np.concatenate(self.sound_buffer)
+            end: int = len(recording) - self.silent_samples + len(audio) + SAMPLE_RATE // 10
             asyncio.run_coroutine_threadsafe(
-                Events.on_audio_complete.emit(np.concatenate(self.sound_buffer)),
+                Events.on_audio_complete.emit(recording[:end]),
                 self.loop,
             )
-            self.clear_recording()
-        elif not is_speaking(audio) and len(self.sound_buffer) < MIN_SPEECH_CHUNKS_LENGTH:
-            self.clear_recording()
-
+        self.clear_recording()
+        self.sound_buffer.append(audio)
+        return True
 
     async def start_streaming(self) -> None:
         if self.stream is not None and not self.stream.done():

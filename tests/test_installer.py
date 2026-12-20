@@ -156,6 +156,9 @@ class InstallerTests(unittest.TestCase):
                 prompt.assert_not_called()
 
     def test_runtime_settings_defaults_cpu_paths_and_validation(self) -> None:
+        self.assertEqual(runtime_settings({})["SENKO_TIMEZONE"], "Europe/Berlin")
+        self.assertEqual(runtime_settings({"SENKO_TIMEZONE": ""})["SENKO_TIMEZONE"], "Europe/Berlin")
+        self.assertEqual(runtime_settings({"SENKO_TIMEZONE": "UTC"})["SENKO_TIMEZONE"], "UTC")
         values: dict[str, str] = runtime_settings({
             'SENKO_WHISPER_DEVICE': 'cpu', 'SENKO_WHISPER_TIMEOUT': '2.5',
             'SENKO_MEMORY_ROOT': '~/private-memory', 'SENKO_MEMORY_MODEL': '~/models/embeddings',

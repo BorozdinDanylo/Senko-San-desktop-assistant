@@ -12,6 +12,8 @@ from time import monotonic
 from typing import Any, Iterator
 from uuid import uuid4
 
+from core.clock import owner_now
+
 RATES: dict[str, tuple[float, float, float]] = {
     "gpt-6-luna": (0.10, 0.01, 0.50),
     "gpt-5.6-luna": (0.20, 0.02, 1.20),
@@ -90,7 +92,7 @@ def mark(stage: str, since: float | None = None) -> None:
     elapsed: float = monotonic() - (trace.start if since is None else since)
     with database() as db:
         db.execute("INSERT OR IGNORE INTO delays VALUES(?,?,?,?,?,?)",
-                   (date.today().isoformat(), trace.event, trace.source, trace.phase, stage, elapsed * 1000))
+                   (today().isoformat(), trace.event, trace.source, trace.phase, stage, elapsed * 1000))
 
 
 def cost(model: str, tokens: int, cached: int, output: int, searches: int,
@@ -111,7 +113,7 @@ class BudgetExceeded(ValueError):
 
 
 def today() -> date:
-    return date.today()
+    return owner_now().date()
 
 
 def remaining(db: sqlite3.Connection, day: date) -> tuple[float, int]:
@@ -215,3 +217,16 @@ def finish(response: Any) -> None:
             warn(db, today(), "фону")
         elif left <= 0:
             warn(db, today(), "Telegram MCP")
+
+
+def local(kind: str, response: Any) -> None:
+    """Keep local usage out of every paid reservation, cache and quota query."""
+    trace: Trace | None = current.get()
+    usage: Any = getattr(response, "usage", None)
+    with database() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS local_calls(
+            day TEXT,event TEXT,kind TEXT,input INTEGER,output INTEGER)""")
+        db.execute("INSERT INTO local_calls VALUES(?,?,?,?,?)", (
+            today().isoformat(), trace.event if trace else "", kind,
+            getattr(usage, "input_tokens", getattr(usage, "prompt_tokens", None)),
+            getattr(usage, "output_tokens", getattr(usage, "completion_tokens", None))))

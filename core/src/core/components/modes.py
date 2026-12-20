@@ -12,6 +12,7 @@ from core.components.mode import ModeState
 from core.components.queues import Queues
 from core.components.runtime import close_terminal
 from core import meter
+from core.routing import enabled
 from core.models import LocalModels
 from senko_protocol.enum import RuntimeMode
 from senko_protocol.path import BASE_DIR
@@ -20,19 +21,23 @@ if TYPE_CHECKING:
     from core.components.runtime import Runtime
 
 
-async def silent_tasks(path: Path = Path("/home/Senka/todo.md"), interval: float = 30) -> None:
+async def silent_tasks(path: Path = Path("/home/Senka/todo.md"), interval: float = 30, client: Any = None) -> None:
     from tools import CodexTool
     helper: dict[str, Any] = runpy.run_path(str(BASE_DIR / "skills/todo/scripts/tasks.py"))
-    discovery_attempted: bool = False
+    discovery_attempted: bool = enabled()
+    attempted: str | None = None
+    reviewed: set[str] = set()
     while True:
         try:
             await Queues.text_analiz.join()
             if ModeState.account_wake:
                 await Queues.account.join()
                 ModeState.account_wake = False
-                if not ModeState.background_pending and not CodexTool.tasks and Queues.text_analiz.empty():
+                if not enabled() and not ModeState.background_pending and not CodexTool.tasks and Queues.text_analiz.empty():
                     await ModeState.request(RuntimeMode.SLEEP)
                     return
+                ModeState.review_pending = False
+                discovery_attempted = True
             if not meter.allowed("background"):
                 if not ModeState.background_pending and not CodexTool.tasks:
                     await ModeState.request(RuntimeMode.SLEEP)
@@ -48,14 +53,29 @@ async def silent_tasks(path: Path = Path("/home/Senka/todo.md"), interval: float
                 continue
             if content is not None:
                 tasks: dict[str, dict[str, str]] = helper["parse"](content)[1]
+                if enabled():
+                    reviews: list[str] = [key for key, task in tasks.items()
+                        if key not in reviewed and task.get("notes", "").startswith("telegram-review ")
+                        and task["status"] in ("pending", "in_progress")
+                        and all(tasks[d]["status"] == "completed" for d in helper["dependencies"](task))]
+                    if reviews and client:
+                        from core.telegram.local import review
+                        reviewed.add(reviews[0])
+                        try:
+                            await review(client, reviews[0], tasks[reviews[0]]["notes"])
+                        except Exception as error:
+                            logging.getLogger(__name__).warning("Telegram draft pending (%s)", type(error).__name__)
+                        continue
                 eligible: bool = any(
-                    task["status"] in ("pending", "in_progress") and all(
+                    not task.get("notes", "").startswith("telegram-review ")
+                    and task["status"] in ("pending", "in_progress") and all(
                         tasks[dep]["status"] == "completed" for dep in helper["dependencies"](task)
                     ) for task in tasks.values()
                 )
                 if CodexTool.tasks:
                     ModeState.set_work("codex")
-                elif eligible:
+                elif eligible and (not enabled() or attempted != content):
+                    attempted = content
                     await Queues.text_analiz.put(
                         "Runtime mode: silent. Execute eligible authorized tasks from /home/Senka/todo.md. "
                         "Use the todo skill; mark verified work completed, preserve it for reporting. "
@@ -110,12 +130,13 @@ async def run_modes(runtime: Runtime, models: LocalModels) -> None:
                 jobs.append(asyncio.create_task(runtime.senko.live()))
                 if hasattr(runtime.senko, "client") and hasattr(runtime.senko, "memory"):
                     from core.telegram.triage import worker
-                    jobs.append(asyncio.create_task(worker(runtime.senko.client, runtime.senko.memory)))
+                    jobs.append(asyncio.create_task(worker(getattr(runtime.senko, "qwen", None) or runtime.senko.client, runtime.senko.memory)))
                 if hasattr(runtime.senko, "memory"):
                     jobs.append(asyncio.create_task(runtime.senko.memory.watch()))
                 if mode == RuntimeMode.ACTIVE:
                     from listener.whisper.stt import SpeechToText
                     runtime.stt = SpeechToText()
+                    runtime.stt.qwen = getattr(runtime.senko, "qwen", None)
                     jobs.extend([
                         asyncio.create_task(runtime.stt.worker()),
                         asyncio.create_task(runtime.voice.tts_worker()),
@@ -126,7 +147,7 @@ async def run_modes(runtime: Runtime, models: LocalModels) -> None:
                     if notice is not None and Queues.text_analiz.empty():
                         await Queues.tts_queue.put((uuid4().hex, notice))
                 else:
-                    jobs.append(asyncio.create_task(silent_tasks()))
+                    jobs.append(asyncio.create_task(silent_tasks(client=runtime.senko.client) if enabled() else silent_tasks()))
             changed: asyncio.Task[bool] = asyncio.create_task(ModeState.changed.wait())
             try:
                 done: set[asyncio.Task[Any]]

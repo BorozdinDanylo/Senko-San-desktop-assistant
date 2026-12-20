@@ -1,5 +1,6 @@
 import asyncio
 from core import meter
+from core.routing import enabled
 from core.components.mode import ModeState
 from core.components.queues import Queues
 from core.telegram.triage import Delivery
@@ -45,6 +46,15 @@ class TelegramService:
         return result
 
     async def dispatch(self, batch: Batch) -> None:
+        # Metadata fetches can complete out of order. A notice already claimed
+        # before a restart must neither repeat nor start another message's timer.
+        batch = sorted(batch, key=lambda entry: (entry[1]["received_at"], entry[1]["message_id"]))
+        claimed: set[int] = {key for key, row in batch if self.inbox.outcome(row, "notice") is not None}
+        if claimed:
+            self.inbox.acknowledge_batch(list(claimed), 1)
+            batch = [(key, row) for key, row in batch if key not in claimed]
+        if not batch:
+            return
         first: dict[str, Any] = batch[0][1]
         if first["chat_type"] != "channel":
             if time() < first["received_at"] + first["delay"] or not self.account.ready:
@@ -55,6 +65,9 @@ class TelegramService:
                 logger.warning("Telegram read boundary unavailable (%s)", type(error).__name__)
                 return
             self.inbox.acknowledge_batch([key for key, row in batch if row["message_id"] <= boundary], 1)
+            # One deadline per chat. If the owner read the oldest message,
+            # restart from the oldest remaining unread receipt. Include all
+            # later unread messages in that same assessment, even recent ones.
             batch = [(key, row) for key, row in batch if row["message_id"] > boundary]
             if not batch or time() < batch[0][1]["received_at"] + batch[0][1]["delay"]:
                 return
@@ -89,7 +102,7 @@ class TelegramService:
                     ):
                         continue
                     if source == "account" and budget is None:
-                        budget = meter.allowed("account", 256)
+                        budget = enabled() or meter.allowed("account", 256)
                     if source == "account" and (
                         not self.config.account_enabled
                         or payload.get("owner_id") != self.config.owner_id
@@ -120,11 +133,15 @@ class TelegramService:
                         text = self.format_metadata(source, payload) + "\n[Message decoding failed; ask the owner to resend as text.]"
                     self.inbox.queued.add(event_id)
                     trace.queued = monotonic()
-                    submit_incoming(IncomingMessage(text=text, trace=trace, acknowledge=partial(self.inbox.acknowledge, event_id)))
+                    submit_incoming(IncomingMessage(
+                        text=text, trace=trace, acknowledge=partial(self.inbox.acknowledge, event_id),
+                        owner_text=text.partition("\nMessage content:\n")[2],
+                        media=bool(payload.get("photo") or payload.get("sticker")),
+                    ))
                 chat: int
                 batch: Batch
                 for chat, batch in batches.items():
-                    first: dict[str, Any] = batch[0][1]
+                    first: dict[str, Any] = min(batch, key=lambda entry: entry[1]["received_at"])[1]
                     if chat not in checking and time() >= first["received_at"] + first["delay"]:
                         checking.add(chat)
                         tasks.create_task(check(chat, batch))

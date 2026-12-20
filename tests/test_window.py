@@ -4,7 +4,36 @@ from unittest.mock import patch
 
 from openai.types.responses import ResponseInputParam
 
-from core.components.window import Window
+from core.components.window import LocalBudget, Window, tokens
+
+
+class LocalBudgetTests(unittest.TestCase):
+    def test_exact_fallback_preserves_the_original_limit_and_optional_references(self) -> None:
+        parts: list[object] = [
+            "Привіт 😺", ["quoted", "text\n" * 50], "🍀" * 20,
+            {"tool": "read", "result": "перевірено " * 120}, "short", "о", "last",
+        ]
+        limit: int
+        for limit in (0, 3, 10, 25, 80, 200, 300, 2048):
+            budget: LocalBudget = LocalBudget(limit)
+            remaining: int = limit
+            item: object
+            for index, item in enumerate(parts):
+                reserve: int = index % 2
+                cost: int = tokens(item)
+                expected: bool = cost + reserve <= remaining
+                self.assertEqual(budget.take(item, reserve=reserve), expected)
+                if expected:
+                    remaining -= cost
+
+    def test_small_voice_request_works_before_the_api_tokenizer_loads(self) -> None:
+        from core.components.types import History
+
+        history: History = History.__new__(History)
+        history._history = [[], [{"role": "user", "content": "Як ти?"}]]
+        with patch("core.components.window.tiktoken.get_encoding", side_effect=AssertionError("cold tokenizer")):
+            request: ResponseInputParam = history.local_request([{"name": "time_now"}], "тест", 4096)
+        self.assertEqual([item["content"] for item in request[1:]], ["тест", "Як ти?"])
 
 
 class WindowTests(unittest.TestCase):
@@ -46,3 +75,27 @@ class WindowTests(unittest.TestCase):
         with patch("core.components.window.monotonic", return_value=5000):
             self.assertLess(window.select(self.history, schemas, "", 0, 240000)[1], grown)
             self.assertGreater(window.select(self.history, schemas, "more context", 1, 240000)[1], 32000)
+
+    def test_only_old_outputs_are_abridged_without_changing_storage(self) -> None:
+        output: str = "first " + "стан системи " * 800 + " last"
+        history: list[ResponseInputParam] = [self.history[0]]
+        identifier: str
+        for identifier in ("old", "previous", "current"):
+            history.append([
+                {"type": "function_call", "name": "lookup", "call_id": identifier, "arguments": "{}"},
+                {"type": "function_call_output", "call_id": identifier, "output": output},
+            ])
+        messages: ResponseInputParam = Window().select(history, [], "", 0, 240000, recent=50000)[0]
+        self.assertIn("abridged", messages[2]["output"])
+        self.assertTrue(messages[2]["output"].startswith("first "))
+        self.assertTrue(messages[2]["output"].endswith(" last"))
+        self.assertEqual(messages[4]["output"], output)
+        self.assertEqual(messages[6]["output"], output)
+        self.assertEqual(history[1][1]["output"], output)
+
+    def test_schema_estimate_tracks_replaced_entries(self) -> None:
+        window: Window = Window()
+        schemas: list[dict[str, str]] = [{"name": "one"}]
+        before: int = window.select(self.history[:1], schemas, "", 0, 240000)[1]
+        schemas[0] = {"name": "two", "description": "many words " * 100}
+        self.assertGreater(window.select(self.history[:1], schemas, "", 0, 240000)[1], before + 100)

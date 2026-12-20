@@ -68,6 +68,7 @@ class TelegramMediaTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
+        self.enterContext(patch.dict("os.environ", SENKO_USAGE_DB=self.directory.name + "/usage.db"))
         config: TelegramConfig = TelegramConfig(
             bot_token="999:test-secret", owner_id=42, api_id=123, api_hash="test-hash",
             account_enabled=True, directory=Path(self.directory.name),
@@ -244,6 +245,7 @@ class TelegramMediaTests(unittest.IsolatedAsyncioTestCase):
         async def stream() -> Any:
             yield SimpleNamespace(type="response.output_item.done", item=item)
             yield SimpleNamespace(type="response.output_item.done", item=call)
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
         sent: list[str] = []
         async def execute(tool_call: ResponseFunctionToolCall) -> dict[str, str]:
             sent.append(render_links(json.loads(tool_call.arguments)["text"]))

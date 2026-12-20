@@ -12,6 +12,7 @@ Group=senka
 SupplementaryGroups=senko-ipc
 WorkingDirectory=/opt/senko
 EnvironmentFile=/etc/senka/core.env
+EnvironmentFile=-/etc/senka/qwen.env
 Environment=LOG_DIR=/var/log/senka
 Environment=PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=/etc/senko-bus/core.env
