@@ -22,7 +22,7 @@ from core.telegram.config import TelegramConfig
 from core.telegram.local import process
 from core.telegram.service import TelegramService
 from core.telegram.triage import Delivery
-from senko.phrases import boundary
+from senko.phrases import LOCAL_FIRST_CLAUSE, boundary
 from voice.model.studio import VoiceStudio
 
 
@@ -86,10 +86,10 @@ async def sample(local: Qwen, stt: SpeechService, voice: VoiceStudio, prompt: st
                     if not text:
                         first = perf_counter() - start
                     text += event.delta
-                    if boundary(text, 40):
+                    if boundary(text, LOCAL_FIRST_CLAUSE):
                         break
         phrase: float = perf_counter() - start
-        prefix: str = text[:boundary(text, 40)]
+        prefix: str = text[:boundary(text, LOCAL_FIRST_CLAUSE)]
         if not prefix.strip():
             raise ValueError("Empty reply")
         cached: bool = (voice.profile, prefix) in voice.recent

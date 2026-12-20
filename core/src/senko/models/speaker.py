@@ -1,5 +1,5 @@
 from core.components.openai_http import ipv4_client
-from senko.phrases import boundary
+from senko.phrases import LOCAL_FIRST_CLAUSE, boundary
 from senko import SENKO_PROMPT, SENKO_MODEL_NAME, SENKO_REASONING_MODE, NewMessage
 from core.components import Queues, Events, History
 from tools import Tool
@@ -341,6 +341,7 @@ class Speaker:
         pending_text: str = ""
         buffer: str = ""
         speech_started: bool = False
+        first_clause: int = LOCAL_FIRST_CLAUSE if local else 40
         # Some offline consumers construct Speaker without __init__. Keep this
         # state local to the dialogue, including across tool continuation rounds.
         if not hasattr(self, "citations"):
@@ -388,7 +389,7 @@ class Speaker:
                                 pending_text += delta_event.delta
                                 buffer += emoji.replace_emoji(delta_event.delta)
                                 stop: int | None
-                                while (stop := boundary(buffer, 40 if not speech_started else 80)) is not None:
+                                while (stop := boundary(buffer, first_clause if not speech_started else 80)) is not None:
                                     if generation == NewMessage.generation and not speech_started and not ModeState.silent:
                                         await Events.on_voice_phase.emit(response_id, "synthesizing")
                                         speech_started = True

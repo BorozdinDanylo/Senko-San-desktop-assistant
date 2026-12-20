@@ -2,6 +2,7 @@
 import re
 
 
+LOCAL_FIRST_CLAUSE: int = 24
 _BOUNDARY: re.Pattern[str] = re.compile(r"[.!?…]+(?=\s|$)|[,;:]\s+|\s+—\s+")
 _ABBREVIATION: re.Pattern[str] = re.compile(
     r"(?:^|\s)(?:[а-яіїєґa-z]|вул|просп|обл|ім|тис|млн|млрд|рр|ст|напр|див|проф|акад|"

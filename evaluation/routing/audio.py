@@ -8,7 +8,7 @@ from typing import Any
 
 from core.routing import OFF, Qwen, Route
 from core.speech import SpeechService
-from senko.phrases import boundary
+from senko.phrases import LOCAL_FIRST_CLAUSE, boundary
 from voice.model.studio import VoiceStudio
 
 
@@ -46,10 +46,10 @@ async def run() -> None:
                     async for event in stream:
                         if event.type == "response.output_text.delta":
                             text += event.delta
-                            if boundary(text, 40):
+                            if boundary(text, LOCAL_FIRST_CLAUSE):
                                 break
                 phrase: float = perf_counter() - start
-            async with aclosing(voice.stream(text[:boundary(text, 40)])) as sound:
+            async with aclosing(voice.stream(text[:boundary(text, LOCAL_FIRST_CLAUSE)])) as sound:
                 assert await anext(sound)
                 print(index, "phrase", phrase, "PCM", perf_counter() - start)
             if background:
