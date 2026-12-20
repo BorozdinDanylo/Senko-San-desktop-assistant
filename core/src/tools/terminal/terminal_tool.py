@@ -1,4 +1,5 @@
 """Lazy persistent terminal; Sleep/shutdown closes only the owned PTY session."""
+from core.clock import default_timezone
 from tools.types.tool import Tool
 from collections.abc import Awaitable, Callable
 from pydantic import Field
@@ -49,7 +50,8 @@ class TerminalTool(Tool):
         cls.process = pexpect.spawn(
             "/bin/bash", ["--noprofile", "--norc"], encoding="utf-8", codec_errors="replace", echo=False,
             dimensions=(cls.rows, cls.cols),
-            env={**os.environ, "PS1": cls.prompt, "PS2": "", "PROMPT_COMMAND": "", "TERM": "dumb"},
+            env={**os.environ, "PS1": cls.prompt, "PS2": "", "PROMPT_COMMAND": "", "TERM": "dumb",
+                 "TZ": default_timezone()},
         )
         cls.process.delaybeforesend = None
         os.set_blocking(cls.process.child_fd, False)

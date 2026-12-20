@@ -30,6 +30,25 @@ class TerminalLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+    def test_shell_and_isolated_python_skills_observe_owner_time_after_restart(self) -> None:
+        self.run_isolated('''
+            async def main() -> None:
+                # Winter and summer UTC timestamps just before midnight.
+                probe: str = ("python3 -I -c 'from datetime import datetime; "
+                              "print(datetime.fromtimestamp(1767308400), datetime.fromtimestamp(1782946800))'")
+                try:
+                    with patch.dict(os.environ, TZ="UTC", SENKO_TIMEZONE=""):
+                        assert await TerminalTool.command('printf %s "$TZ"') == "Europe/Berlin"
+                        assert await TerminalTool.command(probe) == "2026-01-02 00:00:00 2026-07-02 01:00:00"
+                        assert os.environ["TZ"] == "UTC"
+                        os.environ["SENKO_TIMEZONE"] = "UTC"
+                        await TerminalTool.restart()
+                        assert await TerminalTool.command(probe) == "2026-01-01 23:00:00 2026-07-01 23:00:00"
+                finally:
+                    await TerminalTool.close()
+            asyncio.run(main())
+        ''')
+
     def test_import_is_lazy_and_all_entrypoints_recreate_owned_session(self) -> None:
         self.run_isolated('''
             async def main() -> None:
