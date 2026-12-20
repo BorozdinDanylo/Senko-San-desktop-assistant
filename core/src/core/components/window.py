@@ -16,6 +16,34 @@ def tokens(value: object) -> int:
     return len(tiktoken.get_encoding("o200k_base").encode_ordinary(text))
 
 
+class LocalBudget:
+    """Avoid loading the API tokenizer for a small local dialogue after waking up."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit: int = limit
+        self.remaining: int = limit
+        self.pending: list[object] | None = []
+
+    def take(self, value: object, *, reserve: int = 0) -> bool:
+        # Byte-level BPE cannot produce more ordinary tokens than UTF-8 bytes.
+        # If the bound is too conservative, count all included parts exactly
+        # before dropping anything. Keep the same margin for Qwen as before.
+        if self.pending is not None:
+            size: int = len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+            if size + reserve <= self.remaining:
+                self.remaining -= size
+                self.pending.append(value)
+                return True
+            self.remaining = self.limit - sum(tokens(item) for item in self.pending)
+            self.pending = None
+
+        cost: int = tokens(value)
+        if cost + reserve > self.remaining:
+            return False
+        self.remaining -= cost
+        return True
+
+
 def terms(text: str) -> set[str]:
     return set(re.findall(r"[\w-]{4,}", text.casefold()))
 

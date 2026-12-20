@@ -4,7 +4,36 @@ from unittest.mock import patch
 
 from openai.types.responses import ResponseInputParam
 
-from core.components.window import Window
+from core.components.window import LocalBudget, Window, tokens
+
+
+class LocalBudgetTests(unittest.TestCase):
+    def test_exact_fallback_preserves_the_original_limit_and_optional_references(self) -> None:
+        parts: list[object] = [
+            "Привіт 😺", ["quoted", "text\n" * 50], "🍀" * 20,
+            {"tool": "read", "result": "перевірено " * 120}, "short", "о", "last",
+        ]
+        limit: int
+        for limit in (0, 3, 10, 25, 80, 200, 300, 2048):
+            budget: LocalBudget = LocalBudget(limit)
+            remaining: int = limit
+            item: object
+            for index, item in enumerate(parts):
+                reserve: int = index % 2
+                cost: int = tokens(item)
+                expected: bool = cost + reserve <= remaining
+                self.assertEqual(budget.take(item, reserve=reserve), expected)
+                if expected:
+                    remaining -= cost
+
+    def test_small_voice_request_works_before_the_api_tokenizer_loads(self) -> None:
+        from core.components.types import History
+
+        history: History = History.__new__(History)
+        history._history = [[], [{"role": "user", "content": "Як ти?"}]]
+        with patch("core.components.window.tiktoken.get_encoding", side_effect=AssertionError("cold tokenizer")):
+            request: ResponseInputParam = history.local_request([{"name": "time_now"}], "тест", 4096)
+        self.assertEqual([item["content"] for item in request[1:]], ["тест", "Як ти?"])
 
 
 class WindowTests(unittest.TestCase):

@@ -10,7 +10,7 @@ from typing import Any, overload, Self
 from pathlib import Path
 import aiosqlite
 from core import meter
-from core.components.window import Window, tokens
+from core.components.window import LocalBudget, Window
 import tiktoken
 import json
 import logging
@@ -243,7 +243,9 @@ class History:
 
     def local_request(self, schemas: list[Any], references: str, context: int) -> ResponseInputParam:
         prompt: str = (BASE_DIR / "local_prompt.md").read_text()
-        budget: int = (context - 640) * 2 // 3 - tokens([prompt, schemas])
+        budget: LocalBudget = LocalBudget((context - 640) * 2 // 3)
+        if not budget.take([prompt, schemas]):
+            raise ValueError("Local context exhausted")
         current: ResponseInputParam = []
         previous: ResponseInputParam = []
         chunk: ResponseInputParam
@@ -259,17 +261,14 @@ class History:
                     block.append({**item, "output": local_result(item["output"])})
             if not block:
                 continue
-            budget -= tokens(block)
-            if budget < 0:
+            if not budget.take(block):
                 if not current:
                     raise ValueError("Local context exhausted")
                 break
             if not current:
                 current = block
-                reference_cost: int = tokens(references[:600]) if references else 0
-                if references and reference_cost < budget:
+                if references and budget.take(references[:600], reserve=1):
                     previous.append(EasyInputMessageParam(type="message", role="user", content=references[:600]))
-                    budget -= reference_cost
             else:
                 previous = block + previous
         return [EasyInputMessageParam(type="message", role="system", content=prompt), *previous, *current]
