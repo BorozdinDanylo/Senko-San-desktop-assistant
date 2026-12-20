@@ -1,3 +1,5 @@
+# Запускаємо сценарії навичок через справжній інструмент термінала.
+
 import json
 import os
 from pathlib import Path
@@ -11,16 +13,38 @@ from senko import NewMessage, SENKO_PROMPT
 class SkillTests(unittest.TestCase):
     def test_static_prompt_catalog_and_no_embedded_workflows(self):
         project = Path(__file__).resolve().parents[1]
-        self.assertEqual(SENKO_PROMPT, (project / 'senko_prompt.md').read_text())
+        self.assertEqual(
+            SENKO_PROMPT, (project / 'senko_prompt.md').read_text()
+        )
         self.assertNotIn('Spoken text:', SENKO_PROMPT)
         self.assertNotIn('Unspoken text:', SENKO_PROMPT)
-        manifest: list[str] = json.loads((project / "skills/bundled.json").read_text())
-        names: set[str] = {entry.split("/")[0] for entry in manifest if entry.endswith("/SKILL.md")}
-        self.assertEqual(names, {path.parent.name for path in (project / "skills").glob("*/SKILL.md")})
+        manifest: list[str] = json.loads(
+            (project / "skills/bundled.json").read_text()
+        )
+        names: set[str] = {
+            entry.split("/")[0]
+            for entry in manifest
+            if entry.endswith("/SKILL.md")
+        }
+        self.assertEqual(
+            names,
+            {
+                path.parent.name
+                for path in (project / "skills").glob("*/SKILL.md")
+            },
+        )
         name: str
+
         for name in names:
-            self.assertEqual(SENKO_PROMPT.count(f'/home/Senka/skills/{name}/SKILL.md'), 1)
-            body = (project / 'skills' / name / 'SKILL.md').read_text().split('---', 2)[2].strip()
+            self.assertEqual(
+                SENKO_PROMPT.count(f'/home/Senka/skills/{name}/SKILL.md'), 1
+            )
+            body = (
+                (project / 'skills' / name / 'SKILL.md')
+                .read_text()
+                .split('---', 2)[2]
+                .strip()
+            )
             self.assertNotIn(body, SENKO_PROMPT)
 
     def test_prompt_budgets(self) -> None:
@@ -39,7 +63,20 @@ with patch.object(Path, 'rglob', side_effect=AssertionError('dynamic discovery c
     from senko import SENKO_PROMPT
     print(SENKO_PROMPT)
 """
-        result = subprocess.run([sys.executable, '-c', script], cwd='/', env={**os.environ, 'PYTHONPATH': os.pathsep.join(str(Path(__file__).resolve().parents[1] / path) for path in ('core/src', 'protocol/src'))}, capture_output=True, text=True, check=True)
+        result = subprocess.run(
+            [sys.executable, '-c', script],
+            cwd='/',
+            env={
+                **os.environ,
+                'PYTHONPATH': os.pathsep.join(
+                    str(Path(__file__).resolve().parents[1] / path)
+                    for path in ('core/src', 'protocol/src')
+                ),
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
         self.assertEqual(result.stdout, SENKO_PROMPT + '\n')
 
     def test_empty_and_interrupted_history(self):
@@ -57,7 +94,8 @@ with patch.object(Path, 'rglob', side_effect=AssertionError('dynamic discovery c
 
 class TerminalIntegrationTests(unittest.TestCase):
     def test_real_terminal_tools_load_both_skills_and_manage_tasks(self):
-        # Load the real terminal tool without initializing unrelated Codex/GPU services.
+        # Завантажуємо справжній інструмент термінала без ініціалізації
+        # сторонніх служб Codex і GPU.
         script = '''
 import asyncio, json, shlex, sys, types
 from pathlib import Path
@@ -111,6 +149,12 @@ try:
 finally:
     loop.close()
 '''
-        result = subprocess.run([sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=15)
+        result = subprocess.run(
+            [sys.executable, '-c', script],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn('MEMORY_TOOL_OK', result.stdout)

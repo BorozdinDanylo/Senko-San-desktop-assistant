@@ -1,3 +1,5 @@
+# Клієнт поєднує мікрофон, програвач, системний лоток і зв’язок із Core.
+
 from audio import Microphone
 from audio.output import Player
 from senko_client.ipc import DesktopIPC
@@ -14,7 +16,6 @@ class Client:
         self.tray.item.mode = self.senko.mode
         self.tray.item.update()
 
-
     async def start(self) -> None:
         await self.senko.start()
         self.tray.start()
@@ -28,6 +29,3 @@ class Client:
                 await self.senko.stop()
             finally:
                 await self.player.stop()
-
-
-

@@ -1,10 +1,15 @@
+# Узгоджуємо сигнали завершення процесу зі скасуванням асинхронної
+# роботи.
+
 from collections.abc import Callable, Coroutine
 from typing import Any
 import asyncio
 import signal
 
 
-async def run_until_stopped(worker: Callable[[], Coroutine[Any, Any, None]]) -> None:
+async def run_until_stopped(
+    worker: Callable[[], Coroutine[Any, Any, None]],
+) -> None:
     loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
     stop: asyncio.Event = asyncio.Event()
     signals: tuple[signal.Signals, ...] = (signal.SIGINT, signal.SIGTERM)
@@ -16,7 +21,9 @@ async def run_until_stopped(worker: Callable[[], Coroutine[Any, Any, None]]) -> 
     stopping: asyncio.Task[bool] = asyncio.create_task(stop.wait())
 
     try:
-        await asyncio.wait((task, stopping), return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait(
+            (task, stopping), return_when=asyncio.FIRST_COMPLETED
+        )
 
         if task.done():
             await task

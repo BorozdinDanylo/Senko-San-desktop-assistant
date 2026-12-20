@@ -1,3 +1,4 @@
+# Запускаємо основний процес із локальними модулями й бібліотекою cuBLAS.
 start:
 	PYTHONPATH=src \
 	LD_LIBRARY_PATH="$(CURDIR)/.venv/lib/python3.14/site-packages/nvidia/cublas/lib:$$LD_LIBRARY_PATH" \

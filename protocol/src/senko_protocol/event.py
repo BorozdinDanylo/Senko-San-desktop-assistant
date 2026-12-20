@@ -1,3 +1,5 @@
+# Під час публікації події всі підписники виконуються паралельно.
+
 from collections.abc import Callable, Awaitable
 from typing import Self
 import asyncio
@@ -16,17 +18,13 @@ class AsyncEvent[**P]:
 
     async def emit(self, *args: P.args, **kwargs: P.kwargs) -> None:
         coroutines: list[Awaitable[None]] = [
-            handles(*args, **kwargs)
-            for handles in self._handles
+            handles(*args, **kwargs) for handles in self._handles
         ]
+
         await asyncio.gather(*coroutines)
 
     def __call__(
-        self,
-        func: Callable[P, Awaitable[None]]
+        self, func: Callable[P, Awaitable[None]]
     ) -> Callable[P, Awaitable[None]]:
         self.subscribe(func)
         return func
-
-
-

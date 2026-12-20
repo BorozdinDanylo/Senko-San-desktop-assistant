@@ -1,3 +1,5 @@
+# Звідси інструменти імпортуються в модулі діалогу.
+
 from .terminal.terminal_tool import TerminalTool
 from .codex.codex_tool import CodexTool
 

@@ -1,4 +1,7 @@
+# Перевіряємо класифікацію та відповіді локального llama-server.
+
 """Offline diagnostic for llama-server listening on a loopback port."""
+
 import csv
 import json
 import sys
@@ -50,14 +53,28 @@ PROBES: tuple[str, ...] = (
 )
 
 
-def classify(http: OpenerDirector, port: int, context: str, transcript: str, guided: bool = False) -> tuple[str, float]:
+def classify(
+    http: OpenerDirector,
+    port: int,
+    context: str,
+    transcript: str,
+    guided: bool = False,
+) -> tuple[str, float]:
     speech: str = json.dumps([context, transcript], ensure_ascii=False)
     if guided:
-        speech = json.dumps({"previous_senko": context or None, "speech": transcript}, ensure_ascii=False)
+        speech = json.dumps(
+            {"previous_senko": context or None, "speech": transcript},
+            ensure_ascii=False,
+        )
 
     payload: dict[str, Any] = {
-        "messages": [{"role": "system", "content": GUIDED if guided else PROMPT}, {"role": "user", "content": speech}],
-        "temperature": 0, "max_tokens": 6, "seed": 42,
+        "messages": [
+            {"role": "system", "content": GUIDED if guided else PROMPT},
+            {"role": "user", "content": speech},
+        ],
+        "temperature": 0,
+        "max_tokens": 6,
+        "seed": 42,
         "chat_template_kwargs": {"enable_thinking": False},
         "grammar": 'root ::= [IULBAH]',
     }
@@ -67,6 +84,7 @@ def classify(http: OpenerDirector, port: int, context: str, transcript: str, gui
         {"Content-Type": "application/json"},
     )
     start: float = perf_counter()
+
     with http.open(request, timeout=90) as response:
         result: dict[str, Any] = json.load(response)
     elapsed: float = perf_counter() - start
@@ -76,10 +94,17 @@ def classify(http: OpenerDirector, port: int, context: str, transcript: str, gui
     return label, round(elapsed * 1000, 1)
 
 
-def answer(http: OpenerDirector, port: int, question: str) -> tuple[str, float]:
+def answer(
+    http: OpenerDirector, port: int, question: str
+) -> tuple[str, float]:
     payload: dict[str, Any] = {
-        "messages": [{"role": "system", "content": PERSONA}, {"role": "user", "content": question}],
-        "temperature": 0, "max_tokens": 128, "stream": True,
+        "messages": [
+            {"role": "system", "content": PERSONA},
+            {"role": "user", "content": question},
+        ],
+        "temperature": 0,
+        "max_tokens": 128,
+        "stream": True,
         "chat_template_kwargs": {"enable_thinking": False},
     }
     request: Request = Request(
@@ -90,6 +115,7 @@ def answer(http: OpenerDirector, port: int, question: str) -> tuple[str, float]:
     text: str = ""
     first: float = 0
     start: float = perf_counter()
+
     with http.open(request, timeout=90) as response:
         for line in response:
             if not line.startswith(b"data: {"):
@@ -98,6 +124,7 @@ def answer(http: OpenerDirector, port: int, question: str) -> tuple[str, float]:
                 text += choice["delta"].get("content") or ""
                 if text.strip() and not first:
                     first = (perf_counter() - start) * 1000
+
     if not first or "<think>" in text:
         raise ValueError("Missing or unparsed answer")
     return text, round(first, 1)
@@ -107,23 +134,36 @@ def main(port: int, prefix: Path) -> None:
     http: OpenerDirector = build_opener(ProxyHandler({}))
     label: str
     ms: float
+
     for guided in (False, True):
         classify(http, port, "", "Сенко, доброго вечора.", guided)
         output: Path = prefix.with_suffix(".guided.out" if guided else ".out")
-        with Path(__file__).with_name("cases.tsv").open(encoding="utf-8") as file, output.open("w") as results:
-            for index, row in enumerate(csv.DictReader(file, delimiter="\t"), 1):
-                label, ms = classify(http, port, row["context"], row["transcript"], guided)
+        with (
+            Path(__file__)
+            .with_name("cases.tsv")
+            .open(encoding="utf-8") as file,
+            output.open("w") as results,
+        ):
+            for index, row in enumerate(
+                csv.DictReader(file, delimiter="\t"), 1
+            ):
+                label, ms = classify(
+                    http, port, row["context"], row["transcript"], guided
+                )
                 print(index, row["label"], label, ms, file=results, flush=True)
 
     timings: list[float] = []
+
     for question in PROBES:
         label, ms = classify(http, port, "", question, True)
-        # Force the local answer even if misrouted to isolate latency from accuracy.
+        # Примусово отримуємо локальну відповідь навіть за помилки
+        # маршрутизації, щоб виміряти затримку окремо від точності.
         reply: str
         first: float
         reply, first = answer(http, port, question)
         timings.append(ms + first)
         print(label, ms, first, reply, flush=True)
+
     print("Median route plus first visible text (ms)", median(timings))
 
 

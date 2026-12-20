@@ -1,4 +1,7 @@
+# Служба керує процесом розпізнавання й обміном даними з ним.
+
 """One serialized Whisper child shared by microphone and Telegram inputs."""
+
 import asyncio
 import json
 import os
@@ -14,12 +17,17 @@ MAX_SPEECH_BYTES: int = 25 * 1024 * 1024
 
 def worker_environment() -> dict[str, str]:
     environment: dict[str, str] = {**os.environ, "HF_HUB_OFFLINE": "1"}
-    if sys.platform == "linux" and environment.get("SENKO_WHISPER_DEVICE") != "cpu":
+    if (
+        sys.platform == "linux"
+        and environment.get("SENKO_WHISPER_DEVICE") != "cpu"
+    ):
         nvidia: Path = Path(sysconfig.get_path("platlib")) / "nvidia"
         libraries: list[str] = [
-            str(nvidia / package / "lib") for package in ("cublas", "cudnn", "cuda_nvrtc")
+            str(nvidia / package / "lib")
+            for package in ("cublas", "cudnn", "cuda_nvrtc")
             if (nvidia / package / "lib").is_dir()
         ]
+
         if libraries:
             inherited: str = environment.get("LD_LIBRARY_PATH", "")
             if inherited:
@@ -50,8 +58,11 @@ class SpeechService:
             raise ValueError("Speech input must contain at most 25 MiB")
         if not self.ready.is_set():
             return await self._exchange(audio, encoded)
-        # Drain a frame already handed to a warm child even if its caller goes away.
-        task: asyncio.Task[str] = asyncio.create_task(self._exchange(audio, encoded))
+        # Дочитуємо відповідь прогрітого процесу навіть після скасування
+        # запиту, щоб зберегти межі кадрів.
+        task: asyncio.Task[str] = asyncio.create_task(
+            self._exchange(audio, encoded)
+        )
         self.pending.add(task)
         task.add_done_callback(self._finished)
         return await asyncio.shield(task)
@@ -68,43 +79,71 @@ class SpeechService:
         if self.closing:
             raise ValueError("Speech service is releasing resources")
         generation: int = self.epoch
+
         async with self.lock:
             if generation != self.epoch:
                 raise ValueError("Speech request cancelled by mode transition")
             try:
-                if self.process is not None and self.process.returncode is not None:
+                if (
+                    self.process is not None
+                    and self.process.returncode is not None
+                ):
                     await self._terminate()
                 if not audio and self.ready.is_set():
                     return ""
+
                 if self.process is None:
                     self.process = await asyncio.create_subprocess_exec(
-                        sys.executable, "-m", "listener.whisper.process_worker",
-                        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                        sys.executable,
+                        "-m",
+                        "listener.whisper.process_worker",
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.DEVNULL,
                         env=worker_environment(),
                     )
                 if generation != self.epoch:
-                    raise ValueError("Speech startup cancelled by mode transition")
+                    raise ValueError(
+                        "Speech startup cancelled by mode transition"
+                    )
                 process: asyncio.subprocess.Process = self.process
                 assert process.stdin is not None and process.stdout is not None
-                header: bytes = json.dumps({"encoded": encoded, "size": len(audio)}).encode() + b"\n"
-                async with asyncio.timeout(float(os.environ.get("SENKO_WHISPER_TIMEOUT", "180"))):
+                header: bytes = (
+                    json.dumps(
+                        {"encoded": encoded, "size": len(audio)}
+                    ).encode()
+                    + b"\n"
+                )
+
+                async with asyncio.timeout(
+                    float(os.environ.get("SENKO_WHISPER_TIMEOUT", "180"))
+                ):
                     process.stdin.write(header)
                     process.stdin.write(audio)
                     await process.stdin.drain()
-                    length: int = struct.unpack("!I", await process.stdout.readexactly(4))[0]
+                    length: int = struct.unpack(
+                        "!I", await process.stdout.readexactly(4)
+                    )[0]
                     if length > 1024 * 1024:
                         raise ValueError("Speech result exceeds limit")
-                    response: dict[str, str] = json.loads(await process.stdout.readexactly(length))
+                    response: dict[str, str] = json.loads(
+                        await process.stdout.readexactly(length)
+                    )
+
                 if "error" in response:
-                    raise ValueError("Local speech worker failed: " + response["error"])
+                    raise ValueError(
+                        "Local speech worker failed: " + response["error"]
+                    )
                 self.ready.set()
                 return response["text"]
             except asyncio.IncompleteReadError as error:
                 await self._terminate()
-                raise ValueError("Local Whisper worker exited; check installed model, device and dtype") from error
+                raise ValueError(
+                    "Local Whisper worker exited; check installed model, device and dtype"
+                ) from error
             except BaseException:
-                # Cancellation must stop the native inference, not leave a to_thread running.
+                # Після скасування зупиняємо саме обчислення. Скасування
+                # очікування to_thread залишило б його працювати.
                 await self._terminate()
                 raise
 
@@ -112,6 +151,7 @@ class SpeechService:
         process: asyncio.subprocess.Process | None = self.process
         self.ready.clear()
         self.process = None
+
         if process is not None:
             if process.returncode is None:
                 try:
@@ -121,7 +161,8 @@ class SpeechService:
             await process.wait()
 
     async def close(self) -> None:
-        # Invalidate queued requests before interrupting an in-flight child read.
+        # Спершу позначаємо запити в черзі як застарілі, потім
+        # перериваємо читання з дочірнього процесу.
         self.closing += 1
         self.epoch += 1
         try:

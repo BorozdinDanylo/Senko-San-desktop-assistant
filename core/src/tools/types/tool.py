@@ -1,9 +1,14 @@
+# З опису функції формуємо схему виклику, за якою модель передає
+# аргументи.
+
 from .tool_shema import ToolShema, Parameter, Properties
 from pydantic import TypeAdapter, Field
 from pydantic.fields import FieldInfo
 from openai.types.responses import ResponseFunctionToolCall, FunctionToolParam
 from openai.types.responses.response_input_param import FunctionCallOutput
-from openai.types.responses.response_function_call_output_item_list_param import ResponseFunctionCallOutputItemListParam
+from openai.types.responses.response_function_call_output_item_list_param import (
+    ResponseFunctionCallOutputItemListParam,
+)
 from collections.abc import Callable, Awaitable
 from typing import get_type_hints, Annotated, Any, get_args, get_origin
 import inspect
@@ -14,7 +19,9 @@ type F = Callable[..., Awaitable[ToolResult]]
 type FDict = dict[str, F]
 
 FDictAdapter: TypeAdapter[FDict] = TypeAdapter(FDict)
-FunctionToolParamAdapter: TypeAdapter[FunctionToolParam] = TypeAdapter(FunctionToolParam)
+FunctionToolParamAdapter: TypeAdapter[FunctionToolParam] = TypeAdapter(
+    FunctionToolParam
+)
 
 type Arg[T] = Annotated[
     T,
@@ -82,21 +89,30 @@ class Tool:
                         schema["type"] = [item["type"] for item in variants]
                         del schema["anyOf"]
 
-                new_tool_shema.parameters.properties.update({
-                    arg_name: Properties(
-                        type=schema["type"],
-                        description=inspect.cleandoc(field.description),
-                    )
-                })
+                new_tool_shema.parameters.properties.update(
+                    {
+                        arg_name: Properties(
+                            type=schema["type"],
+                            description=inspect.cleandoc(field.description),
+                        )
+                    }
+                )
 
                 new_tool_shema.parameters.required.append(arg_name)
             else:
                 raise TypeError("All params must be annotated")
 
-        return FunctionToolParamAdapter.validate_python(new_tool_shema.model_dump())
+        return FunctionToolParamAdapter.validate_python(
+            new_tool_shema.model_dump()
+        )
 
     @classmethod
-    async def execute(cls, tool_call: ResponseFunctionToolCall, *, allowed: frozenset[str] | None = None) -> FunctionCallOutput:
+    async def execute(
+        cls,
+        tool_call: ResponseFunctionToolCall,
+        *,
+        allowed: frozenset[str] | None = None,
+    ) -> FunctionCallOutput:
         try:
             if allowed is not None and tool_call.name not in allowed:
                 raise PermissionError("Tool outside request policy")
@@ -107,14 +123,19 @@ class Tool:
                 inspect.signature(func).bind(**args)
                 hints: dict[str, Any] = get_type_hints(func)
                 key: str
+
                 for key in args:
-                    args[key] = TypeAdapter(hints[key]).validate_json(json.dumps(args[key]), strict=True)
+                    args[key] = TypeAdapter(hints[key]).validate_json(
+                        json.dumps(args[key]), strict=True
+                    )
 
             result: ToolResult = await func(**args)
 
             if isinstance(result, list):
                 return FunctionCallOutput(
-                    call_id=tool_call.call_id, type="function_call_output", output=result,
+                    call_id=tool_call.call_id,
+                    type="function_call_output",
+                    output=result,
                 )
 
             output: dict[str, Any] = {
@@ -131,7 +152,9 @@ class Tool:
         return FunctionCallOutput(
             call_id=tool_call.call_id,
             type="function_call_output",
-            output=json.dumps(output, ensure_ascii=False, separators=(",", ":")),
+            output=json.dumps(
+                output, ensure_ascii=False, separators=(",", ":")
+            ),
         )
 
     @classmethod
@@ -142,7 +165,3 @@ class Tool:
     def initialize_class(cls: type[Tool]):
         cls.initialize()
         return cls
-
-
-
-

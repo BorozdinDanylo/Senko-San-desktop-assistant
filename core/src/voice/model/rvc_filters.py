@@ -1,4 +1,7 @@
+# Згладжена огинаюча характеризує зміну рівня сигналу в часі.
+
 """Large one-dimensional Gaussian filters for the isolated RVC worker."""
+
 from functools import lru_cache
 
 import numpy as np
@@ -15,6 +18,6 @@ def kernel(sigma: int) -> np.ndarray:
 def envelope(values: np.ndarray, sigma: int) -> np.ndarray:
     """Match ndimage's half-sample reflection and default four-sigma truncation."""
     padded: np.ndarray = np.pad(values, 4 * sigma, mode="symmetric")
-    # These inputs are powers or attenuation in dB, all nonnegative. Roundoff
-    # near silence must not enter the logarithm as a negative power.
+    # Потужність і величина ослаблення в дБ тут невід’ємні. Біля тиші
+    # похибка округлення може дати від’ємний аргумент логарифма.
     return np.maximum(fftconvolve(padded, kernel(sigma), mode="valid"), 0)

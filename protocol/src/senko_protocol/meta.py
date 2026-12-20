@@ -1,3 +1,5 @@
+# Метаклас зберігає єдиний екземпляр кожного класу.
+
 from typing import Any
 from abc import ABCMeta
 
@@ -10,4 +12,3 @@ class SingletonMeta(ABCMeta):
             cls._instances[cls] = super().__call__(*args, **kwargs)
 
         return cls._instances[cls]
-

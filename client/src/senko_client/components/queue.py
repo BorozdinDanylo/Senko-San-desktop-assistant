@@ -1,3 +1,5 @@
+# Черга зберігає ідентифікатор відповіді разом із даними для програвача.
+
 import asyncio
 from typing import TYPE_CHECKING
 

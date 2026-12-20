@@ -1,4 +1,7 @@
+# Core зберігає режим незалежно від того, які обробники зараз активні.
+
 """Core-owned runtime mode; IPC remains available while workers sleep."""
+
 import asyncio
 from collections.abc import Awaitable, Callable
 from senko_protocol.enum import RuntimeMode
@@ -22,7 +25,9 @@ class ModeState:
     request_handler: Callable[[RuntimeMode], Awaitable[None]] | None = None
 
     @classmethod
-    def set_work(cls, activity: str | None = None, goal: str | None = None) -> None:
+    def set_work(
+        cls, activity: str | None = None, goal: str | None = None
+    ) -> None:
         if activity is not None:
             cls.activity = activity
         if goal is not None:

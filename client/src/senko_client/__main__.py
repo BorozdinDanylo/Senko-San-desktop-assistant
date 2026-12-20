@@ -1,3 +1,5 @@
+# Точка входу Desktop запускає клієнт і керує його завершенням.
+
 from senko_client.client import Client
 from senko_protocol.lifecycle import run_until_stopped
 import asyncio

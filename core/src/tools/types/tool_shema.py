@@ -1,3 +1,5 @@
+# Структури описують властивості параметрів і схему інструмента.
+
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -26,5 +28,3 @@ class ToolShema(BaseModel):
     description: str
     parameters: Parameter
     strict: bool = True
-
-

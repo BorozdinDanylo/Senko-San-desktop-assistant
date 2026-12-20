@@ -1,3 +1,6 @@
+# Піктограми в системному лотку відображають режим, стан мікрофона й
+# етап озвучення.
+
 """Waybar-compatible StatusNotifierItem on the desktop session bus."""
 
 import asyncio
@@ -27,22 +30,50 @@ def microphone_pixmaps(enabled: bool, active: bool) -> Pixmaps:
     """Draw original microphone glyphs as network-order ARGB, without themes."""
     result: Pixmaps = []
     size: int
+
     for size in (22, 32, 48):
         pixels: bytearray = bytearray()
-        color: tuple[int, int, int] = (94, 210, 130) if active else (245, 190, 65) if enabled else (240, 100, 105)
+        color: tuple[int, int, int] = (
+            (94, 210, 130)
+            if active
+            else (245, 190, 65)
+            if enabled
+            else (240, 100, 105)
+        )
         y: int
         x: int
+
         for y in range(size):
             for x in range(size):
                 px: float = (x + 0.5) * 32 / size
                 py: float = (y + 0.5) * 32 / size
-                capsule: bool = (12 <= px <= 20 and 7 <= py <= 17) or (px - 16) ** 2 + (py - 7) ** 2 <= 16 or (px - 16) ** 2 + (py - 17) ** 2 <= 16
-                arc: bool = 8 <= px <= 24 and 13 <= py <= 18 and (px <= 10 or px >= 22)
-                bowl: bool = py >= 18 and 36 <= (px - 16) ** 2 + (py - 18) ** 2 <= 64
-                stand: bool = (15 <= px <= 17 and 25 <= py <= 29) or (11 <= px <= 21 and 28 <= py <= 30)
-                slash: bool = not enabled and 4 <= px <= 28 and abs(py - (32 - px)) <= 1.5
-                pixels.extend((255, *color) if capsule or arc or bowl or stand or slash else (0, 0, 0, 0))
+                capsule: bool = (
+                    (12 <= px <= 20 and 7 <= py <= 17)
+                    or (px - 16) ** 2 + (py - 7) ** 2 <= 16
+                    or (px - 16) ** 2 + (py - 17) ** 2 <= 16
+                )
+                arc: bool = (
+                    8 <= px <= 24 and 13 <= py <= 18 and (px <= 10 or px >= 22)
+                )
+                bowl: bool = (
+                    py >= 18 and 36 <= (px - 16) ** 2 + (py - 18) ** 2 <= 64
+                )
+                stand: bool = (15 <= px <= 17 and 25 <= py <= 29) or (
+                    11 <= px <= 21 and 28 <= py <= 30
+                )
+                slash: bool = (
+                    not enabled
+                    and 4 <= px <= 28
+                    and abs(py - (32 - px)) <= 1.5
+                )
+                pixels.extend(
+                    (255, *color)
+                    if capsule or arc or bowl or stand or slash
+                    else (0, 0, 0, 0)
+                )
+
         result.append([size, size, bytes(pixels)])
+
     return result
 
 
@@ -53,25 +84,43 @@ def mode_pixmaps(mode: RuntimeMode) -> Pixmaps:
         pixels: bytearray = bytearray()
         x: int
         y: int
+
         for y in range(size):
             for x in range(size):
-                px: float = (x + .5) * 32 / size
-                py: float = (y + .5) * 32 / size
+                px: float = (x + 0.5) * 32 / size
+                py: float = (y + 0.5) * 32 / size
                 if mode == RuntimeMode.SLEEP:
-                    filled: bool = (px - 16) ** 2 + (py - 16) ** 2 <= 144 and (px - 22) ** 2 + (py - 11) ** 2 > 121
+                    filled: bool = (px - 16) ** 2 + (py - 16) ** 2 <= 144 and (
+                        px - 22
+                    ) ** 2 + (py - 11) ** 2 > 121
                     color: tuple[int, int, int] = (160, 170, 245)
                 else:
-                    filled = (7 <= px <= 25 and (6 <= py <= 8 or 24 <= py <= 26)) or (7 <= px <= 9 and 6 <= py <= 26) or (23 <= px <= 25 and 6 <= py <= 26) or (11 <= px <= 15 and abs(py - px - 4) <= 1.5) or (15 <= px <= 22 and abs(py - (34 - px)) <= 1.5)
+                    filled = (
+                        (7 <= px <= 25 and (6 <= py <= 8 or 24 <= py <= 26))
+                        or (7 <= px <= 9 and 6 <= py <= 26)
+                        or (23 <= px <= 25 and 6 <= py <= 26)
+                        or (11 <= px <= 15 and abs(py - px - 4) <= 1.5)
+                        or (15 <= px <= 22 and abs(py - (34 - px)) <= 1.5)
+                    )
                     color = (90, 195, 220)
                 pixels.extend((255, *color) if filled else (0, 0, 0, 0))
+
         result.append([size, size, bytes(pixels)])
+
     return result
 
 
 _DIGITS: tuple[str, ...] = (
-    "111101101101111", "010110010010111", "111001111100111",
-    "111001111001111", "101101111001001", "111100111001111",
-    "111100111101111", "111001001001001", "111101111101111", "111101111001111",
+    "111101101101111",
+    "010110010010111",
+    "111001111100111",
+    "111001111001111",
+    "101101111001001",
+    "111100111001111",
+    "111100111101111",
+    "111001001001001",
+    "111101111101111",
+    "111101111001111",
 )
 
 
@@ -83,27 +132,57 @@ def voice_pixmaps(phase: str, volume: int | None = None) -> Pixmaps:
         text: str = str(volume) if volume is not None else ""
         x: int
         y: int
+
         for y in range(size):
             for x in range(size):
-                px: float = (x + .5) * 32 / size
-                py: float = (y + .5) * 32 / size
-                color: tuple[int, int, int] = (94, 210, 130) if phase == "playing" else (245, 190, 65)
+                px: float = (x + 0.5) * 32 / size
+                py: float = (y + 0.5) * 32 / size
+                color: tuple[int, int, int] = (
+                    (94, 210, 130) if phase == "playing" else (245, 190, 65)
+                )
                 filled: bool
+
                 if text:
-                    column: int = int((px - (32 - (len(text) * 8 - 2)) / 2) // 2)
+                    column: int = int(
+                        (px - (32 - (len(text) * 8 - 2)) / 2) // 2
+                    )
                     row: int = int((py - 11) // 2)
                     digit: int = column // 4
-                    filled = 0 <= digit < len(text) and 0 <= row < 5 and column % 4 < 3 and _DIGITS[int(text[digit])][row * 3 + column % 4] == "1"
+                    filled = (
+                        0 <= digit < len(text)
+                        and 0 <= row < 5
+                        and column % 4 < 3
+                        and _DIGITS[int(text[digit])][row * 3 + column % 4]
+                        == "1"
+                    )
                 elif phase == "transcribing":
                     color = (90, 195, 255)
                     bar: int = int(px // 5) - 1
-                    filled = 0 <= bar < 5 and px % 5 < 3 and abs(py - 16) <= (4, 9, 13, 8, 4)[bar]
+                    filled = (
+                        0 <= bar < 5
+                        and px % 5 < 3
+                        and abs(py - 16) <= (4, 9, 13, 8, 4)[bar]
+                    )
                 elif phase == "processing":
-                    filled = (7 <= px <= 25 and (5 <= py <= 7 or 25 <= py <= 27)) or (7 <= py <= 25 and abs(abs(px - 16) - abs(py - 16) * .8) <= 1.5)
+                    filled = (
+                        7 <= px <= 25 and (5 <= py <= 7 or 25 <= py <= 27)
+                    ) or (
+                        7 <= py <= 25
+                        and abs(abs(px - 16) - abs(py - 16) * 0.8) <= 1.5
+                    )
                 else:
-                    filled = (5 <= px <= 11 and 12 <= py <= 20) or (11 <= px <= 19 and abs(py - 16) <= px - 8) or (21 <= px <= 28 and 45 <= (px - 19) ** 2 + (py - 16) ** 2 <= 70)
+                    filled = (
+                        (5 <= px <= 11 and 12 <= py <= 20)
+                        or (11 <= px <= 19 and abs(py - 16) <= px - 8)
+                        or (
+                            21 <= px <= 28
+                            and 45 <= (px - 19) ** 2 + (py - 16) ** 2 <= 70
+                        )
+                    )
                 pixels.extend((255, *color) if filled else (0, 0, 0, 0))
+
         result.append([size, size, bytes(pixels)])
+
     return result
 
 
@@ -128,19 +207,41 @@ class TrayItem(ServiceInterface):
         self.update()
 
     def update(self) -> None:
-        self.pixmaps = microphone_pixmaps(self.microphone.status, self.microphone.active)
-        self.description = "Microphone on" if self.microphone.active else "Microphone enabled; waiting for audio device" if self.microphone.status else "Microphone off"
+        self.pixmaps = microphone_pixmaps(
+            self.microphone.status, self.microphone.active
+        )
+        self.description = (
+            "Microphone on"
+            if self.microphone.active
+            else "Microphone enabled; waiting for audio device"
+            if self.microphone.status
+            else "Microphone off"
+        )
         if self.mode != RuntimeMode.ACTIVE:
             self.pixmaps = mode_pixmaps(self.mode)
-            self.description = "Sleep — waiting for a mode command" if self.mode == RuntimeMode.SLEEP else "Silent — " + (
-                "Executing tool: " + self.activity.removeprefix("tool:") if self.activity.startswith("tool:")
-                else {"generating": "Generating text / reasoning", "codex": "Waiting for Codex", "idle": "Idle / checking tasks"}.get(self.activity, self.activity)
+            self.description = (
+                "Sleep — waiting for a mode command"
+                if self.mode == RuntimeMode.SLEEP
+                else "Silent — "
+                + (
+                    "Executing tool: " + self.activity.removeprefix("tool:")
+                    if self.activity.startswith("tool:")
+                    else {
+                        "generating": "Generating text / reasoning",
+                        "codex": "Waiting for Codex",
+                        "idle": "Idle / checking tasks",
+                    }.get(self.activity, self.activity)
+                )
             )
             if self.mode == RuntimeMode.SILENT and self.work_goal:
                 self.description += "\nGoal: " + self.work_goal
         if self.mode == RuntimeMode.ACTIVE and self.phase != "idle":
             self.pixmaps = voice_pixmaps(self.phase)
-            self.description = {"processing": "Processing audio / waiting for first sentence", "synthesizing": "Preparing speech", "playing": "Playing speech"}[self.phase]
+            self.description = {
+                "processing": "Processing audio / waiting for first sentence",
+                "synthesizing": "Preparing speech",
+                "playing": "Playing speech",
+            }[self.phase]
         if self.mode == RuntimeMode.ACTIVE and self.stt_at is not None:
             self.pixmaps = voice_pixmaps("transcribing")
             self.description = "Transcribing speech"
@@ -151,7 +252,9 @@ class TrayItem(ServiceInterface):
         if self.volume_visible:
             self.pixmaps = voice_pixmaps(self.phase, self.player.volume)
             self.description = f"Senko volume: {self.player.volume}%"
-        self.emit_properties_changed({"IconPixmap": self.pixmaps, "ToolTip": self.ToolTip})
+        self.emit_properties_changed(
+            {"IconPixmap": self.pixmaps, "ToolTip": self.ToolTip}
+        )
         self.NewIcon()
         self.NewToolTip()
 
@@ -211,11 +314,15 @@ class TrayItem(ServiceInterface):
     def Scroll(self, delta: 'i', orientation: 's') -> None:
         if orientation != "vertical" or delta == 0:
             return
-        self.player.volume = max(0, min(200, self.player.volume + (5 if delta > 0 else -5)))
+        self.player.volume = max(
+            0, min(200, self.player.volume + (5 if delta > 0 else -5))
+        )
         self.volume_visible = True
         if self.volume_timer is not None:
             self.volume_timer.cancel()
-        self.volume_timer = asyncio.get_running_loop().call_later(1, self.hide_volume)
+        self.volume_timer = asyncio.get_running_loop().call_later(
+            1, self.hide_volume
+        )
         self.update()
 
     def hide_volume(self) -> None:
@@ -242,9 +349,16 @@ class DesktopTray:
 
     async def control(self, member: str, value: str) -> None:
         from senko_client.senko_cli import invoke
+
         try:
             await invoke(member, value)
-        except (OSError, EOFError, RuntimeError, DBusError, TimeoutError) as error:
+        except (
+            OSError,
+            EOFError,
+            RuntimeError,
+            DBusError,
+            TimeoutError,
+        ) as error:
             logger.warning("Cannot apply tray action: %s", error)
 
     async def voice_phase(self, response_id: str, phase: str) -> None:
@@ -254,6 +368,7 @@ class DesktopTray:
             self.item.stt_timing = ""
             self.item.update()
             return
+
         if phase == "transcribed":
             if self.item.stt_at is not None:
                 self.item.stt_timing = f"STT: {now - self.item.stt_at:.2f}s"
@@ -270,9 +385,13 @@ class DesktopTray:
             self.item.timing = ""
         elif phase == "synthesizing" and self.item.phase == "processing":
             self.item.tts_at = now
-            self.item.timing = f"Input → first sentence: {now - self.item.started_at:.2f}s"
+            self.item.timing = (
+                f"Input → first sentence: {now - self.item.started_at:.2f}s"
+            )
         elif phase == "playing" and self.item.tts_at:
-            self.item.timing += f"; TTS → playback: {now - self.item.tts_at:.2f}s"
+            self.item.timing += (
+                f"; TTS → playback: {now - self.item.tts_at:.2f}s"
+            )
             self.item.tts_at = 0
         self.item.phase = phase
         self.item.update()
@@ -314,32 +433,59 @@ class DesktopTray:
                 bus.export(ITEM_PATH, self.item)
                 bus.export(MENU_PATH, self.menu)
                 owner: str | None = None
+
                 while bus.connected:
                     try:
                         async with asyncio.timeout(3):
-                            node: Any = await bus.introspect("org.freedesktop.DBus", "/org/freedesktop/DBus")
-                            daemon: Any = bus.get_proxy_object("org.freedesktop.DBus", "/org/freedesktop/DBus", node).get_interface("org.freedesktop.DBus")
-                            current: str = await daemon.call_get_name_owner(WATCHER)
+                            node: Any = await bus.introspect(
+                                "org.freedesktop.DBus", "/org/freedesktop/DBus"
+                            )
+                            daemon: Any = bus.get_proxy_object(
+                                "org.freedesktop.DBus",
+                                "/org/freedesktop/DBus",
+                                node,
+                            ).get_interface("org.freedesktop.DBus")
+                            current: str = await daemon.call_get_name_owner(
+                                WATCHER
+                            )
+
                             if current != owner:
-                                node = await bus.introspect(WATCHER, "/StatusNotifierWatcher")
-                                watcher: Any = bus.get_proxy_object(WATCHER, "/StatusNotifierWatcher", node).get_interface(WATCHER)
-                                await watcher.call_register_status_notifier_item(ITEM_PATH)
+                                node = await bus.introspect(
+                                    WATCHER, "/StatusNotifierWatcher"
+                                )
+                                watcher: Any = bus.get_proxy_object(
+                                    WATCHER, "/StatusNotifierWatcher", node
+                                ).get_interface(WATCHER)
+                                await (
+                                    watcher.call_register_status_notifier_item(
+                                        ITEM_PATH
+                                    )
+                                )
                                 owner = current
-                    except (DBusError, TimeoutError):
+                    except DBusError, TimeoutError:
                         owner = None
+
                     await asyncio.sleep(3)
-            except (OSError, EOFError, DBusError, InvalidAddressError, TimeoutError) as error:
+            except (
+                OSError,
+                EOFError,
+                DBusError,
+                InvalidAddressError,
+                TimeoutError,
+            ) as error:
                 logger.info("Senko tray unavailable: %s", error)
             finally:
                 if bus is not None:
                     bus.unexport(MENU_PATH)
                     bus.unexport(ITEM_PATH)
                     bus.disconnect()
+
                     if bus.unique_name is not None:
                         try:
                             await bus.wait_for_disconnect()
-                        except (OSError, EOFError):
+                        except OSError, EOFError:
                             pass
+
             await asyncio.sleep(3)
 
     async def stop(self) -> None:

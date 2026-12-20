@@ -1,3 +1,5 @@
+# Перевіряємо завершення обробки перерваної голосової відповіді.
+
 import asyncio
 import importlib
 import os
@@ -15,7 +17,16 @@ class VoiceInterruptionTests(unittest.IsolatedAsyncioTestCase):
         fish = types.ModuleType('fishaudio')
         client = types.ModuleType('fishaudio.client')
         client.AsyncFishAudio = object
-        with patch.dict(sys.modules, {'fishaudio': fish, 'fishaudio.client': client}), patch.dict(os.environ, {'SENKO_SAN_API_KEY': 'test', 'SENKO_SAN_VOICE_ID': 'test'}):
+
+        with (
+            patch.dict(
+                sys.modules, {'fishaudio': fish, 'fishaudio.client': client}
+            ),
+            patch.dict(
+                os.environ,
+                {'SENKO_SAN_API_KEY': 'test', 'SENKO_SAN_VOICE_ID': 'test'},
+            ),
+        ):
             module = importlib.import_module('voice.model.senko')
         self.voice = module.SenkoVoice.__new__(module.SenkoVoice)
         self.voice.audio_queue = asyncio.Queue()
@@ -33,7 +44,9 @@ class VoiceInterruptionTests(unittest.IsolatedAsyncioTestCase):
             await release.wait()
             return kwargs['text'].encode()
 
-        self.voice.client = types.SimpleNamespace(tts=types.SimpleNamespace(convert=convert))
+        self.voice.client = types.SimpleNamespace(
+            tts=types.SimpleNamespace(convert=convert)
+        )
         self.worker = asyncio.create_task(self.voice.tts_worker())
 
     async def asyncTearDown(self):
@@ -48,10 +61,19 @@ class VoiceInterruptionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(self.started.get(), 1), text)
         return await self.releases.get()
 
-    async def test_stop_during_conversion_clears_queues_and_allows_new_speech(self):
+    async def test_stop_during_conversion_clears_queues_and_allows_new_speech(
+        self,
+    ):
         release = await self.start_conversion('Старе.')
         await self.queue.put(('response', 'Черга.'))
-        await self.voice.audio_queue.put({'text': 'Черга.', 'audio': b'old', 'generation': NewMessage.generation, 'response_id': 'response'})
+        await self.voice.audio_queue.put(
+            {
+                'text': 'Черга.',
+                'audio': b'old',
+                'generation': NewMessage.generation,
+                'response_id': 'response',
+            }
+        )
         await self.voice.stop_talking()
         self.assertTrue(self.queue.empty())
         self.assertTrue(self.voice.audio_queue.empty())
@@ -68,13 +90,17 @@ class VoiceInterruptionTests(unittest.IsolatedAsyncioTestCase):
         await self.voice.stop_talking()
         first.set()
         second = await self.start_conversion('Друге.')
+
         await self.voice.stop_talking()
         await self.voice.stop_talking()
         second.set()
         third = await self.start_conversion('Третє.')
         self.assertTrue(self.voice.audio_queue.empty())
         third.set()
-        self.assertEqual((await asyncio.wait_for(self.voice.audio_queue.get(), 1))['text'], 'Третє.')
+        self.assertEqual(
+            (await asyncio.wait_for(self.voice.audio_queue.get(), 1))['text'],
+            'Третє.',
+        )
 
     async def test_text_completion_does_not_invalidate_conversion(self):
         release = await self.start_conversion('Відповідь.')

@@ -1,4 +1,7 @@
+# Відтворюємо запис і вимірюємо затримку до повернення звуку клієнту.
+
 """Run with python -m evaluation.routing.desktop_latency. No live audio devices."""
+
 import argparse
 import asyncio
 from collections.abc import AsyncIterator, Callable
@@ -39,10 +42,21 @@ from voice.model.senko import SenkoVoice
 class Output:
     """Run the actual player callback every 10 ms into memory, with zero device latency."""
 
-    def __init__(self, audible: list[float], *, samplerate: int, channels: int, dtype: str,
-                 callback: Callable[[AudioArray, int, object, object], None]) -> None:
-        self.samples: AudioArray = np.zeros((samplerate // 100, channels), dtype=dtype)
-        self.callback: Callable[[AudioArray, int, object, object], None] = callback
+    def __init__(
+        self,
+        audible: list[float],
+        *,
+        samplerate: int,
+        channels: int,
+        dtype: str,
+        callback: Callable[[AudioArray, int, object, object], None],
+    ) -> None:
+        self.samples: AudioArray = np.zeros(
+            (samplerate // 100, channels), dtype=dtype
+        )
+        self.callback: Callable[[AudioArray, int, object, object], None] = (
+            callback
+        )
         self.audible: list[float] = audible
         self.active: bool = False
         self.closed: bool = False
@@ -55,12 +69,15 @@ class Output:
     def render(self) -> None:
         try:
             self.callback(self.samples, len(self.samples), None, None)
-        except (sd.CallbackStop, sd.CallbackAbort):
+        except sd.CallbackStop, sd.CallbackAbort:
             self.active = False
-        if not self.audible and np.mean(self.samples ** 2) > 10 ** -4.5:
+
+        if not self.audible and np.mean(self.samples**2) > 10**-4.5:
             self.audible.append(monotonic())
         if self.active:
-            self.handle = asyncio.get_running_loop().call_later(.01, self.render)
+            self.handle = asyncio.get_running_loop().call_later(
+                0.01, self.render
+            )
 
     def abort(self) -> None:
         self.active = False
@@ -72,18 +89,22 @@ class Output:
         self.closed = True
 
 
-async def replay(mic: Microphone, samples: AudioArray, received: asyncio.Event) -> float:
+async def replay(
+    mic: Microphone, samples: AudioArray, received: asyncio.Event
+) -> float:
     """Feed frames in real time, including enough silence for any configured endpoint."""
     size: int = SAMPLE_RATE // 10
     data: AudioArray = np.pad(samples, (size, 22 * size))
     target: float = monotonic()
     offset: int
+
     for offset in range(0, len(data) - size + 1, size):
-        target += .1
+        target += 0.1
         await asyncio.sleep(max(0, target - monotonic()))
         if received.is_set():
             break
-        mic.sound_buffer_control(data[offset:offset + size, None])
+        mic.sound_buffer_control(data[offset : offset + size, None])
+
     await asyncio.wait_for(received.wait(), 2)
     return mic.start_silent_at
 
@@ -94,11 +115,16 @@ async def tone(text: str) -> AsyncIterator[bytes]:
 
 
 def decode(wav: bytes) -> AudioArray:
-    resampler: av.AudioResampler = av.AudioResampler(format="flt", layout="mono", rate=SAMPLE_RATE)
+    resampler: av.AudioResampler = av.AudioResampler(
+        format="flt", layout="mono", rate=SAMPLE_RATE
+    )
     with av.open(io.BytesIO(wav)) as source:
         blocks: list[AudioArray] = [
-            out.to_ndarray().ravel() for frame in source.decode(audio=0) for out in resampler.resample(frame)
+            out.to_ndarray().ravel()
+            for frame in source.decode(audio=0)
+            for out in resampler.resample(frame)
         ]
+
     blocks.extend(out.to_ndarray().ravel() for out in resampler.resample(None))
     return np.concatenate(blocks)
 
@@ -112,24 +138,55 @@ async def run(root: Path, check: bool) -> None:
         received.set()
 
     async with AsyncExitStack() as stack:
-        stack.enter_context(patch.dict(os.environ, SENKO_HYBRID="1", SENKO_LOCAL_TOOLS="read",
-            SENKO_TEXT_ROOT="", SENKO_CODEX_ROOT="", SENKO_MEMORY_ROOT=str(root / "notes"),
-            SENKO_MEMORY_DATABASE=str(root / "index"), SENKO_MEMORY_MODEL=str(root / "absent"),
-            SENKO_USAGE_DB=str(root / "usage.db"), SENKO_TTS_PROVIDER="voicestudio", OPENAI_API_KEY="disabled"))
+        stack.enter_context(
+            patch.dict(
+                os.environ,
+                SENKO_HYBRID="1",
+                SENKO_LOCAL_TOOLS="read",
+                SENKO_TEXT_ROOT="",
+                SENKO_CODEX_ROOT="",
+                SENKO_MEMORY_ROOT=str(root / "notes"),
+                SENKO_MEMORY_DATABASE=str(root / "index"),
+                SENKO_MEMORY_MODEL=str(root / "absent"),
+                SENKO_USAGE_DB=str(root / "usage.db"),
+                SENKO_TTS_PROVIDER="voicestudio",
+                OPENAI_API_KEY="disabled",
+            )
+        )
+
         if check:
             key: Path = root / "key"
             key.write_text("test-only")
             os.environ["SENKO_KEY_FILE"] = str(key)
-        stack.enter_context(patch.multiple(types, HISTORY_DB_PATH=root / "history.db",
-            MAIN_MEMORIES_PATH=root / "absent", NOTES_TO_NEXT_START_PATH=root / "absent"))
-        stack.enter_context(patch.object(meter, "begin", side_effect=AssertionError("paid route")))
-        stack.enter_context(patch.object(sd, "OutputStream", new=partial(Output, audible)))
-        stack.enter_context(patch.object(sd, "InputStream", side_effect=AssertionError("live recording")))
+        stack.enter_context(
+            patch.multiple(
+                types,
+                HISTORY_DB_PATH=root / "history.db",
+                MAIN_MEMORIES_PATH=root / "absent",
+                NOTES_TO_NEXT_START_PATH=root / "absent",
+            )
+        )
+        stack.enter_context(
+            patch.object(
+                meter, "begin", side_effect=AssertionError("paid route")
+            )
+        )
+        stack.enter_context(
+            patch.object(sd, "OutputStream", new=partial(Output, audible))
+        )
+        stack.enter_context(
+            patch.object(
+                sd, "InputStream", side_effect=AssertionError("live recording")
+            )
+        )
         stack.enter_context(patch.object(sd, "stop"))
         name: str
+
         for name in ("senko_protocol.dbus", "audio.pcm"):
             logger: logging.Logger = logging.getLogger(name)
-            handler: logging.StreamHandler[io.StringIO] = logging.StreamHandler(events)
+            handler: logging.StreamHandler[io.StringIO] = (
+                logging.StreamHandler(events)
+            )
             stack.callback(logger.setLevel, logger.level)
             logger.setLevel(logging.INFO)
             logger.addHandler(handler)
@@ -139,7 +196,9 @@ async def run(root: Path, check: bool) -> None:
         stack.push_async_callback(daemon.close)
         await daemon.start()
         core: CoreIPC = CoreIPC()
-        core.connection = BusClient(core.setup, core.cleanup, path=daemon.socket)
+        core.connection = BusClient(
+            core.setup, core.cleanup, path=daemon.socket
+        )
         stack.push_async_callback(core.close)
         core.start()
         await core.connection.wait_ready(5)
@@ -147,7 +206,9 @@ async def run(root: Path, check: bool) -> None:
         mic: Microphone = Microphone()
         mic._status = True
         desktop: DesktopIPC = DesktopIPC(mic)
-        desktop.connection = BusClient(desktop.setup, desktop.cleanup, path=daemon.socket)
+        desktop.connection = BusClient(
+            desktop.setup, desktop.cleanup, path=daemon.socket
+        )
         stack.push_async_callback(desktop.stop)
         desktop.connection.start()
         await desktop.connection.wait_ready(5)
@@ -170,11 +231,20 @@ async def run(root: Path, check: bool) -> None:
         stack.push_async_callback(voice.close)
         assert voice.studio
         fixtures: list[AudioArray] = []
+
         if check:
-            stack.enter_context(patch.object(stt, "transcribe", new=AsyncMock(return_value="Котра зараз година?")))
-            stack.enter_context(patch.object(voice.studio, "warm", new=AsyncMock()))
+            stack.enter_context(
+                patch.object(
+                    stt,
+                    "transcribe",
+                    new=AsyncMock(return_value="Котра зараз година?"),
+                )
+            )
+            stack.enter_context(
+                patch.object(voice.studio, "warm", new=AsyncMock())
+            )
             stack.enter_context(patch.object(voice.studio, "stream", new=tone))
-            fixtures.append(np.full(SAMPLE_RATE // 2, .2, dtype=np.float32))
+            fixtures.append(np.full(SAMPLE_RATE // 2, 0.2, dtype=np.float32))
         else:
             start: float = monotonic()
             await stt.warm()
@@ -188,11 +258,15 @@ async def run(root: Path, check: bool) -> None:
             voice.studio.recent.clear()
 
         durations: list[float] = []
+
         async with asyncio.TaskGroup() as group:
             workers: list[asyncio.Task[None]] = [
-                group.create_task(recognizer.worker()), group.create_task(speaker.live()),
-                group.create_task(voice.tts_worker()), group.create_task(desktop.player.play_audio()),
+                group.create_task(recognizer.worker()),
+                group.create_task(speaker.live()),
+                group.create_task(voice.tts_worker()),
+                group.create_task(desktop.player.play_audio()),
             ]
+
             try:
                 fixture: AudioArray
                 for fixture in fixtures:
@@ -204,26 +278,52 @@ async def run(root: Path, check: bool) -> None:
                         await Queues.text_analiz.join()
                         await Queues.tts_queue.join()
                         await DesktopQueues.audio_queue.join()
+
                     if not audible:
                         raise ValueError("No audible output")
                     durations.append(audible[0] - end)
-                    print("Signal at", round(durations[-1], 3), "s", [
-                        item["content"] for item in speaker.history._history[-2] if "content" in item
-                    ])
+                    print(
+                        "Signal at",
+                        round(durations[-1], 3),
+                        "s",
+                        [
+                            item["content"]
+                            for item in speaker.history._history[-2]
+                            if "content" in item
+                        ],
+                    )
             finally:
                 worker: asyncio.Task[None]
                 for worker in workers:
                     worker.cancel()
+
         lines: list[str] = events.getvalue().splitlines()
-        assert sum("speech_end " in line for line in lines) == len(durations), lines
-        assert sum("audio_start " in line for line in lines) >= len(durations), lines
+        assert sum("speech_end " in line for line in lines) == len(
+            durations
+        ), lines
+        assert sum("audio_start " in line for line in lines) >= len(
+            durations
+        ), lines
         report(lines, meter.today())
-        print("Signal > -45 dBFS, n", len(durations), "median", round(median(durations), 3),
-              "max", round(max(durations), 3), "synthetic check" if check else "models")
+        print(
+            "Signal > -45 dBFS, n",
+            len(durations),
+            "median",
+            round(median(durations), 3),
+            "max",
+            round(max(durations), 3),
+            "synthetic check" if check else "models",
+        )
 
 
 if __name__ == "__main__":
-    parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="Validate the bus and player with synthetic tones")
+    parser: argparse.ArgumentParser = argparse.ArgumentParser(
+        description=__doc__
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Validate the bus and player with synthetic tones",
+    )
     with TemporaryDirectory() as directory:
         asyncio.run(run(Path(directory), parser.parse_args().check))

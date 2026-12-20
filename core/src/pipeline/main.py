@@ -1,4 +1,8 @@
+# Точка входу Core запускає служби в одній групі асинхронних завдань.
+
 from dotenv import load_dotenv
+
+# Компоненти читають змінні середовища вже під час імпорту.
 load_dotenv()
 
 from core.components import Runtime
@@ -27,6 +31,7 @@ async def worker() -> None:
             try:
                 await CodexTool.shutdown()
             finally:
+                # Звільняємо ресурси навіть після збою зупинки Codex.
                 await runtime.close()
 
 

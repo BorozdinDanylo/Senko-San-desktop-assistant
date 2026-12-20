@@ -1,4 +1,7 @@
+# Окремий приклад запуску синтезу мовлення через Fish Audio.
+
 """Standalone Fish Audio demo."""
+
 from dotenv import load_dotenv
 import asyncio
 import os
@@ -14,9 +17,11 @@ async def main() -> None:
     from voice.model.fish import convert, create_client
 
     client: AsyncFishAudio = create_client()
+
     try:
         audio: bytes = await convert(
-            client, "Доброго ранку! Як твої справи? Я вже приготувала сніданок, тож давай потроху прокидайся.",
+            client,
+            "Доброго ранку! Як твої справи? Я вже приготувала сніданок, тож давай потроху прокидайся.",
         )
         play(audio)
     finally:

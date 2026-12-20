@@ -1,3 +1,5 @@
+# Завантажуємо системну інструкцію та задаємо параметри моделі діалогу.
+
 from senko_protocol.path import BASE_DIR
 from typing import Literal
 from openai.types.shared_params import Reasoning, ChatModel
@@ -8,17 +10,18 @@ SENKO_PROMPT_FILE = BASE_DIR / "senko_prompt.md"
 with open(SENKO_PROMPT_FILE, "r", encoding="utf-8") as f:
     SENKO_PROMPT = f.read()
 
-# Senko-San config
-type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
+# Налаштування Senko-San.
+type ReasoningEffort = Literal[
+    "none", "minimal", "low", "medium", "high", "xhigh"
+]
 
 SENKO_MODEL_NAME: ChatModel = "gpt-6-luna"
 SENKO_THINK_MODE: ReasoningEffort = "low"
-SENKO_TEMPERATURE = .7
+SENKO_TEMPERATURE = 0.7
 
 SENKO_REASONING_MODE: Reasoning = {
     "effort": SENKO_THINK_MODE,
 }
-
 
 
 class NewMessage:
@@ -32,7 +35,7 @@ class NewMessage:
 
     @classmethod
     def spoken(cls, text: str):
-        if not cls.full_text[len(cls.spoken_text):].startswith(f"{text} "):
+        if not cls.full_text[len(cls.spoken_text) :].startswith(f"{text} "):
             return
 
         cls.spoken_text += f"{text} "
@@ -51,7 +54,7 @@ class NewMessage:
         if cls.full_text == "":
             return ""
 
-        # unspoken_text = cls.full_text[len(cls.spoken_text):] if cls.full_text.startswith(cls.spoken_text) else cls.full_text
+        # Після переривання повертаємо лише вже озвучену частину.
 
         message: str = cls.spoken_text.strip()
 

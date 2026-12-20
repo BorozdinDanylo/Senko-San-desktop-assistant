@@ -1,3 +1,6 @@
+# Мікрофон збирає кадри в репліку й визначає її кінець за тривалістю
+# тиші.
+
 from senko_client.components import Events
 from senko_protocol.enum import MicrophoneActions
 from threading import RLock
@@ -13,12 +16,16 @@ import os
 
 SAMPLE_RATE = 16_000
 MIN_VOICED_SAMPLES: int = SAMPLE_RATE * 3 // 10
+
 try:
-    MAX_SILENT_LENGTH: float = float(os.getenv("SENKO_ENDPOINT_SECONDS", "0.6"))
-    if not .3 <= MAX_SILENT_LENGTH <= 2:
+    MAX_SILENT_LENGTH: float = float(
+        os.getenv("SENKO_ENDPOINT_SECONDS", "0.6")
+    )
+    if not 0.3 <= MAX_SILENT_LENGTH <= 2:
         raise ValueError
 except ValueError:
-    MAX_SILENT_LENGTH = .6
+    MAX_SILENT_LENGTH = 0.6
+
 MIN_VOLUME = -35
 INTERRUPT_SECONDS: float = 2.0
 MICROPHONE_RETRY_DELAY: float = 5.0
@@ -91,23 +98,32 @@ class Microphone:
                 self.previous_status = self.status
                 self.clear_recording()
                 self.push_to_talk = True
+
             await self.start_streaming()
             return
 
         await self.finish_push_to_talk()
 
-    async def finish_push_to_talk(self, *, restore: bool | None = None) -> bool:
+    async def finish_push_to_talk(
+        self, *, restore: bool | None = None
+    ) -> bool:
         """Submit the current manual recording once and leave recording mode."""
         if not self.push_to_talk:
             return False
         enabled: bool = self.previous_status if restore is None else restore
         audio: np.ndarray | None
+
         with self.recording_lock:
-            audio = np.concatenate(self.sound_buffer) if self.sound_buffer else None
+            audio = (
+                np.concatenate(self.sound_buffer)
+                if self.sound_buffer
+                else None
+            )
             self.clear_recording()
             self.start_silent_at = monotonic()
             self.push_to_talk = False
-            # Block callbacks until the stream has been stopped if it was off.
+            # Якщо мікрофон був вимкнений, блокуємо обробники до повної
+            # зупинки потоку.
             self._status = enabled
 
         if not enabled:
@@ -129,37 +145,45 @@ class Microphone:
             return
         self.sound_buffer.append(audio_data)
         self.recorded_samples += len(audio_data)
-        if not self.silent_samples and not self.interrupt_sent and self.recorded_samples >= SAMPLE_RATE * INTERRUPT_SECONDS:
+        if (
+            not self.silent_samples
+            and not self.interrupt_sent
+            and self.recorded_samples >= SAMPLE_RATE * INTERRUPT_SECONDS
+        ):
             self.interrupt_sent = True
-            asyncio.run_coroutine_threadsafe(Events.on_interrupt.emit(), self.loop)
-
+            asyncio.run_coroutine_threadsafe(
+                Events.on_interrupt.emit(), self.loop
+            )
 
     async def create_stream(self) -> None:
         while True:
             try:
                 with sd.InputStream(
-                        device="pipewire",
-                        samplerate=SAMPLE_RATE,
-                        channels=1,
-                        dtype="float32",
-                        callback=self.sound_buffer_control,
-                        blocksize=1600,  # приблизно 100 ms
+                    device="pipewire",
+                    samplerate=SAMPLE_RATE,
+                    channels=1,
+                    dtype="float32",
+                    callback=self.sound_buffer_control,
+                    blocksize=1600,  # приблизно 100 ms
                 ):
                     self.start_silent_at = monotonic()
                     print("Stream Started")
                     self.active = True
+
                     await Events.on_microphone_changed.emit(self.status)
                     await asyncio.Event().wait()
             except sd.PortAudioError as error:
                 logger.warning(
                     "Cannot open microphone: %s; retrying in %s seconds",
-                    error, MICROPHONE_RETRY_DELAY,
+                    error,
+                    MICROPHONE_RETRY_DELAY,
                 )
             finally:
                 self.clear_recording()
                 if self.active:
                     self.active = False
                     await Events.on_microphone_changed.emit(self.status)
+
             await asyncio.sleep(MICROPHONE_RETRY_DELAY)
 
     def clear_recording(self) -> None:
@@ -179,7 +203,8 @@ class Microphone:
             return False
 
         if not self.voiced_samples:
-            # Keep one quiet frame for soft consonants at the start of speech.
+            # Зберігаємо один тихий кадр перед початком мовлення, щоб не
+            # зрізати слабкі приголосні.
             self.sound_buffer[:] = [audio]
             return True
 
@@ -189,9 +214,15 @@ class Microphone:
 
         if self.voiced_samples >= MIN_VOICED_SAMPLES:
             speech_end.set(self.start_silent_at)
-            # Keep internal pauses and 100 ms of trailing context for Whisper.
+            # Whisper потрібні паузи всередині фрази й ще 100 мс після
+            # її завершення.
             recording: np.ndarray = np.concatenate(self.sound_buffer)
-            end: int = len(recording) - self.silent_samples + len(audio) + SAMPLE_RATE // 10
+            end: int = (
+                len(recording)
+                - self.silent_samples
+                + len(audio)
+                + SAMPLE_RATE // 10
+            )
             asyncio.run_coroutine_threadsafe(
                 Events.on_audio_complete.emit(recording[:end]),
                 self.loop,
@@ -208,6 +239,7 @@ class Microphone:
         print("Start Streaming...")
         self.stream = asyncio.create_task(self.create_stream())
         self._status = True
+
         await Events.on_microphone_changed.emit(True)
 
     async def stop_streaming(self) -> None:
@@ -228,5 +260,3 @@ class Microphone:
 
 
 __all__ = ["Microphone"]
-
-

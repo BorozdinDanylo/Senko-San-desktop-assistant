@@ -1,3 +1,5 @@
+# Підписники отримують зміни стану інтерфейсу й аудіоподії.
+
 from senko_protocol.event import AsyncEvent
 from senko_protocol.enum import RuntimeMode
 from senko_protocol.typing import AudioArray

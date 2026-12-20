@@ -1,4 +1,7 @@
+# Запит на зміну режиму чекає завершення відповіді та її відтворення.
+
 """Assistant-controlled transitions queued after the full reply and playback."""
+
 from typing import Annotated
 from pydantic import Field
 from core.components.mode import ModeState
@@ -10,7 +13,10 @@ class RuntimeTool(Tool):
     @staticmethod
     @Tool.tool
     async def set_mode(
-        mode: Annotated[RuntimeMode, Field(description="Desired mode: active, silent, or sleep")],
+        mode: Annotated[
+            RuntimeMode,
+            Field(description="Desired mode: active, silent, or sleep"),
+        ],
     ) -> str:
         """Change your work mode. Sleep is standby: incoming Telegram or Codex results wake you in silent mode."""
         requested: RuntimeMode = RuntimeMode(mode)
@@ -22,7 +28,12 @@ class RuntimeTool(Tool):
     @staticmethod
     @Tool.tool
     async def queue_voice(
-        text: Annotated[str, Field(description="One concise spoken notice authorized by the owner's explicit at-computer voice preference")],
+        text: Annotated[
+            str,
+            Field(
+                description="One concise spoken notice authorized by the owner's explicit at-computer voice preference"
+            ),
+        ],
     ) -> str:
         """Stage speech from Silent and request Active; deliver after audio workers start.
 
@@ -41,7 +52,12 @@ class RuntimeTool(Tool):
     @staticmethod
     @Tool.tool
     async def set_work_goal(
-        goal: Annotated[str, Field(description="Short concrete current objective for the tray tooltip; empty to clear")],
+        goal: Annotated[
+            str,
+            Field(
+                description="Short concrete current objective for the tray tooltip; empty to clear"
+            ),
+        ],
     ) -> str:
         """Set your current work objective before silent work and whenever your objective changes."""
         ModeState.set_work(goal=goal.strip()[:500])

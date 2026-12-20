@@ -5,6 +5,8 @@
 # ]
 # ///
 
+# За коротким записом оцінюємо середню й пікову гучність мікрофона.
+
 import numpy as np
 import sounddevice as sd
 
@@ -38,7 +40,7 @@ def main():
     chunk_size = SAMPLE_RATE // 10
 
     chunk_volumes = [
-        calculate_db(audio[i:i + chunk_size])
+        calculate_db(audio[i : i + chunk_size])
         for i in range(0, len(audio), chunk_size)
     ]
 

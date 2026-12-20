@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Визначаємо каталог проєкту навіть під час запуску через посилання.
 SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")"
 PROJECT_DIR="$(dirname -- "$(dirname -- "$SCRIPT_PATH")")"
 PYTHON_BIN="$PROJECT_DIR/.venv/bin/python"

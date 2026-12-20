@@ -1,3 +1,6 @@
+# Core і Desktop використовують однакові значення команд мікрофона й
+# режимів.
+
 from enum import Enum, IntEnum
 
 
