@@ -166,7 +166,9 @@ async def process(local: Qwen, memory: MemoryService, delivery: Delivery) -> Non
         "include problem, use, keywords. No private references in observations. matches_task is true only for "
         "an exact match to the following owner-authorized task: "
         + (scope.reply or "NONE")
-        + f". Mandatory owner notice: {any(s.notify for s in scopes)}. Return JSON."
+        + f". Mandatory owner notice: {any(s.notify for s in scopes)}. Return JSON. "
+        "Always write every nonempty notice in Ukrainian, regardless of priority or source language. "
+        "Address the owner informally (ти). Keep original product names, numbers and deadlines."
     )
 
     async def infer() -> Any:

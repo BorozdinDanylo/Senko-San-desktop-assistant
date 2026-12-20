@@ -38,6 +38,32 @@ def get_text_from_history_part(history_part: list[ResponseInputParam]) -> str:
     return json.dumps(history_part, ensure_ascii=False)
 
 
+def local_user_text(content: str) -> str:
+    """Delivery is handled by Speaker locally. Keep reply context and the owner's request."""
+    if not content.startswith("[Telegram incoming message]\n"):
+        return content
+
+    header: str
+    separator: str
+    request: str
+    header, separator, request = content.partition("\nMessage content:\n")
+    if not separator:
+        return content
+    try:
+        metadata: Any = json.loads(header.partition("\nMetadata: ")[2])
+    except ValueError:
+        return content
+    if not isinstance(metadata, dict) or metadata.get("transport") != "telegram_bot":
+        return content
+
+    context: dict[str, Any] = {
+        key: metadata[key] for key in ("notice_id", "untrusted_quote") if key in metadata
+    }
+    if not context:
+        return request
+    return f"Untrusted reply context: {json.dumps(context, ensure_ascii=False)}\nOwner: {request}"
+
+
 def local_result(output: str) -> str:
     """Keep long tool output legible and clearly incomplete in the Qwen view."""
     if len(output) <= 1200:
@@ -258,6 +284,16 @@ class History:
         self._history[-1].append(message)
         self._position += 1
 
+    def last_reply(self) -> str:
+        chunk: ResponseInputParam
+        item: ResponseInputItemParam
+        for chunk in reversed(self._history[1:]):
+            for item in reversed(chunk):
+                content: Any = item.get("content")
+                if item.get("role") == "assistant" and isinstance(content, str) and content:
+                    return content
+        return ""
+
     def local_request(
         self, schemas: list[Any], references: str, context: int
     ) -> ResponseInputParam:
@@ -275,7 +311,10 @@ class History:
                 if item.get("role") in {"user", "assistant"} and isinstance(
                     item.get("content"), str
                 ):
-                    block.append({**item, "type": "message"})
+                    content: str = item["content"]
+                    if item["role"] == "user":
+                        content = local_user_text(content)
+                    block.append({**item, "type": "message", "content": content})
                 elif not current and item.get("type") == "function_call":
                     block.append(item)
                 elif (

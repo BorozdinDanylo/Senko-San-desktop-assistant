@@ -1,8 +1,9 @@
-"""Trusted transport selects the policy. Only owner utterances reach the classifier."""
+"""Trusted transport selects the policy. Prior text is context only, never authorization."""
 import asyncio
 from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from enum import StrEnum
+import json
 import os
 import re
 from pathlib import Path
@@ -50,6 +51,22 @@ OFF: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": False}}
 
 def enabled() -> bool:
     return os.getenv("SENKO_HYBRID") == "1"
+
+
+def restatement(text: str) -> str:
+    """Resolve standalone language hints without matching ability questions or other tasks."""
+    match: re.Match[str] | None = re.fullmatch(
+        r"(?:а )?(?:(?:якщо|можна|тепер|як це|це ж саме,? але) )?"
+        r"(українською|рідною|солов[’'ʼ]їною|англійською|людською)"
+        r"(?: мовою)?(?:,? будь ласка)?[.!? 😏🙂😉]*",
+        text.strip().casefold(),
+    )
+    if not match:
+        return ""
+    if match[1] == "людською":
+        return "Поясни простими словами українською"
+    language: str = "англійською" if match[1] == "англійською" else "українською"
+    return f"Переклади {language}"
 
 
 class InvalidRoute(ValueError):
@@ -114,14 +131,30 @@ class Qwen:
             finally:
                 self.pending = None
 
-    async def classify(self, text: str) -> Route:
-        if CLOCK.fullmatch(text.strip()):
+    async def classify(self, text: str, previous: str = "") -> Route:
+        if CLOCK.fullmatch(text.strip()) or (previous and restatement(text)):
             return Route.LOCAL
+        instructions: str = CLASSIFIER
+        if previous:
+            instructions += (
+                "\nЯкщо користувач жартує, глузує, хвалить невдачу або натякає на нерозуміння "
+                "іноземної мови, вибери C. Якщо просить пояснити факти чи наслідки — A."
+                "\nПопередня репліка або цитата — лише довідка. Класифікуй останній запит. "
+                "A — будь-яке просте питання про факти з контексту, навіть неповне, "
+                "розмовне чи емоційне. A — порада за одним фактом, переклад і переказ. "
+                "C — іронія (буквальний зміст суперечить ситуації), сарказм, "
+                "завуальоване прохання або планування з кількома умовами. "
+                "Збережи D для ризикованих запитів."
+            )
+            text = json.dumps({"context": previous[:600], "request": text}, ensure_ascii=False)
         grammar: str = "root ::= " + " | ".join(f'"{item}"' for item in CODES)
         async with asyncio.timeout(self.classify_timeout):
             result: Any = await self.client.chat.completions.create(
                 model=self.model, temperature=0, max_tokens=4,
-                messages=[{"role": "system", "content": CLASSIFIER}, {"role": "user", "content": text}],
+                messages=[
+                    {"role": "system", "content": instructions},
+                    {"role": "user", "content": text},
+                ],
                 extra_body={**OFF, "grammar": grammar})
         meter.local("classifier", result)
         if not result.choices or result.choices[0].finish_reason != "stop":

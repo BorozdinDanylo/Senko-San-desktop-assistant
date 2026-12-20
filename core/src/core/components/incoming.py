@@ -26,6 +26,7 @@ class IncomingMessage:
     media: bool = False
     route: Route | None = None
     policy: Policy | None = None
+    quoted_text: str = ""
 
 
 def submit_incoming(message: IncomingMessage) -> None:
