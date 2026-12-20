@@ -24,6 +24,10 @@ def child() -> Any:
 
 
 class SpeechServiceTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        root: str = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict("os.environ", SENKO_USAGE_DB=root + "/usage.db"))
+
     @unittest.skipUnless(sys.platform == "linux", "Linux dynamic loader")
     async def test_worker_sees_bundled_cuda_before_system_libraries(self) -> None:
         with tempfile.TemporaryDirectory() as root:

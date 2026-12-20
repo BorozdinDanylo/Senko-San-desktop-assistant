@@ -32,6 +32,8 @@ async def until(condition: Callable[[], bool]) -> None:
 
 class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
+        root: str = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict("os.environ", SENKO_USAGE_DB=root + "/usage.db"))
         self.state: Any = patch.multiple(
             ModeState, mode=RuntimeMode.SLEEP, changed=asyncio.Event(), pending_voice=None,
             activity="idle", work_goal="", publish_work=None, silent=False, requested=None, background_pending=0, input_generation=0, publish=None, request_handler=None,
@@ -166,7 +168,7 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(args[3], "WaitPlayback")
                     await playback.wait()
                     return []
-                core.connection = SimpleNamespace(call=AsyncMock(side_effect=call))
+                core.connection = SimpleNamespace(desktops=AsyncMock(return_value=["desktop"]), call=AsyncMock(side_effect=call))
                 try:
                     await core.request_mode(target)
                     self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
@@ -202,7 +204,7 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(args[3], "WaitPlayback")
                     await playback.wait()
                     return []
-                core.connection = SimpleNamespace(call=AsyncMock(side_effect=call))
+                core.connection = SimpleNamespace(desktops=AsyncMock(return_value=["desktop"]), call=AsyncMock(side_effect=call))
                 try:
                     await core.request_mode(target)
                     self.assertEqual(ModeState.mode, RuntimeMode.ACTIVE)
@@ -236,7 +238,7 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
                 await flushed.wait()
                 return [True]
             return []
-        core.connection = SimpleNamespace(call=AsyncMock(side_effect=call))
+        core.connection = SimpleNamespace(desktops=AsyncMock(return_value=["desktop"]), call=AsyncMock(side_effect=call))
         request: asyncio.Task[None] = asyncio.create_task(core.request_mode(RuntimeMode.SILENT))
         try:
             await asyncio.wait_for(flushing.wait(), 1)
@@ -264,7 +266,7 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
         ModeState.mode = RuntimeMode.ACTIVE
         generated: asyncio.Event = asyncio.Event()
         core: CoreIPC = CoreIPC(generated.wait)
-        core.connection = SimpleNamespace(call=AsyncMock(return_value=[True]))
+        core.connection = SimpleNamespace(desktops=AsyncMock(return_value=["desktop"]), call=AsyncMock(return_value=[True]))
         try:
             await core.request_mode(RuntimeMode.SLEEP)
             await core.request_mode(RuntimeMode.SILENT)
@@ -289,7 +291,7 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
         ModeState.mode = RuntimeMode.SILENT
         finished: asyncio.Event = asyncio.Event()
         core: CoreIPC = CoreIPC(finished.wait)
-        core.connection = SimpleNamespace(call=AsyncMock())
+        core.connection = SimpleNamespace(desktops=AsyncMock(return_value=["desktop"]), call=AsyncMock())
         try:
             await core.request_mode(RuntimeMode.SLEEP)
             self.assertEqual(ModeState.mode, RuntimeMode.SILENT)
@@ -329,7 +331,7 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
             return [False]
 
         core: CoreIPC = CoreIPC(drain)
-        core.connection = SimpleNamespace(call=AsyncMock(side_effect=call))
+        core.connection = SimpleNamespace(desktops=AsyncMock(return_value=["desktop"]), call=AsyncMock(side_effect=call))
         try:
             await core.request_mode(RuntimeMode.SLEEP)
             await asyncio.wait_for(playing.wait(), 1)
@@ -359,7 +361,7 @@ class RuntimeModesTests(unittest.IsolatedAsyncioTestCase):
             return [False]
 
         core: CoreIPC = CoreIPC(AsyncMock())
-        core.connection = SimpleNamespace(call=AsyncMock(side_effect=call))
+        core.connection = SimpleNamespace(desktops=AsyncMock(return_value=["desktop"]), call=AsyncMock(side_effect=call))
         try:
             await core.request_mode(RuntimeMode.SLEEP)
             assert core.transition is not None

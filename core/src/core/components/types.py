@@ -10,7 +10,7 @@ from typing import Any, overload, Self
 from pathlib import Path
 import aiosqlite
 from core import meter
-from core.components.window import Window
+from core.components.window import LocalBudget, Window
 import tiktoken
 import json
 import logging
@@ -36,6 +36,21 @@ SUMMARY_REASONING: Reasoning = Reasoning(
 
 def get_text_from_history_part(history_part: list[ResponseInputParam]) -> str:
     return json.dumps(history_part, ensure_ascii=False)
+
+
+def local_result(output: str) -> str:
+    """Keep long tool output legible and clearly incomplete in the Qwen view."""
+    if len(output) <= 1200:
+        return output
+    width: int = 720
+    while True:
+        preview: str = json.dumps({
+            "abridged": True, "original_chars": len(output),
+            "start": output[:width], "end": output[-(width // 2):],
+        }, ensure_ascii=False, separators=(",", ":"))
+        if len(preview) <= 1200:
+            return preview
+        width //= 2
 
 
 class History:
@@ -109,19 +124,38 @@ class History:
             if message.get("type") != "reasoning":
                 self._history[-1].append(message)
 
-        self._filter_interrupted_calls()
-
         if rows:
             self._chunk_id = rows[-1][0]
             self._position = rows[-1][1] + 1
+            await self._recover_last_batch()
         else:
             self._chunk_id = 0
             self._position = 0
 
+        self._filter_interrupted_calls()
         self._history.append([])
         self._chunk_id += 1
 
         return self
+
+    async def _recover_last_batch(self) -> None:
+        """A hard stop can leave committed calls without a result or cancellation handler."""
+        pending: dict[str, None] = {}
+        item: ResponseInputItemParam
+        for item in self._history[-1]:
+            if item.get("role") == "user":
+                pending.clear()
+            elif item.get("type") == "function_call":
+                pending[item["call_id"]] = None
+            elif item.get("type") == "function_call_output":
+                pending.pop(item.get("call_id", ""), None)
+
+        identifier: str
+        for identifier in pending:
+            await self.add({
+                "type": "function_call_output", "call_id": identifier,
+                "output": "Interrupted before restart. Outcome unknown. Verify actual state before retrying.",
+            })
 
     def _filter_interrupted_calls(self) -> None:
         """Keep complete tool exchanges in memory without rewriting the archive."""
@@ -188,7 +222,6 @@ class History:
         if message.get("type") == "reasoning":
             return
         message = redact_history(message)
-        self._history[-1].append(message)
 
         assert self._db is not None
 
@@ -205,10 +238,44 @@ class History:
         )
 
         await self._db.commit()
+        self._history[-1].append(message)
         self._position += 1
 
-    async def open_new_chunk(self) -> None:
-        await self.prepare_request()
+    def local_request(self, schemas: list[Any], references: str, context: int) -> ResponseInputParam:
+        prompt: str = (BASE_DIR / "local_prompt.md").read_text()
+        budget: LocalBudget = LocalBudget((context - 640) * 2 // 3)
+        if not budget.take([prompt, schemas]):
+            raise ValueError("Local context exhausted")
+        current: ResponseInputParam = []
+        previous: ResponseInputParam = []
+        chunk: ResponseInputParam
+        for chunk in reversed(self._history[1:]):
+            block: ResponseInputParam = []
+            item: ResponseInputItemParam
+            for item in chunk:
+                if item.get("role") in {"user", "assistant"} and isinstance(item.get("content"), str):
+                    block.append({**item, "type": "message"})
+                elif not current and item.get("type") == "function_call":
+                    block.append(item)
+                elif not current and item.get("type") == "function_call_output" and isinstance(item["output"], str):
+                    block.append({**item, "output": local_result(item["output"])})
+            if not block:
+                continue
+            if not budget.take(block):
+                if not current:
+                    raise ValueError("Local context exhausted")
+                break
+            if not current:
+                current = block
+                if references and budget.take(references[:600], reserve=1):
+                    previous.append(EasyInputMessageParam(type="message", role="user", content=references[:600]))
+            else:
+                previous = block + previous
+        return [EasyInputMessageParam(type="message", role="system", content=prompt), *previous, *current]
+
+    async def open_new_chunk(self, *, local: bool = False) -> None:
+        if not local:
+            await self.prepare_request()
 
         self._history.append([])
         self._chunk_id += 1

@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -13,10 +14,22 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(SENKO_PROMPT, (project / 'senko_prompt.md').read_text())
         self.assertNotIn('Spoken text:', SENKO_PROMPT)
         self.assertNotIn('Unspoken text:', SENKO_PROMPT)
-        for name in ('memory', 'todo', 'communication', 'scheduling', 'nutrition'):
+        manifest: list[str] = json.loads((project / "skills/bundled.json").read_text())
+        names: set[str] = {entry.split("/")[0] for entry in manifest if entry.endswith("/SKILL.md")}
+        self.assertEqual(names, {path.parent.name for path in (project / "skills").glob("*/SKILL.md")})
+        name: str
+        for name in names:
             self.assertEqual(SENKO_PROMPT.count(f'/home/Senka/skills/{name}/SKILL.md'), 1)
             body = (project / 'skills' / name / 'SKILL.md').read_text().split('---', 2)[2].strip()
             self.assertNotIn(body, SENKO_PROMPT)
+
+    def test_prompt_budgets(self) -> None:
+        import tiktoken
+
+        encoding: tiktoken.Encoding = tiktoken.get_encoding("o200k_base")
+        local: Path = Path(__file__).resolve().parents[1] / "local_prompt.md"
+        self.assertLess(len(encoding.encode_ordinary(SENKO_PROMPT)), 900)
+        self.assertLess(len(encoding.encode_ordinary(local.read_text())), 180)
 
     def test_static_catalog_does_not_access_runtime_skills_at_startup(self):
         script = """

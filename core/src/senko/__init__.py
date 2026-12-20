@@ -29,7 +29,6 @@ class NewMessage:
     @classmethod
     def add_text(cls, text: str):
         cls.full_text += f"{text} "
-        print(text)
 
     @classmethod
     def spoken(cls, text: str):
@@ -37,7 +36,6 @@ class NewMessage:
             return
 
         cls.spoken_text += f"{text} "
-        print(text)
 
     @classmethod
     def clear(cls):

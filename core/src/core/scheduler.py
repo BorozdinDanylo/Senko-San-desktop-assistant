@@ -1,6 +1,8 @@
-"""Durable internal wake-up events, independent of user notification delivery."""
+"""Durable internal events and separately authorized owner reminders."""
 
 import asyncio
+from contextvars import ContextVar
+import logging
 from contextlib import AsyncExitStack
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -13,19 +15,12 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from core.clock import default_timezone
 from core.meter import Trace
 from core.components.incoming import IncomingMessage, submit_incoming
 
 
-def default_timezone() -> str:
-    configured: str | None = os.environ.get("SENKO_TIMEZONE") or os.environ.get("TZ")
-    if configured:
-        ZoneInfo(configured)
-        return configured
-    localtime: Path = Path("/etc/localtime").resolve()
-    if "/zoneinfo/" in str(localtime):
-        return str(localtime).split("/zoneinfo/", 1)[1]
-    return "UTC"
+owner_reminder: ContextVar[bool] = ContextVar("owner_reminder", default=False)
 
 
 def local_datetime(value: datetime, zone: ZoneInfo) -> datetime:
@@ -72,6 +67,8 @@ class Scheduler:
                 due REAL NOT NULL, interval REAL, cadence TEXT, zone TEXT NOT NULL,
                 wall_time TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1
             );
+            CREATE TABLE IF NOT EXISTS owner_reminders(
+                schedule_id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS schedule_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, schedule_id TEXT NOT NULL, revision INTEGER NOT NULL,
                 due REAL NOT NULL, text TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0,
@@ -101,29 +98,47 @@ class Scheduler:
         identifier: str = uuid4().hex
         with self.db:
             self.db.execute("INSERT INTO schedules VALUES(?,1,?,?,?,?,?,?,1)", (identifier, *definition))
+            if owner_reminder.get():
+                self.db.execute("INSERT INTO owner_reminders VALUES(?,1)", (identifier,))
         self.changed.set()
         return identifier
 
     def list(self, offset: int = 0) -> list[dict[str, Any]]:
         if offset < 0:
             raise ValueError("Offset cannot be negative")
-        return [dict(row) for row in self.db.execute("SELECT * FROM schedules ORDER BY active DESC,due,id LIMIT 100 OFFSET ?", (offset,))]
+        query: str = "SELECT * FROM schedules"
+        if owner_reminder.get():
+            query += " WHERE id IN (SELECT schedule_id FROM owner_reminders)"
+        return [dict(row) for row in self.db.execute(
+            query + " ORDER BY active DESC,due,id LIMIT 100 OFFSET ?", (offset,),
+        )]
+
+    def _check_scope(self, identifier: str) -> None:
+        if owner_reminder.get() and not self.db.execute(
+            "SELECT 1 FROM owner_reminders WHERE schedule_id=?", (identifier,),
+        ).fetchone():
+            raise ValueError("Unknown owner reminder")
 
     def cancel(self, identifier: str) -> None:
+        self._check_scope(identifier)
         with self.db:
             cursor: sqlite3.Cursor = self.db.execute("UPDATE schedules SET active=0,revision=revision+1 WHERE id=?", (identifier,))
             if cursor.rowcount != 1:
                 raise ValueError("Unknown schedule ID")
+            self.db.execute("DELETE FROM owner_reminders WHERE schedule_id=?", (identifier,))
             self.queued.difference_update(row[0] for row in self.db.execute("SELECT id FROM schedule_events WHERE schedule_id=? AND accepted=0", (identifier,)))
             self.db.execute("DELETE FROM schedule_events WHERE schedule_id=? AND accepted=0", (identifier,))
         self.changed.set()
 
     def update(self, identifier: str, text: str, due: float, interval: float | None, cadence: str | None, zone: str | None, wall_time: str | None = None) -> None:
+        self._check_scope(identifier)
         definition: tuple[str, float, float | None, str | None, str, str] = self.definition(text, due, interval, cadence, zone, wall_time)
         with self.db:
             cursor: sqlite3.Cursor = self.db.execute("UPDATE schedules SET revision=revision+1,text=?,due=?,interval=?,cadence=?,zone=?,wall_time=?,active=1 WHERE id=?", (*definition, identifier))
             if cursor.rowcount != 1:
                 raise ValueError("Unknown schedule ID")
+            # Updating an existing definition preserves its delivery destination.
+            self.db.execute("UPDATE owner_reminders SET revision=revision+1 WHERE schedule_id=?", (identifier,))
             self.queued.difference_update(row[0] for row in self.db.execute("SELECT id FROM schedule_events WHERE schedule_id=? AND accepted=0", (identifier,)))
             self.db.execute("DELETE FROM schedule_events WHERE schedule_id=? AND accepted=0", (identifier,))
         self.changed.set()
@@ -133,6 +148,7 @@ class Scheduler:
             cutoff: float = now - 30 * 86400
             self.db.execute("DELETE FROM schedule_events WHERE accepted=1 AND due<?", (cutoff,))
             self.db.execute("DELETE FROM schedules WHERE active=0 AND due<? AND NOT EXISTS (SELECT 1 FROM schedule_events e WHERE e.schedule_id=schedules.id AND e.accepted=0)", (cutoff,))
+            self.db.execute("DELETE FROM owner_reminders WHERE schedule_id NOT IN (SELECT id FROM schedules)")
             row: sqlite3.Row
             for row in self.db.execute("SELECT * FROM schedules WHERE active=1 AND due<=?", (now,)).fetchall():
                 # One pending event per definition coalesces repeats missed during a long model turn.
@@ -155,9 +171,42 @@ class Scheduler:
             self.db.execute("UPDATE schedule_events SET accepted=1 WHERE id=?", (event_id,))
         self.queued.discard(event_id)
 
+    async def notify_owner(self) -> bool:
+        """Route explicit owner reminders separately from internal model events."""
+        from core.components.mode import ModeState
+        from core.components.queues import Queues
+        from core.telegram.service import TelegramService
+        from senko_protocol.enum import RuntimeMode
+
+        pending: bool = False
+        row: sqlite3.Row
+        for row in self.db.execute("""SELECT e.*, s.zone FROM schedule_events e JOIN owner_reminders r
+                ON e.schedule_id=r.schedule_id AND e.revision=r.revision
+                JOIN schedules s ON s.id=e.schedule_id WHERE e.accepted=0 ORDER BY e.due""").fetchall():
+            if not self.is_current(row["id"]):
+                continue
+            due: str = datetime.fromtimestamp(row["due"], ZoneInfo(row["zone"])).strftime("%d.%m %H:%M")
+            notice: str = f"Нагадування на {due}. {row['text']}"
+            service: TelegramService | None = TelegramService.current
+            if ModeState.mode == RuntimeMode.ACTIVE:
+                Queues.tts_queue.put_nowait((uuid4().hex, notice))
+            elif service and service.config.bot_enabled:
+                with self.db:
+                    self.db.execute("UPDATE schedule_events SET accepted=-1 WHERE id=?", (row["id"],))
+                try:
+                    await service.bot.send(notice, None)
+                except RuntimeError:
+                    logging.getLogger(__name__).warning("Check ambiguous reminder delivery event=%s", row["id"])
+                    continue
+            else:
+                pending = True
+                continue
+            self.acknowledge(row["id"])
+        return pending
+
     def deliver(self) -> None:
         row: sqlite3.Row
-        for row in self.db.execute("SELECT * FROM schedule_events WHERE accepted=0 ORDER BY due,id").fetchall():
+        for row in self.db.execute("SELECT * FROM schedule_events WHERE accepted=0 AND schedule_id NOT IN (SELECT schedule_id FROM owner_reminders) ORDER BY due,id").fetchall():
             event_id: int = row["id"]
             if event_id in self.queued or not self.is_current(event_id):
                 continue
@@ -175,9 +224,12 @@ class Scheduler:
         while True:
             self.changed.clear()
             self.prepare_due(datetime.now(timezone.utc).timestamp())
+            waiting: bool = await self.notify_owner()
             self.deliver()
             row: sqlite3.Row | None = self.db.execute("SELECT MIN(due) AS due FROM schedules WHERE active=1").fetchone()
             delay: float | None = max(0, row["due"] - datetime.now(timezone.utc).timestamp()) if row is not None and row["due"] is not None else None
+            if waiting:
+                delay = min(delay, 5) if delay is not None else 5
             try:
                 if delay is None:
                     await self.changed.wait()

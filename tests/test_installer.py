@@ -17,6 +17,13 @@ from deployment.install import (
 
 
 class InstallerTests(unittest.TestCase):
+    def test_local_provider_needs_no_fish_credentials(self) -> None:
+        values: dict[str, str] = {"OPENAI_API_KEY": "example", "SENKO_TTS_PROVIDER": "voicestudio"}
+        self.assertIn("voicestudio", credential_text(values))
+        values["SENKO_TTS_PROVIDER"] = "fish"
+        with self.assertRaises(ValueError):
+            credential_text(values)
+
     def test_credentials_preserve_literals_and_reject_multiline(self) -> None:
         values: dict[str, str] = dict.fromkeys(KEYS, 'example')
         values['OPENAI_API_KEY'] = 'a"b\\c$HOME`command`'
@@ -149,6 +156,9 @@ class InstallerTests(unittest.TestCase):
                 prompt.assert_not_called()
 
     def test_runtime_settings_defaults_cpu_paths_and_validation(self) -> None:
+        self.assertEqual(runtime_settings({})["SENKO_TIMEZONE"], "Europe/Berlin")
+        self.assertEqual(runtime_settings({"SENKO_TIMEZONE": ""})["SENKO_TIMEZONE"], "Europe/Berlin")
+        self.assertEqual(runtime_settings({"SENKO_TIMEZONE": "UTC"})["SENKO_TIMEZONE"], "UTC")
         values: dict[str, str] = runtime_settings({
             'SENKO_WHISPER_DEVICE': 'cpu', 'SENKO_WHISPER_TIMEOUT': '2.5',
             'SENKO_MEMORY_ROOT': '~/private-memory', 'SENKO_MEMORY_MODEL': '~/models/embeddings',
@@ -251,6 +261,78 @@ class SimulatedInstallTests(unittest.TestCase):
             if name == 'Senka':
                 self.layout.path(home).mkdir(parents=True, exist_ok=True)
         return subprocess.CompletedProcess(arguments, 0)
+
+    def qwen_assets(self) -> None:
+        server: Path = self.layout.path('/usr/lib/ollama/llama-server')
+        server.parent.mkdir(parents=True)
+        server.write_bytes(b'server')
+        server.chmod(0o755)
+        model: Path = self.layout.path('/opt/senko-models/Qwen3.5-9B-Q4_K_M.gguf')
+        model.parent.mkdir(parents=True)
+        model.write_bytes(b'GGUF')
+
+    def test_hybrid_upgrade_reuses_key_and_permissions_and_rolls_back(self) -> None:
+        self.qwen_assets()
+        config: Path = self.layout.path('/etc/senka/qwen.env')
+        key: Path = self.layout.path('/etc/senka-qwen/qwen.key')
+        install('desktop', self.credentials, self.layout)
+        self.assertFalse(config.exists())
+        self.assertFalse(key.exists())
+        start: list[str] = ['systemctl', 'enable', '--now', 'senka-qwen.service']
+        self.assertNotIn(start, self.commands)
+        self.commands.clear()
+        install('desktop', self.credentials, self.layout, hybrid=True)
+        secret: str = key.read_text().strip()
+        self.assertEqual(len(secret), 64)
+        self.assertEqual(key.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+        settings: dict[str, str] = environment_values(config)
+        self.assertEqual(settings['SENKO_LOCAL_TOOLS'], 'read')
+        self.assertEqual(settings['SENKO_ACCOUNT_SEND'], '0')
+        self.assertEqual(settings['SENKO_HYBRID'], '1')
+        self.assertNotIn(secret, self.output.getvalue() + str(self.commands) + config.read_text())
+        self.assertNotIn('private-example', config.read_text())
+        self.assertLess(self.commands.index(start), self.commands.index(
+            ['systemctl', 'enable', '--now', 'senko-bus.service', 'senka-core.service']))
+        install('desktop', self.credentials, self.layout, hybrid=True, tools='write')
+        install('desktop', self.credentials, self.layout)
+        self.assertEqual(environment_values(config)['SENKO_LOCAL_TOOLS'], 'write')
+        self.assertEqual(self.commands.count(start), 3)
+        install('desktop', self.credentials, self.layout, hybrid=False)
+        self.assertIn(['systemctl', 'disable', '--now', 'senka-qwen.service'], self.commands)
+        self.assertEqual(environment_values(config)['SENKO_HYBRID'], '0')
+        self.assertEqual(key.read_text().strip(), secret)
+
+    def test_missing_model_and_redirected_key_fail_before_stopping_services(self) -> None:
+        with self.assertRaises(ValueError):
+            install('desktop', self.credentials, self.layout, hybrid=True)
+        self.qwen_assets()
+        key: Path = self.layout.path('/etc/senka-qwen/qwen.key')
+        key.parent.mkdir(parents=True)
+        key.symlink_to(self.layout.path('/unrelated'))
+        with self.assertRaises(ValueError):
+            install('desktop', self.credentials, self.layout, hybrid=True)
+        self.assertFalse(self.commands)
+
+    def test_keep_credentials_does_not_prompt_or_reenable_telegram(self) -> None:
+        config: Path = self.layout.path('/etc/senka/core.env')
+        config.parent.mkdir(parents=True)
+        config.write_text(credential_text({
+            **dict.fromkeys(KEYS, 'existing'), 'TELEGRAM_ACCOUNT_ENABLED': 'false', 'SENKO_TIMEZONE': 'Europe/Kyiv',
+            'TELEGRAM_API_ID': '123', 'TELEGRAM_API_HASH': 'private', 'TELEGRAM_OWNER_ID': '42',
+        }))
+        with (
+            patch('sys.argv', ['install', '--apply', '--desktop-user', 'desktop', '--keep-credentials',
+                               '--timezone', 'Europe/Berlin']),
+            patch('deployment.install.Layout', return_value=self.layout),
+            patch('deployment.install.os.geteuid', return_value=0),
+            patch('deployment.install.sys.stdin.isatty', return_value=True),
+            patch('deployment.install.getpass.getpass', side_effect=AssertionError()),
+        ):
+            main()
+        self.assertEqual(environment_values(config)['TELEGRAM_ACCOUNT_ENABLED'], 'false')
+        self.assertEqual(environment_values(config)['SENKO_TIMEZONE'], 'Europe/Berlin')
+        self.assertFalse(any('core.telegram.authorize' in command for command in self.commands))
 
     def test_upgrade_archives_edits_through_default_skills_link(self) -> None:
         install('desktop', self.credentials, self.layout)

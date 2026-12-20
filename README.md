@@ -4,9 +4,14 @@ A voice-driven desktop companion inspired by Senko-san, with Ukrainian speech
 recognition, spoken replies, persistent conversation history, and background
 coding tasks through Codex.
 
-**Version 0.5.3 · Experimental · Linux · Python 3.14+**
+**Version 0.6.0 · Experimental · Linux · Python 3.14+**
 
-See [0.5.3 release notes](docs/release-0.5.3.md),
+This build includes optional local Qwen routing, shorter prompts, Berlin time by
+default, per-chat unread Telegram batches, terminal restart and interrupted tool
+recovery. See the [upgrade options](deployment/INSTALL.md#upgrading-an-existing-installation).
+
+See [0.6.0 release notes](docs/release-0.6.0.md),
+[0.5.3 release notes](docs/release-0.5.3.md),
 [0.5.2 release notes](docs/release-0.5.2.md),
 [0.5.1 installer upgrade notes](docs/release-0.5.1.md),
 [0.5.0 feature notes](docs/release-0.5.0.md),
@@ -16,7 +21,7 @@ Measured limits and deployment estimates are in the [resource/VPS report](docs/r
 ## What it does
 
 - Recognizes microphone audio with a local Faster Whisper model.
-- Generates replies with OpenAI and speech with Fish Audio.
+- Generates replies with OpenAI and speech with Fish Audio (default) or [offline VoiceStudio](core/VOICESTUDIO.md).
 - Stores conversation history in SQLite and loads optional startup memories.
 - Runs terminal commands and monitors background Codex tasks.
 - Connects independent components through a private D-Bus daemon.
@@ -264,7 +269,8 @@ alone do not update a separately copied skill directory.
 ## Privacy and permissions
 
 Audio is transcribed locally. Conversation text and tool output can be sent to
-OpenAI; reply text is sent to Fish Audio, and Codex uses its configured service.
+OpenAI. Only the Fish provider sends replies to Fish Audio. VoiceStudio synthesizes them locally.
+Codex uses its configured service.
 Embedding computation stays local; selected retrieved memory excerpts/references
 still enter the OpenAI dialogue context when used to answer a request.
 

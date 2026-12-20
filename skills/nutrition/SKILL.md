@@ -25,7 +25,7 @@ python3 -I /home/Senka/skills/nutrition/scripts/meals.py add 'Рис з овоч
 
 Construct arguments from validated fields only. Use a short generic dish name or search term of 1–80 letters, digits, spaces, hyphens or curly apostrophes, starting with a letter or digit. Enclose it in ASCII single quotes. Never interpolate raw input, ASCII quotes, commands or identifiers from images. Use unsigned decimal integers only for numeric fields.
 
-- add NAME KCAL PROTEIN CARBS FAT FIBER records one meal now, in local system time. Round grams to whole numbers. Never backdate or silently duplicate a submission.
+- add NAME KCAL PROTEIN CARBS FAT FIBER records one meal now. The assistant terminal uses the owner's time zone, Europe/Berlin by default. Round grams to whole numbers. Never backdate or silently duplicate a submission.
 - today shows today's entries and totals with the daily goal.
 - week returns daily totals over seven calendar days including today. Report averages over logged days only and identify missing days.
 - goal KCAL sets an explicitly chosen daily target. Do not prescribe a target.

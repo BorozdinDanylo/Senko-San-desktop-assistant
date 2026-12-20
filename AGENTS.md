@@ -13,3 +13,4 @@
 - If checks fail, fix the problem and rerun the relevant checks. If a problem cannot be resolved or requires clarification, ask the user before committing.
 - Once the implementation is complete and checks pass, create a local Git commit for the task.
 - Do not push commits unless the user requests it.
+- The GitHub SSH key for this repository is passphrase-protected. Treat local branches as up to date unless the owner explicitly requests a remote check. Do not fetch automatically or ask for the passphrase in chat. If SSH access is requested, use an unlocked SSH agent or let the owner unlock the key locally.

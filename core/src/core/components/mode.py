@@ -6,6 +6,7 @@ from senko_protocol.enum import RuntimeMode
 
 class ModeState:
     account_wake: bool = False
+    review_pending: bool = False
     generation: int = 0
     mode: RuntimeMode = RuntimeMode.SLEEP
     changed: asyncio.Event = asyncio.Event()

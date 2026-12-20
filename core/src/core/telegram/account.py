@@ -1,9 +1,11 @@
 import asyncio
 import logging
+from time import time
 from pathlib import Path
 from typing import Any, BinaryIO, TYPE_CHECKING
 
 from core import meter
+from core.routing import enabled
 from core.telegram.rules import rule
 from core.telegram.config import TelegramConfig
 from core.telegram.inbox import TelegramInbox
@@ -46,16 +48,25 @@ class TelegramAccount:
         key: str = f"{self.config.owner_id}:{chat_id}:{event.message.id}"
         if self.inbox.seen(key):
             return
-        if not self.eligible(chat_id, event.sender_id) or not meter.allowed("account", 256):
+        if not self.eligible(chat_id, event.sender_id) or (not enabled() and not meter.allowed("account", 256)):
+            self.inbox.discard(key)
+            return
+        received: float = time()
+        delay: int | None = 300
+        if event.is_channel and event.is_group and await self.is_discussion(event.message, chat_id):
             self.inbox.discard(key)
             return
         if self.notifications is not None:
             try:
-                if not await self.notifications.allows(event):
+                delay = await self.notifications.delay(event)
+                if delay is None:
                     return
             except Exception as error:
                 logger.warning("Skipping Telegram message because notification settings are unavailable (%s)", type(error).__name__)
                 return
+
+        if event.is_channel and not event.is_group and delay != 0:
+            return
 
         chat: Any = event.chat
         sender: Any = event.sender
@@ -67,7 +78,9 @@ class TelegramAccount:
             logger.warning("Telegram sender metadata unavailable (%s)", type(error).__name__)
         message: Any = event.message
         payload: dict[str, Any] = {
-            "received_day": meter.today().isoformat(),
+            "received_at": received,
+            "delay": delay,
+            "sent_at": message.date.isoformat(),
             "owner_id": self.config.owner_id,
             "chat_id": chat_id,
             "chat_type": "channel" if event.is_channel and not event.is_group else "group" if event.is_group else "private",
@@ -84,6 +97,49 @@ class TelegramAccount:
             "attachment": attachment_metadata(message),
         }
         self.inbox.add("account", key, payload)
+
+    @staticmethod
+    def linked_post(message: Any) -> bool:
+        forward: Any = getattr(message, "fwd_from", None)
+        return bool(getattr(forward, "saved_from_peer", None) or (
+            getattr(forward, "channel_post", None) and getattr(message, "from_id", None)
+            and message.from_id == forward.from_id
+        ))
+
+    async def is_discussion(self, message: Any, chat_id: int) -> bool:
+        if self.linked_post(message):
+            return True
+        reply: Any = getattr(message, "reply_to", None)
+        if not reply or getattr(reply, "forum_topic", False):
+            return False
+        if getattr(reply, "reply_to_peer_id", None):
+            return True
+        root: int | None = reply.reply_to_top_id or reply.reply_to_msg_id
+        if not root:
+            return False
+        try:
+            chat: Any = message.chat or await message.get_chat()
+            if not getattr(chat, "has_link", True):
+                return False
+            parent: Any = await self.require_client(chat_id).get_messages(chat_id, ids=root)
+            return parent is None or self.linked_post(parent)
+        except Exception as error:
+            logger.warning("Cannot verify discussion thread (%s)", type(error).__name__)
+            return True
+
+    async def viewed(self, update: Any) -> None:
+        from telethon import types, utils
+
+        peer: Any = types.PeerChannel(update.channel_id) if isinstance(update, types.UpdateReadChannelInbox) else update.peer
+        self.inbox.mark_viewed(self.config.owner_id, utils.get_peer_id(peer), update.max_id)
+
+    async def read_boundary(self, chat: int) -> int:
+        from telethon import functions, types
+
+        client: TelegramClient = self.require_client(chat)
+        peer: Any = await client.get_input_entity(chat)
+        result: Any = await client(functions.messages.GetPeerDialogsRequest([types.InputDialogPeer(peer)]))
+        return result.dialogs[0].read_inbox_max_id
 
     @staticmethod
     def display_name(entity: Any) -> str:
@@ -109,6 +165,9 @@ class TelegramAccount:
         self.notifications = TelegramNotifications(self.client)
         self.client.add_event_handler(self.notifications.invalidate, events.Raw(types=(
             types.UpdateNotifySettings, types.UpdateDialogFilter, types.UpdateDialogFilters,
+        )))
+        self.client.add_event_handler(self.viewed, events.Raw(types=(
+            types.UpdateReadHistoryInbox, types.UpdateReadChannelInbox,
         )))
         self.client.add_event_handler(self.receive, events.NewMessage(incoming=True))
         try:
@@ -184,9 +243,17 @@ class TelegramAccount:
             raise ValueError("before_message_id must be positive or null")
         messages: list[dict[str, Any]] = []
         message: Any
+        scanned: int = 0
+        next_before: int | None = None
         async for message in client.iter_messages(
             chat_id, limit=limit, add_offset=offset, max_id=before_message_id or 0,
         ):
+            scanned += 1
+            if scanned == limit:
+                next_before = message.id
+            if (getattr(message, "is_channel", False) and getattr(message, "is_group", False)
+                    and await self.is_discussion(message, chat_id)):
+                continue
             sender: Any = getattr(message, "sender", None)
             if sender is None:
                 try:
@@ -215,7 +282,6 @@ class TelegramAccount:
                 "is_forwarded": getattr(message, "fwd_from", None) is not None,
             })
         # Telegram returns newest first. Present dialogue in reading order.
-        next_before: int | None = messages[-1]["message_id"] if len(messages) == limit else None
         messages.reverse()
         return {
             "chat_id": chat_id, "offset": offset, "requested_limit": limit,

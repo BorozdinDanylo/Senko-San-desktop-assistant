@@ -15,7 +15,7 @@ class TelegramNotifications:
     async def invalidate(self, update: Any) -> None:
         self.expires = 0
 
-    async def allows(self, event: Any) -> bool:
+    async def delay(self, event: Any) -> int | None:
         if monotonic() >= self.expires:
             self.settings.clear()
             self.folders = None
@@ -40,8 +40,8 @@ class TelegramNotifications:
                 self.settings[category] = settings.mute_until
             until = self.settings[category]
 
-        if until is None or until <= datetime.now(timezone.utc):
-            return True
+        muted: bool = until is not None and until > datetime.now(timezone.utc)
+        priority: int = 0 if category == "broadcasts" else 60
 
         if self.folders is None:
             result: Any = await self.client(functions.messages.GetDialogFiltersRequest())
@@ -55,8 +55,8 @@ class TelegramNotifications:
             if any(utils.get_peer_id(item) == chat_id for item in getattr(folder, "exclude_peers", [])):
                 continue
             if any(utils.get_peer_id(item) == chat_id for item in folder.pinned_peers + folder.include_peers):
-                return True
-            if not isinstance(folder, types.DialogFilter) or folder.exclude_muted:
+                return priority
+            if not isinstance(folder, types.DialogFilter) or (muted and folder.exclude_muted):
                 continue
 
             kind: str = category
@@ -73,5 +73,5 @@ class TelegramNotifications:
                     continue
                 if folder.exclude_read and not (dialog.unread_count or dialog.unread_mark):
                     continue
-            return True
-        return False
+            return priority
+        return None if muted or category == "broadcasts" else 300

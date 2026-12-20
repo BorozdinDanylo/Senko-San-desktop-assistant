@@ -68,6 +68,7 @@ class TelegramMediaTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
+        self.enterContext(patch.dict("os.environ", SENKO_USAGE_DB=self.directory.name + "/usage.db"))
         config: TelegramConfig = TelegramConfig(
             bot_token="999:test-secret", owner_id=42, api_id=123, api_hash="test-hash",
             account_enabled=True, directory=Path(self.directory.name),
@@ -81,7 +82,7 @@ class TelegramMediaTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_received_account_photo_is_metadata_only(self) -> None:
         message: Any = SimpleNamespace(
-            id=9, raw_text="Caption", photo=True, media=True,
+            id=9, date=Mock(), raw_text="Caption", photo=True, media=True,
             file=SimpleNamespace(size=1234, width=640, height=480, mime_type="image/jpeg"),
         )
         event: Any = SimpleNamespace(
@@ -89,6 +90,7 @@ class TelegramMediaTests(unittest.IsolatedAsyncioTestCase):
             chat=None, sender=SimpleNamespace(first_name="Alice"), message=message,
             get_chat=AsyncMock(return_value=SimpleNamespace(first_name="Alice")),
         )
+        message.date.isoformat.return_value = "2026-01-01T00:00:00Z"
         self.service.account.image = AsyncMock()
         await self.service.account.receive(event)
         payload: dict[str, Any] = self.service.inbox.pending()[0][2]
@@ -243,6 +245,7 @@ class TelegramMediaTests(unittest.IsolatedAsyncioTestCase):
         async def stream() -> Any:
             yield SimpleNamespace(type="response.output_item.done", item=item)
             yield SimpleNamespace(type="response.output_item.done", item=call)
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(usage=None))
         sent: list[str] = []
         async def execute(tool_call: ResponseFunctionToolCall) -> dict[str, str]:
             sent.append(render_links(json.loads(tool_call.arguments)["text"]))

@@ -40,7 +40,7 @@ class DbusPolicyTests(unittest.TestCase):
                 self.assertEqual(destination.stat().st_mode & 0o777, 0o700)
                 for name in ("bus.conf", "core.env"):
                     self.assertEqual((destination / name).stat().st_mode & 0o777, 0o600)
-                self.assertEqual((destination / "core.env").read_text(), "SENKO_DESKTOP_UID=1000\n")
+                self.assertEqual((destination / "core.env").read_text(), "SENKO_SOCKET_PATH=/run/senko/senko.sock\n")
                 previous: bytes = (destination / "bus.conf").read_bytes()
                 with self.assertRaises(FileExistsError):
                     generate(destination, "core", ["desktop"], Path("/run/senko/senko.sock"))

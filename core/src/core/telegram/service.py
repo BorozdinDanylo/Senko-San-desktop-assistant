@@ -1,10 +1,11 @@
 import asyncio
 from core import meter
+from core.routing import enabled
 from core.components.mode import ModeState
 from core.components.queues import Queues
 from core.telegram.triage import Delivery
 from senko_protocol.enum import RuntimeMode
-from time import monotonic
+from time import monotonic, time
 from contextlib import AsyncExitStack
 from functools import partial
 import json
@@ -19,6 +20,9 @@ from core.telegram.inbox import TelegramInbox
 
 
 logger: logging.Logger = logging.getLogger(__name__)
+
+
+type Batch = list[tuple[int, dict[str, Any]]]
 
 
 class TelegramService:
@@ -41,47 +45,107 @@ class TelegramService:
         meter.mark("stt", started)
         return result
 
+    async def dispatch(self, batch: Batch) -> None:
+        # Metadata fetches can complete out of order. A notice already claimed
+        # before a restart must neither repeat nor start another message's timer.
+        batch = sorted(batch, key=lambda entry: (entry[1]["received_at"], entry[1]["message_id"]))
+        claimed: set[int] = {key for key, row in batch if self.inbox.outcome(row, "notice") is not None}
+        if claimed:
+            self.inbox.acknowledge_batch(list(claimed), 1)
+            batch = [(key, row) for key, row in batch if key not in claimed]
+        if not batch:
+            return
+        first: dict[str, Any] = batch[0][1]
+        if first["chat_type"] != "channel":
+            if time() < first["received_at"] + first["delay"] or not self.account.ready:
+                return
+            try:
+                boundary: int = await self.account.read_boundary(first["chat_id"])
+            except Exception as error:
+                logger.warning("Telegram read boundary unavailable (%s)", type(error).__name__)
+                return
+            self.inbox.acknowledge_batch([key for key, row in batch if row["message_id"] <= boundary], 1)
+            # One deadline per chat. If the owner read the oldest message,
+            # restart from the oldest remaining unread receipt. Include all
+            # later unread messages in that same assessment, even recent ones.
+            batch = [(key, row) for key, row in batch if row["message_id"] > boundary]
+            if not batch or time() < batch[0][1]["received_at"] + batch[0][1]["delay"]:
+                return
+
+        ids: list[int] = [key for key, _ in batch]
+        payload: dict[str, Any] = dict(batch[0][1], messages=[row for _, row in batch])
+        trace: meter.Trace = meter.Trace("account", f"telegram-account-{ids[0]}")
+        self.inbox.queued.update(ids)
+        Queues.account.put_nowait(Delivery(payload, trace, partial(self.inbox.acknowledge_batch, ids)))
+        if ModeState.mode == RuntimeMode.SLEEP:
+            ModeState.account_wake = True
+        ModeState.wake_for_event()
+
     async def deliver(self) -> None:
-        while True:
-            for event_id, source, payload in self.inbox.pending():
-                # Recheck persisted input against the current configuration.
-                if source == "bot" and (
-                    not self.config.bot_enabled or not self.bot.authorized(payload)
-                    or payload.get("_bot_id") != self.bot.identity
-                ):
-                    continue
-                if source == "account" and (
-                    not self.config.account_enabled
-                    or payload.get("owner_id") != self.config.owner_id
-                    or not self.account.eligible(payload["chat_id"], payload.get("sender_id"))
-                    or payload.get("received_day", meter.today().isoformat()) != meter.today().isoformat()
-                    or not meter.allowed("account", 256)
-                ):
-                    self.inbox.acknowledge(event_id)
-                    continue
-                trace: meter.Trace = meter.Trace(source, f"telegram-{source}-{event_id}")
-                if source == "account":
-                    self.inbox.queued.add(event_id)
-                    Queues.account.put_nowait(Delivery(payload, trace, partial(self.inbox.acknowledge, event_id)))
-                    if ModeState.mode == RuntimeMode.SLEEP:
-                        ModeState.account_wake = True
-                    ModeState.wake_for_event()
-                    continue
-                if source != "bot":
-                    continue
-                meter.current.set(trace)
-                try:
-                    text: str = await self.format_message(source, payload)
-                except Exception as error:
-                    self.failures[event_id] = self.failures.get(event_id, 0) + 1
-                    logger.warning("Cannot decode Telegram input %s (%s)", event_id, type(error).__name__)
-                    if self.failures[event_id] < 3:
+        checking: set[int] = set()
+
+        async def check(chat: int, batch: Batch) -> None:
+            try:
+                await self.dispatch(batch)
+            finally:
+                checking.discard(chat)
+
+        async with asyncio.TaskGroup() as tasks:
+            while True:
+                batches: dict[int, Batch] = {}
+                budget: bool | None = None
+                for event_id, source, payload in self.inbox.pending():
+                    # Recheck persisted input against the current configuration.
+                    if source == "bot" and (
+                        not self.config.bot_enabled or not self.bot.authorized(payload)
+                        or payload.get("_bot_id") != self.bot.identity
+                    ):
                         continue
-                    text = self.format_metadata(source, payload) + "\n[Message decoding failed; ask the owner to resend as text.]"
-                self.inbox.queued.add(event_id)
-                trace.queued = monotonic()
-                submit_incoming(IncomingMessage(text=text, trace=trace, acknowledge=partial(self.inbox.acknowledge, event_id)))
-            await asyncio.sleep(1)
+                    if source == "account" and budget is None:
+                        budget = enabled() or meter.allowed("account", 256)
+                    if source == "account" and (
+                        not self.config.account_enabled
+                        or payload.get("owner_id") != self.config.owner_id
+                        or not self.account.eligible(payload["chat_id"], payload.get("sender_id"))
+                        or "received_at" not in payload
+                        or (payload.get("chat_type") == "channel" and payload.get("delay") != 0)
+                        or not budget
+                    ):
+                        self.inbox.acknowledge(event_id)
+                        continue
+                    if source == "account":
+                        if payload["chat_type"] == "channel":
+                            await self.dispatch([(event_id, payload)])
+                        else:
+                            batches.setdefault(payload["chat_id"], []).append((event_id, payload))
+                        continue
+                    if source != "bot":
+                        continue
+                    trace: meter.Trace = meter.Trace(source, f"telegram-{source}-{event_id}")
+                    meter.current.set(trace)
+                    try:
+                        text: str = await self.format_message(source, payload)
+                    except Exception as error:
+                        self.failures[event_id] = self.failures.get(event_id, 0) + 1
+                        logger.warning("Cannot decode Telegram input %s (%s)", event_id, type(error).__name__)
+                        if self.failures[event_id] < 3:
+                            continue
+                        text = self.format_metadata(source, payload) + "\n[Message decoding failed; ask the owner to resend as text.]"
+                    self.inbox.queued.add(event_id)
+                    trace.queued = monotonic()
+                    submit_incoming(IncomingMessage(
+                        text=text, trace=trace, acknowledge=partial(self.inbox.acknowledge, event_id),
+                        owner_text=text.partition("\nMessage content:\n")[2],
+                        media=bool(payload.get("photo") or payload.get("sticker")),
+                    ))
+                chat: int
+                batch: Batch
+                for chat, batch in batches.items():
+                    first: dict[str, Any] = min(batch, key=lambda entry: entry[1]["received_at"])[1]
+                    if chat not in checking and time() >= first["received_at"] + first["delay"]:
+                        checking.add(chat)
+                        tasks.create_task(check(chat, batch))
+                await asyncio.sleep(1)
 
     def format_metadata(self, source: str, payload: dict[str, Any]) -> str:
         metadata: dict[str, Any]

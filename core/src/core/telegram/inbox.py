@@ -15,6 +15,11 @@ class TelegramInbox:
                 payload TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(source, event_key)
             );
+            CREATE INDEX IF NOT EXISTS pending_events ON inbox(id) WHERE accepted=0;
+            CREATE TABLE IF NOT EXISTS actions (
+                source TEXT, owner INTEGER, chat INTEGER, message INTEGER, kind TEXT, result TEXT,
+                PRIMARY KEY(source,owner,chat,message,kind)
+            );
             CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
         """)
         self.queued: set[int] = set()
@@ -59,5 +64,50 @@ class TelegramInbox:
             self.db.execute("UPDATE inbox SET accepted=? WHERE id=?", (status, event_id))
         self.queued.discard(event_id)
 
+    def acknowledge_batch(self, ids: list[int], status: int) -> None:
+        with self.db:
+            self.db.executemany("UPDATE inbox SET accepted=? WHERE id=?", [(status, key) for key in ids])
+        self.queued.difference_update(ids)
+
+    def mark_viewed(self, owner: int, chat: int, boundary: int) -> None:
+        with self.db:
+            self.db.execute("""
+                UPDATE inbox SET accepted=1 WHERE source='account' AND accepted=0
+                AND json_extract(payload,'$.owner_id')=? AND json_extract(payload,'$.chat_id')=?
+                AND json_extract(payload,'$.chat_type')!='channel' AND json_extract(payload,'$.message_id')<=?
+            """, (owner, chat, boundary))
+
     def close(self) -> None:
         self.db.close()
+
+    def claim(self, rows: list[dict[str, Any]], kind: str) -> bool:
+        """Reserve before sending. Ambiguous outcomes require reconciliation, never blind replay."""
+        if not rows:
+            return False
+        try:
+            with self.db:
+                self.db.executemany(
+                    "INSERT INTO actions VALUES('account',?,?,?,?,NULL)",
+                    [(row["owner_id"], row["chat_id"], row["message_id"], kind) for row in rows],
+                )
+        except sqlite3.IntegrityError:
+            # Roll the whole batch back. A collision must not reserve the
+            # remaining fresh messages for a delivery that will never happen.
+            return False
+        return True
+
+    def confirm(self, rows: list[dict[str, Any]], kind: str, result: object) -> None:
+        with self.db:
+            self.db.executemany(
+                "UPDATE actions SET result=? WHERE source='account' AND owner=? AND chat=? AND message=? AND kind=?",
+                [(str(result), row["owner_id"], row["chat_id"], row["message_id"], kind) for row in rows])
+
+    def account_row(self, key: str) -> dict[str, Any] | None:
+        row: tuple[str] | None = self.db.execute(
+            "SELECT payload FROM inbox WHERE source='account' AND event_key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def outcome(self, row: dict[str, Any], kind: str) -> tuple[str | None] | None:
+        return self.db.execute(
+            "SELECT result FROM actions WHERE source='account' AND owner=? AND chat=? AND message=? AND kind=?",
+            (row["owner_id"], row["chat_id"], row["message_id"], kind)).fetchone()
