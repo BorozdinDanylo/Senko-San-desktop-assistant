@@ -25,7 +25,53 @@ The preview checks prerequisites without writing files, reading credentials,
 changing accounts or stopping services. Use sudo for a complete preview if
 existing directories are not readable by your desktop account.
 
-For an upgrade from 0.5.0 through 0.5.2, run these commands from the 0.5.3 checkout. Normal
+## Upgrading an existing installation
+
+Run from the extracted 0.6.0.dev0 directory or the updated develop checkout.
+Use the protected settings already installed in `/etc/senka/core.env` and set
+Berlin time explicitly with the following command.
+
+```bash
+sudo python3 -m deployment.install --apply --keep-credentials --timezone Europe/Berlin
+```
+
+This preserves the current routing mode, voice provider and disabled Telegram
+accounts. Omit `--keep-credentials` for interactive credential setup. The owner
+timezone setting leaves existing calendar entries in their original timezones.
+
+To enable Qwen with local read access, use the following command instead.
+
+```bash
+sudo python3 -m deployment.install --apply --keep-credentials --timezone Europe/Berlin --hybrid --local-tools read
+```
+
+Use `--local-tools write` for owner-requested changes including timers, notes
+and tasks. The local model has no unrestricted shell. The installer leaves
+existing tool permissions intact when the flag is omitted. New hybrid setups
+use read access and keep local automatic Telegram sending, task delegation
+from Telegram and Codex editing disabled.
+
+The hybrid option requires CUDA, `/usr/lib/ollama/llama-server` and a readable
+`/opt/senko-models/Qwen3.5-9B-Q4_K_M.gguf`. Supply alternate absolute paths in
+`/etc/senka/qwen.env` using SENKO_SERVER and SENKO_GGUF. The installer checks
+existing Senka access before shutting down Core. It creates a private random
+key at `/etc/senka-qwen/qwen.key` on first use and reuses it on upgrade.
+The server binds to loopback on port 18089 by default. Its startup waits for
+the health endpoint before the installer starts Core.
+
+If the server fails, restore API routing and disable the local server with
+
+```bash
+sudo python3 -m deployment.install --apply --keep-credentials --api-only
+```
+
+This retains the model, key and data. Check `systemctl status senka-core.service`,
+`systemctl --user status senka-client.service` and, for hybrid mode,
+`systemctl status senka-qwen.service`.
+
+## Credentials and models
+
+For upgrades from 0.5.x, use the new installer throughout. Normal
 `--apply` installs the local-memory extra, prepares missing models, updates bundled
 skills and starts the services only after preparation succeeds. Model downloads may
 be large; valid models already available to `Senka` are reused.
