@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,16 @@ RUNTIME_KEYS: tuple[str, ...] = (
     'SENKO_USAGE_DB', 'SENKO_CACHE_PAUSE', 'SENKO_MEMORY_DEVICE', 'SENKO_MEMORY_TIMEOUT', 'SENKO_MEMORY_PYTHON',
 )
 SYSTEM_UNITS: tuple[str, ...] = ('senko-bus.service', 'senka-core.service')
+QWEN_UNIT: str = 'senka-qwen.service'
+QWEN_ENV: str = '/etc/senka/qwen.env'
+QWEN_KEY: str = '/etc/senka-qwen/qwen.key'
+QWEN_DEFAULTS: dict[str, str] = {
+    'SENKO_SERVER': '/usr/lib/ollama/llama-server',
+    'SENKO_GGUF': '/opt/senko-models/Qwen3.5-9B-Q4_K_M.gguf',
+    'SENKO_PORT': '18089', 'SENKO_ALIAS': 'senka', 'SENKO_CONTEXT': '4096',
+    'SENKO_LOCAL_TOOLS': 'read', 'SENKO_KEY_FILE': QWEN_KEY,
+    'SENKO_ACCOUNT_SEND': '0', 'SENKO_ACCOUNT_TASKS': '0', 'SENKO_CODEX_EDIT': '0',
+}
 CLIENT_UNIT: str = 'senka-client.service'
 
 
@@ -191,6 +202,12 @@ def required_keys(values: dict[str, str]) -> tuple[str, ...]:
 
 def credential_text(values: dict[str, str]) -> str:
     telegram_account_configured(values)
+    if any(not values.get(key, '').strip() for key in required_keys(values)):
+        raise ValueError('Required Core credentials are missing; values hidden')
+    return environment_text(values)
+
+
+def environment_text(values: dict[str, str]) -> str:
     lines: list[str] = []
     for key, value in values.items():
         if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key):
@@ -199,8 +216,6 @@ def credential_text(values: dict[str, str]) -> str:
             raise ValueError(f'{key} must be a single-line value')
         escaped: str = value.replace('\\', '\\\\').replace('"', '\\"')
         lines.append(f'{key}="{escaped}"\n')
-    if any(not values.get(key, '').strip() for key in required_keys(values)):
-        raise ValueError('Required Core credentials are missing; values hidden')
     return ''.join(lines)
 
 
@@ -282,7 +297,8 @@ def preflight(desktop_user: str, layout: Layout) -> None:
                     raise ValueError(f'Refusing redirected application path: {entry}')
     for path in (layout.path('/etc/senka/core.env'), layout.path('/etc/senko-bus/bus.conf'),
                  layout.path('/etc/senko-bus/core.env'),
-                 *[layout.path(f'/etc/systemd/system/{unit}') for unit in SYSTEM_UNITS],
+                 layout.path(QWEN_ENV),
+                 *[layout.path(f'/etc/systemd/system/{unit}') for unit in (*SYSTEM_UNITS, QWEN_UNIT)],
                  layout.path(f'/etc/systemd/user/{CLIENT_UNIT}')):
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f'Refusing redirected configuration: {path}')
@@ -352,7 +368,7 @@ def write_config(path: Path, content: str, gid: int, backup: Path) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.chown(temporary, 0, gid)
-        mode: int = 0o600 if path.parent.name == 'senka' else 0o640 if path.parent.name == 'senko-bus' else 0o644
+        mode: int = 0o600 if path.parent.name == 'senka' else 0o640 if path.parent.name in {'senko-bus', 'senka-qwen'} else 0o644
         temporary.chmod(mode)
         temporary.replace(path)
     finally:
@@ -374,7 +390,8 @@ def desktop_uids(layout: Layout, desktop_uid: int) -> list[int]:
 
 def configure_telegram(layout: Layout, core: pwd.struct_passwd) -> None:
     values: dict[str, str] = environment_values(layout.path('/etc/senka/core.env'))
-    if not telegram_account_configured(values):
+    enabled: bool = values.get('TELEGRAM_ACCOUNT_ENABLED', 'true').strip().lower() in {'1', 'true', 'yes'}
+    if not telegram_account_configured(values) or not enabled:
         return
     home: Path = layout.path('/home/Senka')
     configured: str = values.get('TELEGRAM_STATE_DIR', '').strip()
@@ -435,10 +452,62 @@ def prepare_assets(layout: Layout, core: pwd.struct_passwd, values: dict[str, st
         print(f'Bundled skills updated; replaced files backed up in {backups}')
 
 
-def install(desktop_user: str, credentials: str, layout: Layout, *, offline: bool = False) -> None:
+def qwen_settings(layout: Layout, hybrid: bool | None, tools: str | None) -> dict[str, str]:
+    existing: dict[str, str] = environment_values(layout.path(QWEN_ENV))
+    if hybrid is False:
+        return {**existing, 'SENKO_HYBRID': '0'}
+    if hybrid is None and existing.get('SENKO_HYBRID') != '1':
+        return existing
+    settings: dict[str, str] = {**QWEN_DEFAULTS, **existing, 'SENKO_HYBRID': '1'}
+    if tools is not None:
+        settings['SENKO_LOCAL_TOOLS'] = tools
+    if settings['SENKO_LOCAL_TOOLS'] not in {'none', 'read', 'write'}:
+        raise ValueError('Invalid SENKO_LOCAL_TOOLS')
+    port: str = settings['SENKO_PORT']
+    context: str = settings['SENKO_CONTEXT']
+    if not port.isdecimal() or not context.isdecimal() or not 1 <= int(port) <= 65535 or int(context) < 2048:
+        raise ValueError('Check SENKO_PORT and SENKO_CONTEXT')
+    field: str
+    for field in ('SENKO_GGUF', 'SENKO_SERVER', 'SENKO_KEY_FILE'):
+        if not Path(settings[field]).is_absolute():
+            raise ValueError(f'{field} must be an absolute path')
+    key: Path = layout.path(settings['SENKO_KEY_FILE'])
+    safe_directory(key.parent)
+    if key.is_symlink() or (key.exists() and (not key.is_file() or key.stat().st_mode & 0o037 or not key.stat().st_size)):
+        raise ValueError('Expected a private nonempty Qwen key')
+    if not key.exists() and settings['SENKO_KEY_FILE'] != QWEN_KEY:
+        raise ValueError('Missing custom Qwen key')
+    for field in ('SENKO_SERVER', 'SENKO_GGUF'):
+        asset: Path = layout.path(settings[field])
+        if not asset.is_file() or not asset.stat().st_size or (field == 'SENKO_SERVER' and not os.access(asset, os.X_OK)):
+            raise ValueError(f'Check {field} before enabling Qwen')
+    return settings
+
+
+def check_qwen_access(layout: Layout, qwen: dict[str, str]) -> None:
+    field: str
+    for field in ('SENKO_SERVER', 'SENKO_GGUF', 'SENKO_KEY_FILE'):
+        asset: Path = layout.path(qwen[field])
+        if field == 'SENKO_KEY_FILE' and not asset.exists():
+            continue
+        run(['runuser', '-u', 'Senka', '--', 'test', '-x' if field == 'SENKO_SERVER' else '-r', str(asset)])
+
+
+def install(desktop_user: str, credentials: str, layout: Layout, *, offline: bool = False,
+            hybrid: bool | None = None, tools: str | None = None) -> None:
     values: dict[str, str] = runtime_settings(parse_environment(credentials))
     credentials = credential_text(values)
     preflight(desktop_user, layout)
+    qwen: dict[str, str] = qwen_settings(layout, hybrid, tools)
+    enabled: bool = qwen.get('SENKO_HYBRID') == '1'
+    check_after_creation: bool = False
+    if enabled:
+        try:
+            pwd.getpwnam('Senka')
+        except KeyError:
+            check_after_creation = True
+        else:
+            check_qwen_access(layout, qwen)
     desktop: pwd.struct_passwd = pwd.getpwnam(desktop_user)
     uids: list[int] = desktop_uids(layout, desktop.pw_uid)
     launcher: Path = Path(desktop.pw_dir) / '.local/bin/senko'
@@ -450,6 +519,8 @@ def install(desktop_user: str, credentials: str, layout: Layout, *, offline: boo
     for unit in reversed(SYSTEM_UNITS):
         if layout.path(f'/etc/systemd/system/{unit}').exists():
             run(['systemctl', 'stop', unit])
+    if (enabled or hybrid is False) and layout.path(f'/etc/systemd/system/{QWEN_UNIT}').exists():
+        run(['systemctl', 'stop', QWEN_UNIT])
     layout.target.mkdir(mode=0o755, parents=True, exist_ok=True)
     stamp: str = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     backup: Path = layout.path('/var/backups/senko') / stamp
@@ -490,6 +561,8 @@ def install(desktop_user: str, credentials: str, layout: Layout, *, offline: boo
             run(['useradd', '--system', *arguments, '--shell', '/usr/sbin/nologin', name])
     for user in ('Senka', desktop_user):
         run(['usermod', '-aG', 'senko-ipc', user])
+    if check_after_creation:
+        check_qwen_access(layout, qwen)
     environment: dict[str, str] = {**os.environ, 'UV_PYTHON_INSTALL_DIR': str(layout.target / 'python')}
     sync: list[str] = ['uv', 'sync', '--locked', '--all-packages', '--extra', 'memory', '--python', '3.14']
     if offline:
@@ -517,12 +590,21 @@ def install(desktop_user: str, credentials: str, layout: Layout, *, offline: boo
     write_config(layout.path('/etc/senko-bus/core.env'),
                  'SENKO_SOCKET_PATH=/run/senko/senko.sock\n', core.pw_gid, backup)
     write_config(layout.path('/etc/senka/core.env'), credentials, 0, backup)
+    if enabled and qwen['SENKO_KEY_FILE'] == QWEN_KEY:
+        key: Path = layout.path(QWEN_KEY)
+        key.parent.mkdir(mode=0o750, exist_ok=True)
+        os.chown(key.parent, 0, core.pw_gid)
+        key.parent.chmod(0o750)
+        if not key.exists():
+            write_config(key, secrets.token_hex(32) + '\n', core.pw_gid, backup)
+    if hybrid is not None or (enabled and qwen != environment_values(layout.path(QWEN_ENV))):
+        write_config(layout.path(QWEN_ENV), environment_text(qwen), 0, backup)
     configure_telegram(layout, core)
     for directory in ('/etc/systemd/system', '/etc/systemd/user'):
         layout.path(directory).mkdir(parents=True, exist_ok=True)
-    for unit in (*SYSTEM_UNITS, 'senka-qwen.service'):
+    for unit in (*SYSTEM_UNITS, QWEN_UNIT):
         content: str = (layout.target / 'deployment' / unit).read_text()
-        if unit in ('senka-core.service', 'senka-qwen.service'):
+        if unit in ('senka-core.service', QWEN_UNIT):
             content = content.replace('Group=senka\n', f'Group={grp.getgrgid(core.pw_gid).gr_name}\n')
         write_config(layout.path(f'/etc/systemd/system/{unit}'), content, 0, backup)
     write_config(layout.path(f'/etc/systemd/user/{CLIENT_UNIT}'),
@@ -532,8 +614,13 @@ def install(desktop_user: str, credentials: str, layout: Layout, *, offline: boo
     wants: Path = Path(desktop.pw_dir) / '.config/systemd/user/default.target.wants'
     owned_directory(wants, desktop.pw_uid, desktop.pw_gid)
     replace_link(wants / CLIENT_UNIT, layout.path(f'/etc/systemd/user/{CLIENT_UNIT}'), desktop.pw_uid, desktop.pw_gid)
-    run(['systemd-analyze', 'verify', *[str(layout.path(f'/etc/systemd/system/{unit}')) for unit in SYSTEM_UNITS]])
+    run(['systemd-analyze', 'verify', *[str(layout.path(f'/etc/systemd/system/{unit}')) for unit in (*SYSTEM_UNITS, QWEN_UNIT)]])
     run(['systemctl', 'daemon-reload'])
+    if enabled:
+        print('Starting Qwen. If startup fails, rerun with --api-only to restore API routing.')
+        run(['systemctl', 'enable', '--now', QWEN_UNIT])
+    elif hybrid is False:
+        run(['systemctl', 'disable', '--now', QWEN_UNIT])
     run(['systemctl', 'enable', '--now', *SYSTEM_UNITS])
     # enable --now does not restart an already running service after unit updates.
     run(['systemctl', 'restart', 'senka-core.service'])
@@ -552,18 +639,35 @@ def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--desktop-user', default=os.environ.get('SUDO_USER'))
     parser.add_argument('--apply', action='store_true', help='Install/update and start services; otherwise preview')
+    parser.add_argument('--keep-credentials', action='store_true', help='Upgrade using only the installed core.env')
+    parser.add_argument('--timezone', help='Set the owner timezone, e.g. Europe/Berlin')
+    mode: argparse._MutuallyExclusiveGroup = parser.add_mutually_exclusive_group()
+    mode.add_argument('--hybrid', dest='hybrid', action='store_true', default=None, help='Enable local Qwen routing')
+    mode.add_argument('--api-only', dest='hybrid', action='store_false', help='Disable local Qwen routing')
+    parser.add_argument('--local-tools', choices=('none', 'read', 'write'), help='Local capabilities with --hybrid')
     parser.add_argument('--offline', action='store_true', help='Use cached Python/dependencies/models only; Telegram authorization and started services still use network')
     args: argparse.Namespace = parser.parse_args()
+    if args.local_tools and not args.hybrid:
+        parser.error('--local-tools requires --hybrid')
     if not args.desktop_user:
         parser.error('Pass --desktop-user YOUR_LOGIN (or run through sudo)')
     layout: Layout = Layout()
     try:
         preflight(args.desktop_user, layout)
+        if args.timezone is not None:
+            ZoneInfo(args.timezone)
+            print(f'Owner timezone: {args.timezone}')
         print(f'Install/update {layout.target}; Core user Senka; desktop {args.desktop_user}.')
         print('Preserve memory, reuse accounts, sync dependencies, replace configuration with backups.')
         print('Install local-memory dependencies; validate/reuse speech and embedding models as Senka.')
         print('Missing models are downloaded on apply unless --offline; bundled skill replacements are backed up.')
         print('Link ~/.local/bin/senko; enable/start the bus, Core and desktop client.')
+        if args.hybrid:
+            print('Enable Qwen on loopback with a private key. New setups default to read-only local tools.')
+        elif args.hybrid is False:
+            print('Disable Qwen and use API routing.')
+        else:
+            print('Preserve the installed routing mode. New setups use API routing.')
         if not args.apply:
             print('Preview only. To install, rerun with sudo and --apply.')
             return
@@ -571,10 +675,14 @@ def main() -> None:
             raise ValueError('--apply requires sudo')
         if not sys.stdin.isatty():
             raise ValueError('Run --apply in an interactive terminal to enter credentials privately')
-        credentials: str = collect_credentials(layout)
+        credentials: str = (credential_text(environment_values(layout.path('/etc/senka/core.env')))
+                            if args.keep_credentials else collect_credentials(layout))
+        if args.timezone is not None:
+            credentials = credential_text({**parse_environment(credentials), 'SENKO_TIMEZONE': args.timezone})
         previous_umask: int = os.umask(0o022)
         try:
-            install(args.desktop_user, credentials, layout, offline=args.offline)
+            install(args.desktop_user, credentials, layout, offline=args.offline,
+                    hybrid=args.hybrid, tools=args.local_tools)
         finally:
             os.umask(previous_umask)
     except (OSError, KeyError, ValueError, ET.ParseError, subprocess.CalledProcessError) as error:

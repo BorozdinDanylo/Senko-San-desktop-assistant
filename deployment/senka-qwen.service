@@ -10,6 +10,8 @@ EnvironmentFile=/etc/senka/qwen.env
 Environment=LD_LIBRARY_PATH=/usr/lib/ollama
 Environment=GGML_BACKEND_PATH=/usr/lib/ollama/cuda_v13/libggml-cuda.so
 ExecStart=/opt/senko/.venv/bin/python /opt/senko/deployment/qwen.py
+ExecStartPost=/opt/senko/.venv/bin/python /opt/senko/deployment/qwen.py --wait-ready
+TimeoutStartSec=100
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=yes

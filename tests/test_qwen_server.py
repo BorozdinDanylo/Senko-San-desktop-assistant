@@ -2,10 +2,22 @@
 import socket
 import unittest
 
-from deployment.qwen import check_port
+from unittest.mock import Mock, patch
+from deployment.qwen import check_port, wait_ready
 
 
 class QwenServerTests(unittest.TestCase):
+    def test_wait_for_weights_before_starting_core(self) -> None:
+        with patch("deployment.qwen.HTTPConnection") as factory, patch("deployment.qwen.sleep"):
+            connection: Mock = factory.return_value
+            connection.getresponse.side_effect = [ConnectionRefusedError(), Mock(status=503), Mock(status=200)]
+            wait_ready(18089)
+            factory.assert_called_with("127.0.0.1", 18089, timeout=2)
+            connection.request.assert_called_with("GET", "/health")
+            self.assertEqual(connection.close.call_count, 3)
+            with self.assertRaises(TimeoutError):
+                wait_ready(18089, timeout=0)
+
     def test_quick_restart_accepts_closed_connections_but_rejects_live_listener(self) -> None:
         with socket.create_server(("127.0.0.1", 0)) as listener:
             listener.settimeout(2)

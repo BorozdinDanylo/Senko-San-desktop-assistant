@@ -1,6 +1,6 @@
 [project]
 name = "senko-protocol"
-version = "0.5.3"
+version = "0.6.0.dev0"
 description = "Shared Senko D-Bus contracts and lifecycle utilities"
 readme = "README.md"
 authors = [

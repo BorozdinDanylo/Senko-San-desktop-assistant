@@ -4,7 +4,11 @@ A voice-driven desktop companion inspired by Senko-san, with Ukrainian speech
 recognition, spoken replies, persistent conversation history, and background
 coding tasks through Codex.
 
-**Version 0.5.3 · Experimental · Linux · Python 3.14+**
+**Version 0.6.0.dev0 · Development build · Linux · Python 3.14+**
+
+This build includes optional local Qwen routing, shorter prompts, Berlin time by
+default, per-chat unread Telegram batches, terminal restart and interrupted tool
+recovery. See the [upgrade options](deployment/INSTALL.md#upgrading-an-existing-installation).
 
 See [0.5.3 release notes](docs/release-0.5.3.md),
 [0.5.2 release notes](docs/release-0.5.2.md),
