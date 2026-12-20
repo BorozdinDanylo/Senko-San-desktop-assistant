@@ -27,7 +27,7 @@ existing directories are not readable by your desktop account.
 
 ## Upgrading an existing installation
 
-Run from the extracted 0.6.0 directory or the v0.6.0 checkout.
+Run from the extracted 0.6.1 directory or the v0.6.1 checkout.
 Use the protected settings already installed in `/etc/senka/core.env` and set
 Berlin time explicitly with the following command.
 
