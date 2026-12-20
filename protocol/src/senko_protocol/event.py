@@ -14,9 +14,7 @@ class AsyncEvent[**P]:
     def unsubscribe(self, func: Callable[P, Awaitable[None]]):
         self._handles.remove(func)
 
-    async def emit(self, *args: P.args, **kwargs: P.kwargs):
-        print(self._handles)
-
+    async def emit(self, *args: P.args, **kwargs: P.kwargs) -> None:
         coroutines: list[Awaitable[None]] = [
             handles(*args, **kwargs)
             for handles in self._handles
