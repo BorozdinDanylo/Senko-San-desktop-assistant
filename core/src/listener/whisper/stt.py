@@ -1,4 +1,5 @@
 """Microphone queue adapter for the shared native speech subprocess."""
+
 import asyncio
 from contextlib import nullcontext
 import logging
@@ -16,7 +17,9 @@ class SpeechToText:
     qwen: Qwen | None = None
 
     async def transcribe(self, audio: AudioArray) -> str:
-        return await SpeechService.shared().transcribe(audio.astype("<f4", copy=False).tobytes(), encoded=False)
+        return await SpeechService.shared().transcribe(
+            audio.astype("<f4", copy=False).tobytes(), encoded=False
+        )
 
     async def worker(self) -> None:
         while True:
@@ -37,8 +40,10 @@ class SpeechToText:
                         await Queues.text_analiz.put(meter.Input(text, trace))
                     else:
                         await Events.on_voice_phase.emit("", "idle")
-            except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError):
-                logging.getLogger(__name__).warning("Microphone speech recognition unavailable; check local model configuration")
+            except OSError, ValueError, TimeoutError, asyncio.IncompleteReadError:
+                logging.getLogger(__name__).warning(
+                    "Microphone speech recognition unavailable; check local model configuration"
+                )
                 await Events.on_voice_phase.emit("", "idle")
             finally:
                 Queues.audio_queue.task_done()

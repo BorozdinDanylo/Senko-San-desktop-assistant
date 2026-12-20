@@ -1,4 +1,5 @@
 """Run in the VoiceStudio RVC Python environment with rvc-five/deps on PYTHONPATH."""
+
 from pathlib import Path
 import sys
 from time import perf_counter
@@ -18,7 +19,7 @@ def compare() -> None:
     optimized: float = 0
     for size in (2048, 24000, 96000):
         values: np.ndarray
-        for values in (rng.random(size)**2, np.zeros(size), np.eye(1, size)[0]):
+        for values in (rng.random(size) ** 2, np.zeros(size), np.eye(1, size)[0]):
             for sigma in (72, 120, 312, 600):
                 start: float = perf_counter()
                 reference: np.ndarray = gaussian_filter1d(values, sigma)

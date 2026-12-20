@@ -23,7 +23,9 @@ from tools.time import TimeTool
 class SchedulerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
-        self.enterContext(patch.dict("os.environ", SENKO_USAGE_DB=self.directory.name + "/usage.db"))
+        self.enterContext(
+            patch.dict("os.environ", SENKO_USAGE_DB=self.directory.name + "/usage.db")
+        )
         self.path: Path = Path(self.directory.name) / "scheduler.db"
         self.scheduler: Scheduler = Scheduler(self.path)
 
@@ -32,14 +34,22 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.directory.cleanup()
 
     def pending_count(self) -> int:
-        return self.scheduler.db.execute("SELECT COUNT(*) FROM schedule_events WHERE accepted=0").fetchone()[0]
+        return self.scheduler.db.execute(
+            "SELECT COUNT(*) FROM schedule_events WHERE accepted=0"
+        ).fetchone()[0]
 
     async def test_default_owner_zone_is_berlin_even_on_utc_host(self) -> None:
         with patch.dict("os.environ", {"SENKO_TIMEZONE": "", "TZ": "UTC"}):
             self.assertEqual(json.loads(await TimeTool.now(None))["timezone"], "Europe/Berlin")
-            self.assertEqual(json.loads(await TimeTool.now("Europe/Kyiv"))["timezone"], "Europe/Kyiv")
-            self.scheduler.create("summer", datetime(2026, 7, 1, 10, tzinfo=ZoneInfo("UTC")).timestamp())
-            self.scheduler.create("winter", datetime(2026, 1, 1, 10, tzinfo=ZoneInfo("UTC")).timestamp())
+            self.assertEqual(
+                json.loads(await TimeTool.now("Europe/Kyiv"))["timezone"], "Europe/Kyiv"
+            )
+            self.scheduler.create(
+                "summer", datetime(2026, 7, 1, 10, tzinfo=ZoneInfo("UTC")).timestamp()
+            )
+            self.scheduler.create(
+                "winter", datetime(2026, 1, 1, 10, tzinfo=ZoneInfo("UTC")).timestamp()
+            )
             times: dict[str, str] = {row["text"]: row["wall_time"] for row in self.scheduler.list()}
             self.assertEqual(times, {"summer": "12:00:00", "winter": "11:00:00"})
         with patch.dict("os.environ", {"SENKO_TIMEZONE": "Europe/Paris"}):
@@ -115,9 +125,13 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         zone: ZoneInfo = ZoneInfo("Europe/Berlin")
         spring: float = datetime(2026, 3, 28, 2, 30, tzinfo=zone).timestamp()
         shifted: float = next_calendar(spring, spring, "daily", zone.key, "02:30:00")
-        self.assertEqual(datetime.fromtimestamp(shifted, zone).isoformat(), "2026-03-29T03:00:00+02:00")
+        self.assertEqual(
+            datetime.fromtimestamp(shifted, zone).isoformat(), "2026-03-29T03:00:00+02:00"
+        )
         restored: float = next_calendar(shifted, shifted, "daily", zone.key, "02:30:00")
-        self.assertEqual(datetime.fromtimestamp(restored, zone).isoformat(), "2026-03-30T02:30:00+02:00")
+        self.assertEqual(
+            datetime.fromtimestamp(restored, zone).isoformat(), "2026-03-30T02:30:00+02:00"
+        )
         fold: datetime = local_datetime(datetime(2026, 10, 25, 2, 30), zone)
         self.assertEqual(fold.fold, 0)
         self.assertEqual(fold.isoformat(), "2026-10-25T02:30:00+02:00")
@@ -130,7 +144,9 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         start: float = datetime(2026, 3, 22, 9, tzinfo=zone).timestamp()
         now: float = datetime(2026, 4, 8, 12, tzinfo=zone).timestamp()
         result: float = next_calendar(start, now, "weekly", zone.key, "09:00:00")
-        self.assertEqual(datetime.fromtimestamp(result, zone).isoformat(), "2026-04-12T09:00:00+02:00")
+        self.assertEqual(
+            datetime.fromtimestamp(result, zone).isoformat(), "2026-04-12T09:00:00+02:00"
+        )
 
     async def test_delivery_wakes_sleep_preserves_active_without_notifying(self) -> None:
         mode: RuntimeMode
@@ -138,9 +154,21 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
             identifier: str = self.scheduler.create("internal only", 100)
             self.scheduler.prepare_due(100)
             queue: asyncio.Queue[str | IncomingMessage] = asyncio.Queue()
-            with patch.object(Queues, "text_analiz", queue), patch.multiple(ModeState, mode=mode, changed=asyncio.Event(), background_pending=0, publish=None):
+            with (
+                patch.object(Queues, "text_analiz", queue),
+                patch.multiple(
+                    ModeState,
+                    mode=mode,
+                    changed=asyncio.Event(),
+                    background_pending=0,
+                    publish=None,
+                ),
+            ):
                 self.scheduler.deliver()
-                self.assertEqual(ModeState.mode, RuntimeMode.SILENT if mode == RuntimeMode.SLEEP else RuntimeMode.ACTIVE)
+                self.assertEqual(
+                    ModeState.mode,
+                    RuntimeMode.SILENT if mode == RuntimeMode.SLEEP else RuntimeMode.ACTIVE,
+                )
                 self.assertEqual(queue.qsize(), 1)
                 self.assertEqual(ModeState.background_pending, 1)
             self.scheduler.cancel(identifier)
@@ -163,7 +191,12 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         queue: asyncio.Queue[str | IncomingMessage] = asyncio.Queue()
         queue.put_nowait(IncomingMessage(text="cancelled", is_current=lambda: False))
         speaker: Speaker = Speaker.__new__(Speaker)
-        with patch.object(Queues, "text_analiz", queue), patch.object(speaker, "respond", new_callable=AsyncMock) as respond, patch.object(speaker, "accept_input", new_callable=AsyncMock) as accept, patch.object(ModeState, "background_pending", 1):
+        with (
+            patch.object(Queues, "text_analiz", queue),
+            patch.object(speaker, "respond", new_callable=AsyncMock) as respond,
+            patch.object(speaker, "accept_input", new_callable=AsyncMock) as accept,
+            patch.object(ModeState, "background_pending", 1),
+        ):
             task: asyncio.Task[None] = asyncio.create_task(speaker.live())
             try:
                 await asyncio.wait_for(queue.join(), 1)
@@ -175,22 +208,41 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(task, return_exceptions=True)
 
     async def test_time_tools_and_registration(self) -> None:
-        with patch.object(Scheduler, "current", self.scheduler), patch.dict("os.environ", {"SENKO_TIMEZONE": "Europe/Berlin"}):
+        with (
+            patch.object(Scheduler, "current", self.scheduler),
+            patch.dict("os.environ", {"SENKO_TIMEZONE": "Europe/Berlin"}),
+        ):
             now: dict[str, Any] = json.loads(await TimeTool.now(None))
             self.assertEqual(now["timezone"], "Europe/Berlin")
-            result: dict[str, str] = json.loads(await TimeTool.create_alarm("check", "2026-12-20T09:00:00", None, "daily"))
-            await TimeTool.update(result["schedule_id"], "changed", "2026-12-21T09:00:00", "UTC", 60, None)
+            result: dict[str, str] = json.loads(
+                await TimeTool.create_alarm("check", "2026-12-20T09:00:00", None, "daily")
+            )
+            await TimeTool.update(
+                result["schedule_id"], "changed", "2026-12-21T09:00:00", "UTC", 60, None
+            )
             self.assertEqual(json.loads(await TimeTool.list())[0]["text"], "changed")
             await TimeTool.cancel(result["schedule_id"])
             with self.assertRaises(ValueError):
                 await TimeTool.create_timer("bad", -1, None)
-        self.assertTrue({"time_now", "time_create_timer", "time_create_alarm", "time_list", "time_update", "time_cancel"} <= Tool.tools.keys())
+        self.assertTrue(
+            {
+                "time_now",
+                "time_create_timer",
+                "time_create_alarm",
+                "time_list",
+                "time_update",
+                "time_cancel",
+            }
+            <= Tool.tools.keys()
+        )
 
     async def test_retention_preserves_pending_but_prunes_old_accepted(self) -> None:
         self.scheduler.create("pending", 100)
         accepted: str = self.scheduler.create("accepted", 101)
         self.scheduler.prepare_due(110)
-        event: Any = self.scheduler.db.execute("SELECT id FROM schedule_events WHERE schedule_id=?", (accepted,)).fetchone()
+        event: Any = self.scheduler.db.execute(
+            "SELECT id FROM schedule_events WHERE schedule_id=?", (accepted,)
+        ).fetchone()
         self.scheduler.acknowledge(event["id"])
         self.scheduler.prepare_due(40 * 86400)
         self.assertEqual(self.pending_count(), 1)

@@ -1,4 +1,5 @@
 """Assistant-controlled transitions queued after the full reply and playback."""
+
 from typing import Annotated
 from pydantic import Field
 from core.components.mode import ModeState
@@ -22,7 +23,12 @@ class RuntimeTool(Tool):
     @staticmethod
     @Tool.tool
     async def queue_voice(
-        text: Annotated[str, Field(description="One concise spoken notice authorized by the owner's explicit at-computer voice preference")],
+        text: Annotated[
+            str,
+            Field(
+                description="One concise spoken notice authorized by the owner's explicit at-computer voice preference"
+            ),
+        ],
     ) -> str:
         """Stage speech from Silent and request Active; deliver after audio workers start.
 
@@ -41,7 +47,12 @@ class RuntimeTool(Tool):
     @staticmethod
     @Tool.tool
     async def set_work_goal(
-        goal: Annotated[str, Field(description="Short concrete current objective for the tray tooltip; empty to clear")],
+        goal: Annotated[
+            str,
+            Field(
+                description="Short concrete current objective for the tray tooltip; empty to clear"
+            ),
+        ],
     ) -> str:
         """Set your current work objective before silent work and whenever your objective changes."""
         ModeState.set_work(goal=goal.strip()[:500])

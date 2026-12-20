@@ -13,5 +13,3 @@ class Queues:
     transcription_queue: asyncio.Queue[str] = asyncio.Queue[str]()
     text_analiz: asyncio.Queue[str | IncomingMessage] = asyncio.Queue()
     tts_queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
-
-

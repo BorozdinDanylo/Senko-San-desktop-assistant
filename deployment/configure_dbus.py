@@ -46,11 +46,25 @@ def bus_config(core_uid: int, desktop_uids: list[int], path: Path) -> str:
         ET.SubElement(default, "allow", receive_type=kind, receive_requested_reply="true")
     ET.SubElement(default, "allow", receive_sender=BUS_INTERFACE, receive_type="signal")
     for member in (
-        "Hello", "RequestName", "ReleaseName", "ListNames", "NameHasOwner",
-        "GetNameOwner", "AddMatch", "RemoveMatch", "GetId", "GetConnectionUnixUser",
+        "Hello",
+        "RequestName",
+        "ReleaseName",
+        "ListNames",
+        "NameHasOwner",
+        "GetNameOwner",
+        "AddMatch",
+        "RemoveMatch",
+        "GetId",
+        "GetConnectionUnixUser",
         "GetConnectionCredentials",
     ):
-        ET.SubElement(default, "allow", send_destination=BUS_INTERFACE, send_interface=BUS_INTERFACE, send_member=member)
+        ET.SubElement(
+            default,
+            "allow",
+            send_destination=BUS_INTERFACE,
+            send_interface=BUS_INTERFACE,
+            send_member=member,
+        )
     for uid in sorted({core_uid, *desktop_uids}):
         ET.SubElement(default, "allow", user=str(uid))
     core: ET.Element = ET.SubElement(root, "policy", user=str(core_uid))
@@ -62,16 +76,42 @@ def bus_config(core_uid: int, desktop_uids: list[int], path: Path) -> str:
         ET.SubElement(desktop, "allow", own=name)
         for destination, interface in ((name, DESKTOP_INTERFACE), (CORE_NAME, CORE_INTERFACE)):
             ET.SubElement(desktop, "allow", send_destination=destination, send_interface=interface)
-            ET.SubElement(desktop, "allow", send_destination=destination, send_interface="org.freedesktop.DBus.Introspectable")
+            ET.SubElement(
+                desktop,
+                "allow",
+                send_destination=destination,
+                send_interface="org.freedesktop.DBus.Introspectable",
+            )
         ET.SubElement(desktop, "allow", send_type="signal", send_interface=DESKTOP_INTERFACE)
-        ET.SubElement(desktop, "allow", receive_type="signal", receive_sender=name, receive_interface=DESKTOP_INTERFACE)
-        ET.SubElement(desktop, "allow", receive_type="signal", receive_sender=CORE_NAME, receive_interface=CORE_INTERFACE)
+        ET.SubElement(
+            desktop,
+            "allow",
+            receive_type="signal",
+            receive_sender=name,
+            receive_interface=DESKTOP_INTERFACE,
+        )
+        ET.SubElement(
+            desktop,
+            "allow",
+            receive_type="signal",
+            receive_sender=CORE_NAME,
+            receive_interface=CORE_INTERFACE,
+        )
         # Allowlisted desktop users explicitly share this Core. Core may control
         # each listed Desktop, but other desktop UIDs receive no such grant.
         ET.SubElement(core, "allow", send_destination=name, send_interface=DESKTOP_INTERFACE)
-        ET.SubElement(core, "allow", send_destination=name, send_interface="org.freedesktop.DBus.Introspectable")
+        ET.SubElement(
+            core,
+            "allow",
+            send_destination=name,
+            send_interface="org.freedesktop.DBus.Introspectable",
+        )
     ET.indent(root)
-    return '<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">\n' + ET.tostring(root, encoding="unicode") + "\n"
+    return (
+        '<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">\n'
+        + ET.tostring(root, encoding="unicode")
+        + "\n"
+    )
 
 
 def generate(destination: Path, core_user: str, desktop_users: list[str], path: Path) -> None:

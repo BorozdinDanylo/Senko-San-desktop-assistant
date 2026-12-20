@@ -1,4 +1,5 @@
 """Offline VoiceStudio process and prepared OmniVoice profile."""
+
 import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Iterator
@@ -45,17 +46,25 @@ def playback_offset(pcm: bytes) -> int:
         return 0
     # Scan up to 500 ms in 10 ms frames. Keep any sustained sound above
     # -60 dBFS RMS or a brief peak above -50 dBFS, including soft consonants.
-    prefix: np.ndarray = np.frombuffer(pcm, "<i2", count=count * frame).reshape(count, frame).astype(np.int32)
+    prefix: np.ndarray = (
+        np.frombuffer(pcm, "<i2", count=count * frame).reshape(count, frame).astype(np.int32)
+    )
     active: np.ndarray = np.flatnonzero(
-        (np.mean(prefix * prefix, axis=1) > 32 ** 2) | (np.max(np.abs(prefix), axis=1) > 100)
+        (np.mean(prefix * prefix, axis=1) > 32**2) | (np.max(np.abs(prefix), axis=1) > 100)
     )
     return 2 * frame * max(0, int(active[0]) - 6) if active.size else 0
 
 
 class VoiceStudio:
     def __init__(self) -> None:
-        self.root: Path = Path(os.getenv("SENKO_VS_RUNTIME_DIR", "~/senko-lab-tts/voice-runtime")).expanduser().resolve()
-        self.rvc: RvcWorker | None = RvcWorker(self.root) if (self.root / "clean-rvc").is_file() else None
+        self.root: Path = (
+            Path(os.getenv("SENKO_VS_RUNTIME_DIR", "~/senko-lab-tts/voice-runtime"))
+            .expanduser()
+            .resolve()
+        )
+        self.rvc: RvcWorker | None = (
+            RvcWorker(self.root) if (self.root / "clean-rvc").is_file() else None
+        )
         self.process: asyncio.subprocess.Process | None = None
         self.pidfd: int | None = None
         self.server_pid: int | None = None
@@ -87,42 +96,107 @@ class VoiceStudio:
         launcher: Path = Path(__file__).with_name("server.py").resolve()
         packages: str = "lib/python3.12/site-packages"
         env: dict[str, str] = {
-            "PATH": "/usr/bin", "HOME": str(root / "home"), "PYTHONDONTWRITEBYTECODE": "1",
-            "PYTHONPATH": os.pathsep.join(map(str, (
-                source / "backend", source, root / "server" / packages, lab / "env" / packages,
-            ))),
-            "TORCHINDUCTOR_CACHE_DIR": str(root / "inductor"), "TRITON_CACHE_DIR": str(root / "triton"),
-            "OMP_NUM_THREADS": "4", "HF_HOME": str(root / "hf"), "HF_HUB_CACHE": str(root / "hf/hub"),
-            "HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "TRANSFORMERS_OFFLINE": "1",
-            "OMNIVOICE_DATA_DIR": str(root / "data"), "OMNIVOICE_MODEL": str(lab / "omni"),
-            "OMNIVOICE_MCP_DISABLE": "1", "OMNIVOICE_PRELOAD_WATERMARK": "0",
-            "OMNIVOICE_PRELOAD_CAPTURE_ASR": "0", "OMNIVOICE_PRELOAD_TTS_ASR": "0",
-            "OMNIVOICE_ASR_BACKEND": "faster-whisper", "ASR_MODEL_FASTER": "Systran/faster-whisper-base",
-            "OMNIVOICE_EAGER_INIT": "1", "TORCH_COMPILE_DISABLE": "1",
+            "PATH": "/usr/bin",
+            "HOME": str(root / "home"),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": os.pathsep.join(
+                map(
+                    str,
+                    (
+                        source / "backend",
+                        source,
+                        root / "server" / packages,
+                        lab / "env" / packages,
+                    ),
+                )
+            ),
+            "TORCHINDUCTOR_CACHE_DIR": str(root / "inductor"),
+            "TRITON_CACHE_DIR": str(root / "triton"),
+            "OMP_NUM_THREADS": "4",
+            "HF_HOME": str(root / "hf"),
+            "HF_HUB_CACHE": str(root / "hf/hub"),
+            "HF_HUB_OFFLINE": "1",
+            "HF_HUB_DISABLE_TELEMETRY": "1",
+            "TRANSFORMERS_OFFLINE": "1",
+            "OMNIVOICE_DATA_DIR": str(root / "data"),
+            "OMNIVOICE_MODEL": str(lab / "omni"),
+            "OMNIVOICE_MCP_DISABLE": "1",
+            "OMNIVOICE_PRELOAD_WATERMARK": "0",
+            "OMNIVOICE_PRELOAD_CAPTURE_ASR": "0",
+            "OMNIVOICE_PRELOAD_TTS_ASR": "0",
+            "OMNIVOICE_ASR_BACKEND": "faster-whisper",
+            "ASR_MODEL_FASTER": "Systran/faster-whisper-base",
+            "OMNIVOICE_EAGER_INIT": "1",
+            "TORCH_COMPILE_DISABLE": "1",
         }
-        args: list[str] = ["/usr/bin/bwrap", "--unshare-net", "--die-with-parent", "--proc", "/proc",
-                           "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp", "--symlink", "usr/lib", "/lib",
-                           "--symlink", "usr/lib", "/lib64"]
-        for path in (Path("/usr"), Path("/etc"), Path("/sys"), source, lab / "env", lab / "omni",
-                     python.resolve().parents[1], launcher):
+        args: list[str] = [
+            "/usr/bin/bwrap",
+            "--unshare-net",
+            "--die-with-parent",
+            "--proc",
+            "/proc",
+            "--dev-bind",
+            "/dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+            "--symlink",
+            "usr/lib",
+            "/lib",
+            "--symlink",
+            "usr/lib",
+            "/lib64",
+        ]
+        for path in (
+            Path("/usr"),
+            Path("/etc"),
+            Path("/sys"),
+            source,
+            lab / "env",
+            lab / "omni",
+            python.resolve().parents[1],
+            launcher,
+        ):
             args.extend(["--ro-bind", str(path), str(path)])
-        args.extend(["--bind", str(root), str(root), "--chdir", str(root), str(python), str(launcher), str(socket)])
-        self.process = await asyncio.create_subprocess_exec(
-            *args, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL, umask=0o077,
+        args.extend(
+            [
+                "--bind",
+                str(root),
+                str(root),
+                "--chdir",
+                str(root),
+                str(python),
+                str(launcher),
+                str(socket),
+            ]
         )
-        self.http = httpx.AsyncClient(base_url="http://127.0.0.1:18642", trust_env=False, follow_redirects=False,
-                                      transport=httpx.AsyncHTTPTransport(uds=str(socket)), timeout=30)
+        self.process = await asyncio.create_subprocess_exec(
+            *args,
+            env=env,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            umask=0o077,
+        )
+        self.http = httpx.AsyncClient(
+            base_url="http://127.0.0.1:18642",
+            trust_env=False,
+            follow_redirects=False,
+            transport=httpx.AsyncHTTPTransport(uds=str(socket)),
+            timeout=30,
+        )
         async with asyncio.timeout(90):
             while not socket.exists():
                 if self.process.returncode is not None:
                     raise RuntimeError("VoiceStudio exited during startup")
-                await asyncio.sleep(.1)
+                await asyncio.sleep(0.1)
             # bwrap remains the parent. Pin the actual server before sending private requests.
             writer: asyncio.StreamWriter
             _, writer = await asyncio.open_unix_connection(socket)
             try:
-                credentials: bytes = writer.get_extra_info("socket").getsockopt(SOL_SOCKET, SO_PEERCRED, 12)
+                credentials: bytes = writer.get_extra_info("socket").getsockopt(
+                    SOL_SOCKET, SO_PEERCRED, 12
+                )
                 pid: int
                 uid: int
                 pid, uid, _ = struct.unpack("iII", credentials)
@@ -194,22 +268,33 @@ class VoiceStudio:
                 raise ValueError("Nonempty profile database. Verify SENKO_VS_PROFILE_ID")
             ref: Path = self.root.parent / "vs-test/prepared-evening"
             pair: dict[str, bytes] = {ext: (ref / f"selected.{ext}").read_bytes() for ext in HASHES}
-            if any(hashlib.sha256(pair[key]).hexdigest() != digest for key, digest in HASHES.items()):
+            if any(
+                hashlib.sha256(pair[key]).hexdigest() != digest for key, digest in HASHES.items()
+            ):
                 raise ValueError("Reference checksum mismatch")
             created: httpx.Response = await http.post(
-                "/profiles", data={"name": "selected", "kind": "clone", "ref_text": pair["txt"].decode()},
-                files={"ref_audio": ("selected.wav", pair["wav"], "audio/wav")}, timeout=120,
+                "/profiles",
+                data={"name": "selected", "kind": "clone", "ref_text": pair["txt"].decode()},
+                files={"ref_audio": ("selected.wav", pair["wav"], "audio/wav")},
+                timeout=120,
             )
             expected = created.raise_for_status().json()["id"]
 
         if not expected or not expected.isalnum():
             raise ValueError("Run python -m voice.model.studio to register selected")
-        profile: dict[str, Any] = (await http.get(f"/profiles/{expected}")).raise_for_status().json()
+        profile: dict[str, Any] = (
+            (await http.get(f"/profiles/{expected}")).raise_for_status().json()
+        )
         wav: Path = self.root / "data/voices" / f"{expected}.wav"
-        if (profile["id"] != expected or profile["kind"] != "clone" or profile["name"] != "selected"
-                or profile["ref_audio_path"] != wav.name or profile.get("locked_audio_path")
-                or hashlib.sha256(profile["ref_text"].encode()).hexdigest() != HASHES["txt"]
-                or hashlib.sha256(wav.read_bytes()).hexdigest() != HASHES["wav"]):
+        if (
+            profile["id"] != expected
+            or profile["kind"] != "clone"
+            or profile["name"] != "selected"
+            or profile["ref_audio_path"] != wav.name
+            or profile.get("locked_audio_path")
+            or hashlib.sha256(profile["ref_text"].encode()).hexdigest() != HASHES["txt"]
+            or hashlib.sha256(wav.read_bytes()).hexdigest() != HASHES["wav"]
+        ):
             raise ValueError("Voice profile mismatch")
         if install and not record.exists():
             with record.open("x") as output:
@@ -232,8 +317,11 @@ class VoiceStudio:
             if not (Path(self.directory.name) / "api.cuda").exists():
                 raise RuntimeError("CUDA FP16 not confirmed")
             self.ready = True
-            logger.info("VoiceStudio ready pid=%s (CUDA FP16, %s)", self.server_pid,
-                        "32 steps + B2 RVC" if self.rvc else "16 steps")
+            logger.info(
+                "VoiceStudio ready pid=%s (CUDA FP16, %s)",
+                self.server_pid,
+                "32 steps + B2 RVC" if self.rvc else "16 steps",
+            )
 
     async def wav(self, text: str) -> bytes:
         """Buffered adapter for consumers using the original AudioOutput interface."""
@@ -268,7 +356,9 @@ class VoiceStudio:
             task.add_done_callback(lambda _: timeout.cancel())
             raise
 
-    async def stream(self, text: str, *, cold: bool = False, buffered: bool = False) -> AsyncIterator[bytes]:
+    async def stream(
+        self, text: str, *, cold: bool = False, buffered: bool = False
+    ) -> AsyncIterator[bytes]:
         if self.rvc:
             # Only seeded RVC phrases are reusable. Keep at most 2 MiB in RAM
             # for this active profile, and never cache partial conversions.
@@ -288,7 +378,7 @@ class VoiceStudio:
                 self.recent.move_to_end(key)
             offset: int = 0 if buffered or cold else playback_offset(converted)
             for start in range(offset, len(converted), BLOCK_BYTES):
-                yield converted[start:start + BLOCK_BYTES]
+                yield converted[start : start + BLOCK_BYTES]
             return
 
         # Keep filter history across HTTP chunks, but never across utterances.
@@ -299,12 +389,14 @@ class VoiceStudio:
             for output in resampler.resample(frame):
                 pcm: bytes = output.to_ndarray().tobytes()
                 for offset in range(0, len(pcm), BLOCK_BYTES):
-                    yield pcm[offset:offset + BLOCK_BYTES]
+                    yield pcm[offset : offset + BLOCK_BYTES]
 
         async with aclosing(self._pcm(text, cold=cold, buffered=buffered)) as source:
             block: bytes
             async for block in source:
-                frame: av.AudioFrame = av.AudioFrame(format="s16", layout="mono", samples=len(block) // 2)
+                frame: av.AudioFrame = av.AudioFrame(
+                    format="s16", layout="mono", samples=len(block) // 2
+                )
                 frame.sample_rate = SOURCE_RATE
                 frame.planes[0].update(block)
                 for data in convert(frame):
@@ -312,12 +404,19 @@ class VoiceStudio:
         for data in convert(None):
             yield data
 
-    async def _pcm(self, text: str, *, cold: bool = False, buffered: bool = False) -> AsyncIterator[bytes]:
+    async def _pcm(
+        self, text: str, *, cold: bool = False, buffered: bool = False
+    ) -> AsyncIterator[bytes]:
         if not self.http or not self.profile:
             raise RuntimeError("VoiceStudio unavailable")
         body: dict[str, str | int | float] = {
-            "model": "omnivoice", "voice": self.profile, "input": text, "language": "uk",
-            "response_format": "pcm", "num_step": 16, "speed": SYNTHESIS_SPEED,
+            "model": "omnivoice",
+            "voice": self.profile,
+            "input": text,
+            "language": "uk",
+            "response_format": "pcm",
+            "num_step": 16,
+            "speed": SYNTHESIS_SPEED,
         }
         if self.rvc:
             body.update(num_step=32, speed=1.0, seed=106)
@@ -325,7 +424,9 @@ class VoiceStudio:
             body["stream_format"] = "audio"
         tail: bytes = b""
         received: bool = False
-        async with self.http.stream("POST", "/v1/audio/speech", json=body, timeout=120 if cold else 30) as reply:
+        async with self.http.stream(
+            "POST", "/v1/audio/speech", json=body, timeout=120 if cold else 30
+        ) as reply:
             reply.raise_for_status()
             if reply.headers.get("content-type", "").split(";")[0] != "audio/pcm":
                 raise ValueError("Expected audio/pcm")
@@ -336,7 +437,7 @@ class VoiceStudio:
                 tail = data[stop:]
                 for offset in range(0, stop, BLOCK_BYTES):
                     received = True
-                    yield data[offset:min(offset + BLOCK_BYTES, stop)]
+                    yield data[offset : min(offset + BLOCK_BYTES, stop)]
             if tail or not received:
                 raise ValueError("Invalid PCM length")
 
@@ -349,11 +450,23 @@ async def setup() -> None:
         terms: dict[str, Any] = details["acceptance"]
         if not terms["accepted"]:
             print(json.dumps(details["info"], indent=2, ensure_ascii=False))
-            if input("Type ACCEPT to confirm you hold the required rights and accept these terms: ") != "ACCEPT":
+            if (
+                input(
+                    "Type ACCEPT to confirm you hold the required rights and accept these terms: "
+                )
+                != "ACCEPT"
+            ):
                 return
-            (await http.post("/models/licenses/accept", json={
-                "repo_id": MODEL, "fingerprint": terms["fingerprint"], "accepted": True,
-            })).raise_for_status()
+            (
+                await http.post(
+                    "/models/licenses/accept",
+                    json={
+                        "repo_id": MODEL,
+                        "fingerprint": terms["fingerprint"],
+                        "accepted": True,
+                    },
+                )
+            ).raise_for_status()
         await studio.verify_profile(http, install=True)
         print("Verified selected profile")
     finally:

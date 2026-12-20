@@ -59,9 +59,17 @@ def markdown_headings(text: str) -> list[MarkdownHeading]:
         ancestors.append((level, title))
         slug: str = re.sub(r"[^\w-]+", "-", title.casefold()).strip("-") or "section"
         counts[slug] = counts.get(slug, 0) + 1
-        end: int = next((item[2] - 1 for item in found[position + 1:] if item[1] <= level), len(lines))
-        headings.append(MarkdownHeading(
-            identifier=f"{slug}:{counts[slug]}", title=title, level=level,
-            start_line=start, end_line=end, path=tuple(item[1] for item in ancestors),
-        ))
+        end: int = next(
+            (item[2] - 1 for item in found[position + 1 :] if item[1] <= level), len(lines)
+        )
+        headings.append(
+            MarkdownHeading(
+                identifier=f"{slug}:{counts[slug]}",
+                title=title,
+                level=level,
+                start_line=start,
+                end_line=end,
+                path=tuple(item[1] for item in ancestors),
+            )
+        )
     return headings

@@ -7,13 +7,20 @@ import typer
 
 from senko_protocol.enum import MicrophoneActions, RuntimeMode
 from senko_protocol.dbus import (
-    BusClient, CORE_NAME, CORE_PATH, CORE_INTERFACE,
-    DESKTOP_PATH, DESKTOP_INTERFACE, desktop_name,
+    BusClient,
+    CORE_NAME,
+    CORE_PATH,
+    CORE_INTERFACE,
+    DESKTOP_PATH,
+    DESKTOP_INTERFACE,
+    desktop_name,
 )
 
 
 app: typer.Typer = typer.Typer(
-    name="senko", help="Senko-San desktop assistant CLI", no_args_is_help=True,
+    name="senko",
+    help="Senko-San desktop assistant CLI",
+    no_args_is_help=True,
 )
 microphone_app: typer.Typer = typer.Typer(help="Control microphone")
 app.add_typer(microphone_app, name="microphone")
@@ -31,15 +38,31 @@ async def invoke(member: str, *args: Any) -> Any:
         connection.start()
         await connection.wait_ready(timeout=3)
         if member in ("Status", "GetMode", "SetMode"):
-            return (await connection.call(CORE_NAME, CORE_PATH, CORE_INTERFACE, member, "s" if args else "", list(args)))[0]
+            return (
+                await connection.call(
+                    CORE_NAME, CORE_PATH, CORE_INTERFACE, member, "s" if args else "", list(args)
+                )
+            )[0]
         if member == "SubmitText":
-            return (await connection.call(
-                CORE_NAME, CORE_PATH, CORE_INTERFACE, member,
-                "s", list(args), cancellable=True,
-            ))[0]
+            return (
+                await connection.call(
+                    CORE_NAME,
+                    CORE_PATH,
+                    CORE_INTERFACE,
+                    member,
+                    "s",
+                    list(args),
+                    cancellable=True,
+                )
+            )[0]
         result: list[bool] = await connection.call(
-            desktop_name(), DESKTOP_PATH, DESKTOP_INTERFACE, member,
-            "s" if args else "", list(args), cancellable=member in ("SetMicrophone", "TogglePushToTalk"),
+            desktop_name(),
+            DESKTOP_PATH,
+            DESKTOP_INTERFACE,
+            member,
+            "s" if args else "",
+            list(args),
+            cancellable=member in ("SetMicrophone", "TogglePushToTalk"),
         )
         if member == "Interrupt":
             return None
@@ -61,7 +84,8 @@ def microphone(
         return
     try:
         result: dict[str, bool] = asyncio.run(
-            invoke("GetMicrophone") if state is None
+            invoke("GetMicrophone")
+            if state is None
             else send_microphone_command(MicrophoneActions[state.name]),
         )
     except (OSError, EOFError, RuntimeError, TimeoutError, AuthError, DBusError) as error:
@@ -109,7 +133,9 @@ def interrupt() -> None:
 def mode(state: RuntimeMode | None = typer.Argument(None)) -> None:
     """Show or set active, silent, or sleep mode."""
     try:
-        result: str = asyncio.run(invoke("GetMode") if state is None else invoke("SetMode", state.value))
+        result: str = asyncio.run(
+            invoke("GetMode") if state is None else invoke("SetMode", state.value)
+        )
     except (OSError, EOFError, RuntimeError, TimeoutError, AuthError, DBusError) as error:
         typer.echo(f"Cannot change Senko mode: {error}", err=True)
         raise typer.Exit(code=1) from error

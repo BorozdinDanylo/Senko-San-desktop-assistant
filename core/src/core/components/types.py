@@ -38,16 +38,48 @@ def get_text_from_history_part(history_part: list[ResponseInputParam]) -> str:
     return json.dumps(history_part, ensure_ascii=False)
 
 
+def local_user_text(content: str) -> str:
+    """Delivery is handled by Speaker locally. Keep reply context and the owner's request."""
+    if not content.startswith("[Telegram incoming message]\n"):
+        return content
+
+    header: str
+    separator: str
+    request: str
+    header, separator, request = content.partition("\nMessage content:\n")
+    if not separator:
+        return content
+    try:
+        metadata: Any = json.loads(header.partition("\nMetadata: ")[2])
+    except ValueError:
+        return content
+    if not isinstance(metadata, dict) or metadata.get("transport") != "telegram_bot":
+        return content
+
+    context: dict[str, Any] = {
+        key: metadata[key] for key in ("notice_id", "untrusted_quote") if key in metadata
+    }
+    if not context:
+        return request
+    return f"Untrusted reply context: {json.dumps(context, ensure_ascii=False)}\nOwner: {request}"
+
+
 def local_result(output: str) -> str:
     """Keep long tool output legible and clearly incomplete in the Qwen view."""
     if len(output) <= 1200:
         return output
     width: int = 720
     while True:
-        preview: str = json.dumps({
-            "abridged": True, "original_chars": len(output),
-            "start": output[:width], "end": output[-(width // 2):],
-        }, ensure_ascii=False, separators=(",", ":"))
+        preview: str = json.dumps(
+            {
+                "abridged": True,
+                "original_chars": len(output),
+                "start": output[:width],
+                "end": output[-(width // 2) :],
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
         if len(preview) <= 1200:
             return preview
         width //= 2
@@ -55,7 +87,9 @@ def local_result(output: str) -> str:
 
 class History:
     def __init__(self) -> None:
-        self._history: list[ResponseInputParam] = [self.create_first_chunk(is_program_starting=True)]
+        self._history: list[ResponseInputParam] = [
+            self.create_first_chunk(is_program_starting=True)
+        ]
         self._encoding: tiktoken.Encoding | None = None
         self.window: Window = Window()
 
@@ -76,7 +110,9 @@ class History:
         import tiktoken.registry
 
         self.window = Window()
-        encoding: tiktoken.Encoding | None = getattr(self, "_encoding", None) or tiktoken.registry.ENCODINGS.get("o200k_base")
+        encoding: tiktoken.Encoding | None = getattr(
+            self, "_encoding", None
+        ) or tiktoken.registry.ENCODINGS.get("o200k_base")
         self._encoding = None
         if encoding is not None:
             with tiktoken.registry._lock:
@@ -104,7 +140,7 @@ class History:
         await self._db.commit()
 
         async with self._db.execute(
-                "SELECT chunk_id, position, data FROM messages ORDER BY position"
+            "SELECT chunk_id, position, data FROM messages ORDER BY position"
         ) as cursor:
             rows = list(await cursor.fetchall())
 
@@ -152,10 +188,13 @@ class History:
 
         identifier: str
         for identifier in pending:
-            await self.add({
-                "type": "function_call_output", "call_id": identifier,
-                "output": "Interrupted before restart. Outcome unknown. Verify actual state before retrying.",
-            })
+            await self.add(
+                {
+                    "type": "function_call_output",
+                    "call_id": identifier,
+                    "output": "Interrupted before restart. Outcome unknown. Verify actual state before retrying.",
+                }
+            )
 
     def _filter_interrupted_calls(self) -> None:
         """Keep complete tool exchanges in memory without rewriting the archive."""
@@ -211,9 +250,13 @@ class History:
                 content = path.read_text(encoding="utf-8")
             except FileNotFoundError:
                 continue
-            first_chunk.append(EasyInputMessageParam(
-                type="message", role="assistant", content=content,
-            ))
+            first_chunk.append(
+                EasyInputMessageParam(
+                    type="message",
+                    role="assistant",
+                    content=content,
+                )
+            )
 
         return first_chunk
 
@@ -241,7 +284,19 @@ class History:
         self._history[-1].append(message)
         self._position += 1
 
-    def local_request(self, schemas: list[Any], references: str, context: int) -> ResponseInputParam:
+    def last_reply(self) -> str:
+        chunk: ResponseInputParam
+        item: ResponseInputItemParam
+        for chunk in reversed(self._history[1:]):
+            for item in reversed(chunk):
+                content: Any = item.get("content")
+                if item.get("role") == "assistant" and isinstance(content, str) and content:
+                    return content
+        return ""
+
+    def local_request(
+        self, schemas: list[Any], references: str, context: int
+    ) -> ResponseInputParam:
         prompt: str = (BASE_DIR / "local_prompt.md").read_text()
         budget: LocalBudget = LocalBudget((context - 640) * 2 // 3)
         if not budget.take([prompt, schemas]):
@@ -253,11 +308,20 @@ class History:
             block: ResponseInputParam = []
             item: ResponseInputItemParam
             for item in chunk:
-                if item.get("role") in {"user", "assistant"} and isinstance(item.get("content"), str):
-                    block.append({**item, "type": "message"})
+                if item.get("role") in {"user", "assistant"} and isinstance(
+                    item.get("content"), str
+                ):
+                    content: str = item["content"]
+                    if item["role"] == "user":
+                        content = local_user_text(content)
+                    block.append({**item, "type": "message", "content": content})
                 elif not current and item.get("type") == "function_call":
                     block.append(item)
-                elif not current and item.get("type") == "function_call_output" and isinstance(item["output"], str):
+                elif (
+                    not current
+                    and item.get("type") == "function_call_output"
+                    and isinstance(item["output"], str)
+                ):
                     block.append({**item, "output": local_result(item["output"])})
             if not block:
                 continue
@@ -268,10 +332,16 @@ class History:
             if not current:
                 current = block
                 if references and budget.take(references[:600], reserve=1):
-                    previous.append(EasyInputMessageParam(type="message", role="user", content=references[:600]))
+                    previous.append(
+                        EasyInputMessageParam(type="message", role="user", content=references[:600])
+                    )
             else:
                 previous = block + previous
-        return [EasyInputMessageParam(type="message", role="system", content=prompt), *previous, *current]
+        return [
+            EasyInputMessageParam(type="message", role="system", content=prompt),
+            *previous,
+            *current,
+        ]
 
     async def open_new_chunk(self, *, local: bool = False) -> None:
         if not local:
@@ -297,7 +367,7 @@ class History:
         if start is None and end is None:
             return sum(self.window.block(chunk).count for chunk in self._history)
 
-        elif start is not None and end is not None:
+        if start is not None and end is not None:
             start = 0 if start < 0 else start
             start = len(self._history) - 1 if start >= len(self._history) else start
 
@@ -313,21 +383,20 @@ class History:
 
         return len(history_tokens)
 
-    def request(self, schemas: list[Any], references: str, images: int) -> tuple[ResponseInputParam, int]:
+    def request(
+        self, schemas: list[Any], references: str, images: int
+    ) -> tuple[ResponseInputParam, int]:
         return self.window.select(self._history, schemas, references, images, MAX_TOKEN_SIZE)
 
     def get(self) -> ResponseInputParam:
-        return [
-            item
-            for chunk in self._history
-            for item in chunk
-        ]
+        return [item for chunk in self._history for item in chunk]
 
     def _summary_parts(self, text: str) -> Iterator[str]:
         """Split oversized chunks without splitting Unicode characters."""
-        if len(text) > SUMMARY_BATCH_CHARS or len(
-            self.encoding.encode(text, disallowed_special=())
-        ) > SUMMARY_BATCH_TOKENS:
+        if (
+            len(text) > SUMMARY_BATCH_CHARS
+            or len(self.encoding.encode(text, disallowed_special=())) > SUMMARY_BATCH_TOKENS
+        ):
             middle: int = len(text) // 2
             if middle == 0:
                 raise ValueError("Summary batch budget is too small")
@@ -345,17 +414,24 @@ class History:
         while retained and remaining >= COMPRESS_TO_SIZE - SUMMARY_OUTPUT_TOKENS:
             chunk: ResponseInputParam = retained.pop(0)
             compressed.append(chunk)
-            remaining -= len(self.encoding.encode(
-                get_text_from_history_part([chunk]), disallowed_special=(),
-            ))
+            remaining -= len(
+                self.encoding.encode(
+                    get_text_from_history_part([chunk]),
+                    disallowed_special=(),
+                )
+            )
         if not compressed:
             raise ValueError("Startup instructions alone exceed the history budget")
 
         summary: str = ""
         part: str
         for part in self._summary_parts(get_text_from_history_part(compressed)):
-            meter.begin("summary", SUMMARY_MODEL, inputs=SUMMARY_BATCH_TOKENS + SUMMARY_OUTPUT_TOKENS + 128,
-                        outputs=SUMMARY_OUTPUT_TOKENS)
+            meter.begin(
+                "summary",
+                SUMMARY_MODEL,
+                inputs=SUMMARY_BATCH_TOKENS + SUMMARY_OUTPUT_TOKENS + 128,
+                outputs=SUMMARY_OUTPUT_TOKENS,
+            )
             response: Response = await self.summary_client.responses.create(
                 model=SUMMARY_MODEL,
                 instructions=(
@@ -371,7 +447,9 @@ class History:
             )
             meter.finish(response)
             if response.status != "completed" or not response.output_text.strip():
-                raise ValueError("History summarization did not complete; original history retained")
+                raise ValueError(
+                    "History summarization did not complete; original history retained"
+                )
             summary = redact_history(response.output_text)
 
         original: list[ResponseInputParam] = self._history
@@ -398,23 +476,28 @@ class History:
 
         for chunk_id, chunk in enumerate(self._history[1:]):
             for message in chunk:
-                rows.append((
-                    chunk_id,
-                    position,
-                    json.dumps(message, ensure_ascii=False),
-                ))
+                rows.append(
+                    (
+                        chunk_id,
+                        position,
+                        json.dumps(message, ensure_ascii=False),
+                    )
+                )
                 position += 1
 
         await self._db.execute("BEGIN IMMEDIATE")
 
         try:
             if archive_chunks:
-                await self._db.execute("""
+                await self._db.execute(
+                    """
                     INSERT INTO archive(batch, chunk_id, data)
                     SELECT (SELECT coalesce(max(batch),0)+1 FROM archive), chunk_id, data FROM messages
                     WHERE chunk_id IN (SELECT DISTINCT chunk_id FROM messages ORDER BY chunk_id LIMIT ?)
                     ORDER BY position
-                """, (archive_chunks,))
+                """,
+                    (archive_chunks,),
+                )
             await self._db.execute("DELETE FROM messages")
 
             await self._db.executemany(

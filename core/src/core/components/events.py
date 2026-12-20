@@ -10,8 +10,3 @@ class Events:
     on_audio_receiving: AsyncEvent[[AudioArray]] = AsyncEvent[[np.ndarray]]()
     on_response_started: AsyncEvent[[str]] = AsyncEvent()
     on_give_audio: AsyncEvent[[str, bytes]] = AsyncEvent()
-
-
-
-
-

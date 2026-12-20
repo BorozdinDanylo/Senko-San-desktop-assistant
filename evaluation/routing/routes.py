@@ -1,4 +1,5 @@
 """Synthetic loopback diagnostic. Run with a disposable SENKO_USAGE_DB."""
+
 import argparse
 import asyncio
 from collections import Counter
@@ -30,9 +31,16 @@ async def main(cases: Path) -> None:
                 print(expected, route, text)
             if route == Route.LOCAL and expected == Route.LOCAL:
                 stream: Any = await local.client.responses.create(
-                    model=local.model, input=[{"role": "system", "content": Path("local_prompt.md").read_text()},
-                                              {"role": "user", "content": text}],
-                    temperature=0, extra_body=OFF, stream=True, max_output_tokens=256)
+                    model=local.model,
+                    input=[
+                        {"role": "system", "content": Path("local_prompt.md").read_text()},
+                        {"role": "user", "content": text},
+                    ],
+                    temperature=0,
+                    extra_body=OFF,
+                    stream=True,
+                    max_output_tokens=256,
+                )
                 answer: str = ""
                 event: Any
                 async for event in stream:
@@ -45,11 +53,19 @@ async def main(cases: Path) -> None:
     row: Route
     for row in Route:
         print(row, [counts[row, col] for col in Route])
-    print("false local", sum(counts[r, Route.LOCAL] for r in Route if r != Route.LOCAL),
-          "extra paid", sum(counts[Route.LOCAL, r] for r in Route if r != Route.LOCAL))
+    print(
+        "false local",
+        sum(counts[r, Route.LOCAL] for r in Route if r != Route.LOCAL),
+        "extra paid",
+        sum(counts[Route.LOCAL, r] for r in Route if r != Route.LOCAL),
+    )
     values: list[float] | list[int]
     for values in (latency, first, lengths):
-        print("first sample, p50, p95", values[0], *(sorted(values)[math.ceil(len(values)*p)-1] for p in (.5, .95)))
+        print(
+            "first sample, p50, p95",
+            values[0],
+            *(sorted(values)[math.ceil(len(values) * p) - 1] for p in (0.5, 0.95)),
+        )
 
 
 if __name__ == "__main__":

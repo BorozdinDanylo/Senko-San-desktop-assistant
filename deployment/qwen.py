@@ -1,4 +1,5 @@
 """Single-slot server, supervised exclusively by systemd."""
+
 from http.client import HTTPConnection, HTTPException
 import os
 from pathlib import Path
@@ -27,11 +28,11 @@ def wait_ready(port: int, timeout: float = 90) -> None:
             connection.request("GET", "/health")
             if connection.getresponse().status == 200:
                 return
-        except (OSError, HTTPException):
+        except OSError, HTTPException:
             pass
         finally:
             connection.close()
-        sleep(.5)
+        sleep(0.5)
     raise TimeoutError("Local Qwen did not become ready")
 
 
@@ -46,10 +47,34 @@ if __name__ == "__main__":
     if not os.access(model, os.R_OK) or not key.read_text().strip():
         raise ValueError("Check Qwen model and key permissions")
     check_port(port)
-    devices: str = subprocess.check_output([server, "--list-devices"], stderr=subprocess.STDOUT, text=True)
+    devices: str = subprocess.check_output(
+        [server, "--list-devices"], stderr=subprocess.STDOUT, text=True
+    )
     if "CUDA0:" not in devices:
         raise RuntimeError("CUDA device unavailable")
-    os.execv(server, [server, "--host", "127.0.0.1", "--port", str(port),
-             "--api-key-file", str(key), "-m", str(model), "--alias", os.getenv("SENKO_ALIAS", "senka"),
-             "-np", "1", "-c", os.getenv("SENKO_CONTEXT", "4096"), "--jinja", "-ngl", "all",
-             "--device", "CUDA0", "--no-webui"])
+    os.execv(
+        server,
+        [
+            server,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--api-key-file",
+            str(key),
+            "-m",
+            str(model),
+            "--alias",
+            os.getenv("SENKO_ALIAS", "senka"),
+            "-np",
+            "1",
+            "-c",
+            os.getenv("SENKO_CONTEXT", "4096"),
+            "--jinja",
+            "-ngl",
+            "all",
+            "--device",
+            "CUDA0",
+            "--no-webui",
+        ],
+    )

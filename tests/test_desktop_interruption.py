@@ -17,19 +17,19 @@ class DesktopInterruptionTests(unittest.IsolatedAsyncioTestCase):
         player: Player = Player.__new__(Player)
         Player.__init__(player)
         queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
-        with patch.object(Queues, 'audio_queue', queue), patch('audio.output.sd.stop') as stop:
-            player.receive_audio('first', b'playing')
-            player.receive_audio('first', b'queued')
-            player.response_started('still-generating')
+        with patch.object(Queues, "audio_queue", queue), patch("audio.output.sd.stop") as stop:
+            player.receive_audio("first", b"playing")
+            player.receive_audio("first", b"queued")
+            player.response_started("still-generating")
             await player.interrupt()
             stop.assert_called_once()
             self.assertTrue(queue.empty())
             await asyncio.wait_for(queue.join(), 1)
-            player.receive_audio('first', b'late')
-            player.receive_audio('still-generating', b'late-first-chunk')
+            player.receive_audio("first", b"late")
+            player.receive_audio("still-generating", b"late-first-chunk")
             self.assertTrue(queue.empty())
-            player.receive_audio('new', b'new-audio')
-            self.assertEqual(queue.get_nowait(), ('new', b'new-audio'))
+            player.receive_audio("new", b"new-audio")
+            self.assertEqual(queue.get_nowait(), ("new", b"new-audio"))
 
     async def test_interrupt_releases_active_playback_and_plays_next_response(self) -> None:
         player: Player = Player.__new__(Player)
@@ -47,23 +47,37 @@ class DesktopInterruptionTests(unittest.IsolatedAsyncioTestCase):
             stream.closed = True
             stream.active = False
 
-        with patch.object(Queues, 'audio_queue', queue), patch(
-            'audio.output.sf.read', return_value=(np.zeros(1), SAMPLE_RATE),
-        ), patch('audio.output.sd.OutputStream', return_value=stream), patch.object(
-            stream, 'start', side_effect=play_audio,
-        ) as play, patch.object(stream, 'abort', side_effect=stop_audio), patch.object(
-            stream, 'stop', side_effect=stop_audio,
-        ), patch(
-            'audio.output.sd.stop', side_effect=stop_audio,
+        with (
+            patch.object(Queues, "audio_queue", queue),
+            patch(
+                "audio.output.sf.read",
+                return_value=(np.zeros(1), SAMPLE_RATE),
+            ),
+            patch("audio.output.sd.OutputStream", return_value=stream),
+            patch.object(
+                stream,
+                "start",
+                side_effect=play_audio,
+            ) as play,
+            patch.object(stream, "abort", side_effect=stop_audio),
+            patch.object(
+                stream,
+                "stop",
+                side_effect=stop_audio,
+            ),
+            patch(
+                "audio.output.sd.stop",
+                side_effect=stop_audio,
+            ),
         ):
             worker: asyncio.Task[None] = asyncio.create_task(player.play_audio())
             try:
-                player.receive_audio('old', b'playing')
+                player.receive_audio("old", b"playing")
                 await asyncio.wait_for(started.wait(), 1)
-                player.receive_audio('old', b'queued')
+                player.receive_audio("old", b"queued")
                 await player.interrupt()
-                player.receive_audio('old', b'late')
-                player.receive_audio('next', b'new')
+                player.receive_audio("old", b"late")
+                player.receive_audio("next", b"new")
                 await asyncio.wait_for(queue.join(), 1)
                 self.assertEqual(play.call_count, 2)
             finally:
@@ -75,15 +89,22 @@ class DesktopInterruptionTests(unittest.IsolatedAsyncioTestCase):
         Player.__init__(player)
         queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
         stream: MagicMock = MagicMock(closed=False, active=False)
-        with patch.object(Queues, 'audio_queue', queue), patch(
-            'audio.output.sf.read', side_effect=[ValueError('bad audio'), (np.zeros(1), SAMPLE_RATE)],
-        ), patch('audio.output.sd.OutputStream', return_value=stream) as play, patch(
-            'audio.output.sd.stop',
-        ), self.assertLogs('audio.output', level='ERROR'):
+        with (
+            patch.object(Queues, "audio_queue", queue),
+            patch(
+                "audio.output.sf.read",
+                side_effect=[ValueError("bad audio"), (np.zeros(1), SAMPLE_RATE)],
+            ),
+            patch("audio.output.sd.OutputStream", return_value=stream) as play,
+            patch(
+                "audio.output.sd.stop",
+            ),
+            self.assertLogs("audio.output", level="ERROR"),
+        ):
             worker: asyncio.Task[None] = asyncio.create_task(player.play_audio())
             try:
-                player.receive_audio('bad', b'bad')
-                player.receive_audio('good', b'good')
+                player.receive_audio("bad", b"bad")
+                player.receive_audio("good", b"good")
                 await asyncio.wait_for(queue.join(), 1)
                 play.assert_called_once()
                 self.assertFalse(worker.done())
@@ -95,12 +116,12 @@ class DesktopInterruptionTests(unittest.IsolatedAsyncioTestCase):
 class MicrophoneInterruptionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         Microphone.singleton = None
-        self.addCleanup(setattr, Microphone, 'singleton', None)
+        self.addCleanup(setattr, Microphone, "singleton", None)
         self.microphone: Microphone = Microphone()
         self.event: AsyncEvent[[]] = AsyncEvent()
         self.interrupt: AsyncMock = AsyncMock()
         self.event.subscribe(self.interrupt)
-        self.enterContext(patch.object(Events, 'on_interrupt', self.event))
+        self.enterContext(patch.object(Events, "on_interrupt", self.event))
 
     async def settle(self) -> None:
         for _ in range(5):
@@ -129,11 +150,16 @@ class MicrophoneInterruptionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_short_command_keeps_internal_pause_and_trims_endpoint(self) -> None:
         self.microphone._status = True
-        speech: np.ndarray = np.full((1600, 1), .2, dtype=np.float32)
+        speech: np.ndarray = np.full((1600, 1), 0.2, dtype=np.float32)
         silence: np.ndarray = np.zeros_like(speech)
-        with patch("audio.input.MAX_SILENT_LENGTH", .6), patch.object(
-            Events.on_audio_complete, "emit", new_callable=AsyncMock,
-        ) as submit:
+        with (
+            patch("audio.input.MAX_SILENT_LENGTH", 0.6),
+            patch.object(
+                Events.on_audio_complete,
+                "emit",
+                new_callable=AsyncMock,
+            ) as submit,
+        ):
             frame: np.ndarray
             for frame in [silence, speech, speech, silence, silence, speech, *([silence] * 5)]:
                 self.microphone.sound_buffer_control(frame)
@@ -168,24 +194,29 @@ class VolumeTests(unittest.IsolatedAsyncioTestCase):
         Player.__init__(player)
         queue: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue()
         stream: MagicMock = MagicMock(closed=False, active=False)
-        with patch.object(Queues, 'audio_queue', queue), patch(
-            'audio.output.sf.read', return_value=(np.array([.25, -.25, .75], dtype=np.float32), SAMPLE_RATE),
-        ), patch('audio.output.sd.OutputStream', return_value=stream) as output:
+        with (
+            patch.object(Queues, "audio_queue", queue),
+            patch(
+                "audio.output.sf.read",
+                return_value=(np.array([0.25, -0.25, 0.75], dtype=np.float32), SAMPLE_RATE),
+            ),
+            patch("audio.output.sd.OutputStream", return_value=stream) as output,
+        ):
             worker: asyncio.Task[None] = asyncio.create_task(player.play_audio())
             try:
-                player.receive_audio('reply', b'audio')
+                player.receive_audio("reply", b"audio")
                 await asyncio.wait_for(queue.join(), 1)
-                callback: Any = output.call_args.kwargs['callback']
+                callback: Any = output.call_args.kwargs["callback"]
                 data: np.ndarray = np.empty((1, 1), dtype=np.float32)
                 callback(data, 1, None, None)
-                self.assertEqual(data[0, 0], .25)
+                self.assertEqual(data[0, 0], 0.25)
                 player.volume = 200
                 callback(data, 1, None, None)
-                self.assertEqual(data[0, 0], -.5)
+                self.assertEqual(data[0, 0], -0.5)
                 data = np.empty((2, 1), dtype=np.float32)
                 with self.assertRaises(sd.CallbackStop):
                     callback(data, 2, None, None)
-                np.testing.assert_array_equal(data[:, 0], [1., 0.])
+                np.testing.assert_array_equal(data[:, 0], [1.0, 0.0])
             finally:
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)

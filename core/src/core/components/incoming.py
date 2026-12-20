@@ -1,4 +1,5 @@
 """Inputs that survive mode transitions and wake the dialogue worker."""
+
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -25,6 +26,7 @@ class IncomingMessage:
     media: bool = False
     route: Route | None = None
     policy: Policy | None = None
+    quoted_text: str = ""
 
 
 def submit_incoming(message: IncomingMessage) -> None:

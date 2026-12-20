@@ -1,4 +1,5 @@
 """Whisper warm-up must leave the real audio protocol and decoder settings intact."""
+
 from collections.abc import Iterator
 from io import BytesIO
 import json
@@ -37,18 +38,20 @@ class WhisperWarmTests(unittest.TestCase):
         model: Any = SimpleNamespace(transcribe=transcribe)
         native: Any = SimpleNamespace(WhisperModel=lambda *args, **kwargs: model)
         audio: Any = SimpleNamespace(decode_audio=None)
-        request: bytes = b'{"size":4,"encoded":false}\n' + struct.pack("<f", .1)
+        request: bytes = b'{"size":4,"encoded":false}\n' + struct.pack("<f", 0.1)
         if warm:
             request = b'{"size":0,"encoded":false}\n' + request
         output: BytesIO = BytesIO()
-        with patch.dict(sys.modules, {"faster_whisper": native, "faster_whisper.audio": audio}), \
-                patch.dict(os.environ, SENKO_WHISPER_DEVICE=device, SENKO_WHISPER_LANGUAGE="uk"), \
-                patch.object(sys, "stdin", SimpleNamespace(buffer=BytesIO(request))), \
-                patch.object(sys, "stdout", SimpleNamespace(buffer=output)):
+        with (
+            patch.dict(sys.modules, {"faster_whisper": native, "faster_whisper.audio": audio}),
+            patch.dict(os.environ, SENKO_WHISPER_DEVICE=device, SENKO_WHISPER_LANGUAGE="uk"),
+            patch.object(sys, "stdin", SimpleNamespace(buffer=BytesIO(request))),
+            patch.object(sys, "stdout", SimpleNamespace(buffer=output)),
+        ):
             process_worker.main()
         output.seek(0)
         expected: str
-        for expected in (["", "Привіт"] if warm else ["Привіт"]):
+        for expected in ["", "Привіт"] if warm else ["Привіт"]:
             size: int = struct.unpack("!I", output.read(4))[0]
             self.assertEqual(json.loads(output.read(size)), {"text": expected})
         self.assertEqual(output.read(), b"")

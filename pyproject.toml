@@ -1,6 +1,6 @@
 [project]
 name = "senko-san-desktop-assistant"
-version = "0.6.0"
+version = "0.6.1"
 description = "A voice-driven desktop assistant with persistent memory and Codex task control"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -47,3 +47,6 @@ torch = { index = "pytorch-cpu" }
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true
+
+[tool.ruff]
+line-length = 100

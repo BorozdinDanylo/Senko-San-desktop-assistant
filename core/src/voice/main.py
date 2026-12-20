@@ -1,4 +1,5 @@
 """Standalone Fish Audio demo."""
+
 from dotenv import load_dotenv
 import asyncio
 import os
@@ -16,12 +17,13 @@ async def main() -> None:
     client: AsyncFishAudio = create_client()
     try:
         audio: bytes = await convert(
-            client, "Доброго ранку! Як твої справи? Я вже приготувала сніданок, тож давай потроху прокидайся.",
+            client,
+            "Доброго ранку! Як твої справи? Я вже приготувала сніданок, тож давай потроху прокидайся.",
         )
         play(audio)
     finally:
         await client.close()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     asyncio.run(main())

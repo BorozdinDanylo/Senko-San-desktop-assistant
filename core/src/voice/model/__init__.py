@@ -6,4 +6,3 @@ class AudioDict(TypedDict):
     audio: bytes
     generation: int
     response_id: str
-

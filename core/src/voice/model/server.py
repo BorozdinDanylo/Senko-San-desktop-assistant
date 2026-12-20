@@ -1,4 +1,5 @@
 """Private loopback bridge inside the VoiceStudio network namespace (Python 3.12)."""
+
 import asyncio
 import logging
 import sys
@@ -28,12 +29,18 @@ async def relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
 
 
 async def main() -> None:
-    server: uvicorn.Server = uvicorn.Server(uvicorn.Config(
-        "main:app", host="127.0.0.1", port=18642, access_log=False, proxy_headers=False,
-    ))
+    server: uvicorn.Server = uvicorn.Server(
+        uvicorn.Config(
+            "main:app",
+            host="127.0.0.1",
+            port=18642,
+            access_log=False,
+            proxy_headers=False,
+        )
+    )
     task: asyncio.Task[None] = asyncio.create_task(server.serve())
     while not server.started and not task.done():
-        await asyncio.sleep(.05)
+        await asyncio.sleep(0.05)
     if task.done():
         await task
         return
@@ -46,7 +53,7 @@ async def main() -> None:
     socket: Path = Path(sys.argv[1])
     async with await asyncio.start_unix_server(relay, path=socket):
         while model_manager.model is None and not task.done():
-            await asyncio.sleep(.05)
+            await asyncio.sleep(0.05)
         if not task.done():
             parameter: torch.Tensor = next(model_manager.model.parameters())
             if parameter.device.type != "cuda" or parameter.dtype != torch.float16:

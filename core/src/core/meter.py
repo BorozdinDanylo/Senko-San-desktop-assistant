@@ -1,4 +1,5 @@
 """Local metadata only. Each attempted request gets a row even if usage never arrives."""
+
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -33,6 +34,7 @@ class Trace:
 
 class ResponseId(str):
     """Keep the request route with queued speech without changing the wire ID."""
+
     reply_to: str | None
 
     def __new__(cls, trace: Trace | None) -> ResponseId:
@@ -91,17 +93,22 @@ def mark(stage: str, since: float | None = None) -> None:
         return
     elapsed: float = monotonic() - (trace.start if since is None else since)
     with database() as db:
-        db.execute("INSERT OR IGNORE INTO delays VALUES(?,?,?,?,?,?)",
-                   (today().isoformat(), trace.event, trace.source, trace.phase, stage, elapsed * 1000))
+        db.execute(
+            "INSERT OR IGNORE INTO delays VALUES(?,?,?,?,?,?)",
+            (today().isoformat(), trace.event, trace.source, trace.phase, stage, elapsed * 1000),
+        )
 
 
-def cost(model: str, tokens: int, cached: int, output: int, searches: int,
-         short: int = 0, long: int = 0) -> float:
+def cost(
+    model: str, tokens: int, cached: int, output: int, searches: int, short: int = 0, long: int = 0
+) -> float:
     full: float
     hit: float
     generated: float
     full, hit, generated = RATES[model]
-    return ((tokens - cached + .25 * short + 1.5 * long) * full + cached * hit + output * generated) / 1e6 + searches * .01
+    return (
+        (tokens - cached + 0.25 * short + 1.5 * long) * full + cached * hit + output * generated
+    ) / 1e6 + searches * 0.01
 
 
 def euros(usd: float) -> float:
@@ -120,15 +127,19 @@ def remaining(db: sqlite3.Connection, day: date) -> tuple[float, int]:
     month: str = day.replace(day=1).isoformat()
     prior: float = db.execute(
         "SELECT coalesce(sum(coalesce(eur,risk)),0) FROM calls WHERE day>=? AND day<?",
-        (month, day.isoformat())).fetchone()[0]
+        (month, day.isoformat()),
+    ).fetchone()[0]
     spent: float
     used: int
-    spent, used = db.execute("""
+    spent, used = db.execute(
+        """
         SELECT coalesce(sum(coalesce(eur,risk)),0),
                coalesce(sum(CASE WHEN source='account' THEN coalesce(input+output,held) ELSE 0 END),0)
-        FROM calls WHERE day=?""", (day.isoformat(),)).fetchone()
+        FROM calls WHERE day=?""",
+        (day.isoformat(),),
+    ).fetchone()
     days: int = monthrange(day.year, day.month)[1] - day.day + 1
-    daily: float = max(0., float(os.getenv("SENKO_MONTHLY_EUR", "10")) - prior) / days
+    daily: float = max(0.0, float(os.getenv("SENKO_MONTHLY_EUR", "10")) - prior) / days
     balance: float = daily - spent
     # Even uncached output must fit the remaining shared allocation.
     tokens: int = int(balance * 1e6 / euros(max(RATES["gpt-6-luna"])))
@@ -138,12 +149,15 @@ def remaining(db: sqlite3.Connection, day: date) -> tuple[float, int]:
 def warn(db: sqlite3.Connection, day: date, reason: str) -> None:
     if db.execute("INSERT OR IGNORE INTO notices VALUES(?,?)", (day.isoformat(), reason)).rowcount:
         from core.components.mode import ModeState
+
         notice: str = f"Вичерпано денний бюджет {reason}. Прямі запити доступні."
         logging.getLogger(__name__).warning(notice)
         ModeState.set_work(goal=notice)
 
 
-def allowed(source: str, tokens: int = 1, risk: float = 0., *, db: sqlite3.Connection | None = None) -> bool:
+def allowed(
+    source: str, tokens: int = 1, risk: float = 0.0, *, db: sqlite3.Connection | None = None
+) -> bool:
     if source in {"text", "voice", "bot"}:
         return True
     if db is None:
@@ -162,7 +176,9 @@ def allowed(source: str, tokens: int = 1, risk: float = 0., *, db: sqlite3.Conne
     return True
 
 
-def begin(kind: str, model: str, retry: int = 0, *, inputs: int = 0, outputs: int = 0, searches: int = 0) -> None:
+def begin(
+    kind: str, model: str, retry: int = 0, *, inputs: int = 0, outputs: int = 0, searches: int = 0
+) -> None:
     trace: Trace = current.get() or Trace("background")
     held: int = inputs + outputs
     risk: float = euros(cost(model, inputs, 0, outputs, searches, short=inputs))
@@ -173,43 +189,87 @@ def begin(kind: str, model: str, retry: int = 0, *, inputs: int = 0, outputs: in
             raise BudgetExceeded("Background budget unavailable")
         row: sqlite3.Cursor = db.execute(
             "INSERT INTO calls(day,event,source,kind,round,model,retry,held,risk) VALUES(?,?,?,?,?,?,?,?,?)",
-            (today().isoformat(), trace.event, trace.source, kind, trace.round, model, retry, held, risk))
+            (
+                today().isoformat(),
+                trace.event,
+                trace.source,
+                kind,
+                trace.round,
+                model,
+                retry,
+                held,
+                risk,
+            ),
+        )
         attempt.set(row.lastrowid)
         reservation.set((kind, model, inputs, outputs, searches))
 
 
-reservation: ContextVar[tuple[str, str, int, int, int] | None] = ContextVar("reservation", default=None)
+reservation: ContextVar[tuple[str, str, int, int, int] | None] = ContextVar(
+    "reservation", default=None
+)
 
 
 async def on_request(request: Any) -> None:
     retry: int = int(request.headers.get("x-stainless-retry-count", 0))
     previous: tuple[str, str, int, int, int] | None = reservation.get()
     if retry and previous:
-        begin(previous[0], previous[1], retry, inputs=previous[2], outputs=previous[3], searches=previous[4])
+        begin(
+            previous[0],
+            previous[1],
+            retry,
+            inputs=previous[2],
+            outputs=previous[3],
+            searches=previous[4],
+        )
 
 
 def finish(response: Any) -> None:
     usage: Any = getattr(response, "usage", None)
     if usage is None:
         return
-    cached: int | None = getattr(getattr(usage, "input_tokens_details", None), "cached_tokens", None)
-    reasoning: int | None = getattr(getattr(usage, "output_tokens_details", None), "reasoning_tokens", None)
-    searches: int = sum(getattr(item, "type", "") == "web_search_call" for item in getattr(response, "output", []))
+    cached: int | None = getattr(
+        getattr(usage, "input_tokens_details", None), "cached_tokens", None
+    )
+    reasoning: int | None = getattr(
+        getattr(usage, "output_tokens_details", None), "reasoning_tokens", None
+    )
+    searches: int = sum(
+        getattr(item, "type", "") == "web_search_call" for item in getattr(response, "output", [])
+    )
     with database() as db:
-        model: str = db.execute("SELECT model FROM calls WHERE rowid=?", (attempt.get(),)).fetchone()[0]
+        model: str = db.execute(
+            "SELECT model FROM calls WHERE rowid=?", (attempt.get(),)
+        ).fetchone()[0]
         usd: float | None = None
         if model in RATES and cached is not None:
             details: Any = usage.input_tokens_details
             split: Any = getattr(details, "cache_write_tokens_details", None)
-            long: int = (split.get("ttl_12h_tokens", 0) if isinstance(split, dict)
-                         else getattr(split, "ttl_12h_tokens", 0)) or 0
+            long: int = (
+                split.get("ttl_12h_tokens", 0)
+                if isinstance(split, dict)
+                else getattr(split, "ttl_12h_tokens", 0)
+            ) or 0
             short: int = (getattr(details, "cache_write_tokens", 0) or 0) - long
             db.execute("INSERT OR REPLACE INTO writes VALUES(?,?,?)", (attempt.get(), short, long))
-            usd = cost(model, usage.input_tokens, cached, usage.output_tokens, searches, short, long)
-        db.execute("""UPDATE calls SET input=?,cached=?,output=?,reasoning=?,searches=?,usd=?,eur=?,
+            usd = cost(
+                model, usage.input_tokens, cached, usage.output_tokens, searches, short, long
+            )
+        db.execute(
+            """UPDATE calls SET input=?,cached=?,output=?,reasoning=?,searches=?,usd=?,eur=?,
                    held=0,risk=CASE WHEN ? IS NULL THEN risk ELSE 0 END WHERE rowid=?""",
-                   (usage.input_tokens, cached, usage.output_tokens, reasoning, searches, usd,
-                    euros(usd) if usd is not None else None, usd, attempt.get()))
+            (
+                usage.input_tokens,
+                cached,
+                usage.output_tokens,
+                reasoning,
+                searches,
+                usd,
+                euros(usd) if usd is not None else None,
+                usd,
+                attempt.get(),
+            ),
+        )
         balance: float
         left: int
         balance, left = remaining(db, today())
@@ -226,7 +286,13 @@ def local(kind: str, response: Any) -> None:
     with database() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS local_calls(
             day TEXT,event TEXT,kind TEXT,input INTEGER,output INTEGER)""")
-        db.execute("INSERT INTO local_calls VALUES(?,?,?,?,?)", (
-            today().isoformat(), trace.event if trace else "", kind,
-            getattr(usage, "input_tokens", getattr(usage, "prompt_tokens", None)),
-            getattr(usage, "output_tokens", getattr(usage, "completion_tokens", None))))
+        db.execute(
+            "INSERT INTO local_calls VALUES(?,?,?,?,?)",
+            (
+                today().isoformat(),
+                trace.event if trace else "",
+                kind,
+                getattr(usage, "input_tokens", getattr(usage, "prompt_tokens", None)),
+                getattr(usage, "output_tokens", getattr(usage, "completion_tokens", None)),
+            ),
+        )

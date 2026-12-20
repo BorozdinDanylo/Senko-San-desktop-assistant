@@ -23,7 +23,9 @@ class DeliveryShutdownTests(unittest.IsolatedAsyncioTestCase):
     async def check_receipt_acceptance(self, source: str) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root: Path = Path(directory)
-            config: TelegramConfig = TelegramConfig(bot_token="99:test", owner_id=42, directory=root / "telegram")
+            config: TelegramConfig = TelegramConfig(
+                bot_token="99:test", owner_id=42, directory=root / "telegram"
+            )
             telegram: TelegramService = TelegramService(config)
             self.addAsyncCleanup(telegram.bot.close)
             telegram.bot.close = AsyncMock()
@@ -31,14 +33,18 @@ class DeliveryShutdownTests(unittest.IsolatedAsyncioTestCase):
             if source == "telegram":
                 telegram.inbox.add("bot", "test", {"text": "request"})
                 identifier: int = telegram.inbox.pending()[0][0]
-                message: IncomingMessage = IncomingMessage("request", acknowledge=partial(telegram.inbox.acknowledge, identifier))
+                message: IncomingMessage = IncomingMessage(
+                    "request", acknowledge=partial(telegram.inbox.acknowledge, identifier)
+                )
                 database: Path = config.directory / "inbox.sqlite3"
                 table: str = "inbox"
             else:
                 scheduler.create("request", 1)
                 scheduler.prepare_due(2)
                 identifier = scheduler.db.execute("SELECT id FROM schedule_events").fetchone()[0]
-                message = IncomingMessage("request", acknowledge=partial(scheduler.acknowledge, identifier))
+                message = IncomingMessage(
+                    "request", acknowledge=partial(scheduler.acknowledge, identifier)
+                )
                 database = root / "schedule.db"
                 table = "schedule_events"
 
@@ -103,7 +109,12 @@ class DeliveryShutdownTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertTrue(message.stored)
             with closing(sqlite3.connect(database)) as receipt:
-                self.assertEqual(receipt.execute(f"SELECT accepted FROM {table} WHERE id=?", (identifier,)).fetchone()[0], 1)
+                self.assertEqual(
+                    receipt.execute(
+                        f"SELECT accepted FROM {table} WHERE id=?", (identifier,)
+                    ).fetchone()[0],
+                    1,
+                )
             for connection in (telegram.inbox.db, scheduler.db):
                 with self.assertRaises(sqlite3.ProgrammingError):
                     connection.execute("SELECT 1")
@@ -120,19 +131,28 @@ class DeliveryShutdownTests(unittest.IsolatedAsyncioTestCase):
             scheduler: Scheduler = Scheduler(path)
             scheduler.create("pending", 1)
             scheduler.prepare_due(2)
-            with patch.object(scheduler, "run", new_callable=AsyncMock, side_effect=RuntimeError("failure")), patch("core.scheduler.Scheduler", return_value=scheduler):
+            with (
+                patch.object(
+                    scheduler, "run", new_callable=AsyncMock, side_effect=RuntimeError("failure")
+                ),
+                patch("core.scheduler.Scheduler", return_value=scheduler),
+            ):
                 with self.assertRaisesRegex(RuntimeError, "failure"):
                     await scheduler_worker()
             with self.assertRaises(sqlite3.ProgrammingError):
                 scheduler.db.execute("SELECT 1")
             with closing(sqlite3.connect(path)) as receipt:
-                self.assertEqual(receipt.execute("SELECT accepted FROM schedule_events").fetchone()[0], 0)
+                self.assertEqual(
+                    receipt.execute("SELECT accepted FROM schedule_events").fetchone()[0], 0
+                )
 
     async def test_standalone_telegram_failure_closes_its_database(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             service: TelegramService = TelegramService(TelegramConfig(directory=Path(directory)))
             service.inbox.add("bot", "pending", {"text": "pending"})
-            with patch.object(service, "deliver", new_callable=AsyncMock, side_effect=RuntimeError("failure")):
+            with patch.object(
+                service, "deliver", new_callable=AsyncMock, side_effect=RuntimeError("failure")
+            ):
                 with self.assertRaises(ExceptionGroup):
                     await service.run()
             with self.assertRaises(sqlite3.ProgrammingError):
@@ -144,7 +164,12 @@ class DeliveryShutdownTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             service: TelegramService = TelegramService(TelegramConfig(directory=Path(directory)))
             self.addAsyncCleanup(service.bot.close)
-            with patch.object(service.bot, "close", new_callable=AsyncMock, side_effect=RuntimeError("close failure")):
+            with patch.object(
+                service.bot,
+                "close",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("close failure"),
+            ):
                 with self.assertRaisesRegex(RuntimeError, "close failure"):
                     await service.close()
             with self.assertRaises(sqlite3.ProgrammingError):

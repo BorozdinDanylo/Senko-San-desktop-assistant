@@ -55,11 +55,17 @@ async def sender_desktop(bus: MessageBus) -> str:
     sender: str | None = _sender.get()
     if not sender:
         raise DBusError("org.senko.Error.Unavailable", "Missing D-Bus sender")
-    result: list[Any] = await checked_call(bus, Message(
-        destination="org.freedesktop.DBus", path="/org/freedesktop/DBus",
-        interface="org.freedesktop.DBus", member="GetConnectionUnixUser",
-        signature="s", body=[sender],
-    ))
+    result: list[Any] = await checked_call(
+        bus,
+        Message(
+            destination="org.freedesktop.DBus",
+            path="/org/freedesktop/DBus",
+            interface="org.freedesktop.DBus",
+            member="GetConnectionUnixUser",
+            signature="s",
+            body=[sender],
+        ),
+    )
     # A CLI can exit after submission. Its Desktop owns the stable reply name.
     return desktop_name(result[0])
 
@@ -90,7 +96,10 @@ class SenkoBus(MessageBus):
         # A cancelled service coroutine can finish after daemon EOF. The public
         # service API still attempts its reply; there is no peer left to receive
         # it. Discard only such replies, without touching library internals.
-        if not self.connected and message.message_type in (MessageType.METHOD_RETURN, MessageType.ERROR):
+        if not self.connected and message.message_type in (
+            MessageType.METHOD_RETURN,
+            MessageType.ERROR,
+        ):
             completed: asyncio.Future[None] = asyncio.get_running_loop().create_future()
             completed.set_result(None)
             return completed
@@ -115,12 +124,18 @@ class OperationService(ServiceInterface):
         self.operations: dict[str, asyncio.Task[Any]] = {}
         self.closing: bool = False
 
-    async def perform[T](self, operation: str, deadline_ms: int, work: Callable[[], Awaitable[T]]) -> T:
+    async def perform[T](
+        self, operation: str, deadline_ms: int, work: Callable[[], Awaitable[T]]
+    ) -> T:
         if self.closing:
             raise DBusError("org.senko.Error.Unavailable", "Service is closing")
-        valid_capability: bool = len(operation) == 64 and all(character in "0123456789abcdef" for character in operation)
+        valid_capability: bool = len(operation) == 64 and all(
+            character in "0123456789abcdef" for character in operation
+        )
         if not valid_capability or operation in self.operations:
-            raise DBusError("org.senko.Error.InvalidOperation", "Invalid or duplicate operation capability")
+            raise DBusError(
+                "org.senko.Error.InvalidOperation", "Invalid or duplicate operation capability"
+            )
         if not 0 < deadline_ms <= MAX_OPERATION_MS:
             raise DBusError("org.senko.Error.InvalidArgument", "Invalid operation deadline")
         if len(self.operations) >= 256:
@@ -139,7 +154,7 @@ class OperationService(ServiceInterface):
             self.operations.pop(operation, None)
 
     @method()
-    async def Cancel(self, operation: 's') -> 'b':
+    async def Cancel(self, operation: "s") -> "b":
         task: asyncio.Task[Any] | None = self.operations.get(operation)
         if task is None:
             return False
@@ -169,7 +184,13 @@ def audio_id(operation: str) -> str:
 class BusClient:
     """Supervise public MessageBus instances; never implement another router."""
 
-    def __init__(self, setup: Setup | None = None, cleanup: Cleanup | None = None, *, path: Path | None = None) -> None:
+    def __init__(
+        self,
+        setup: Setup | None = None,
+        cleanup: Cleanup | None = None,
+        *,
+        path: Path | None = None,
+    ) -> None:
         self.path: Path = path or socket_path()
         if not self.path.is_absolute():
             raise ValueError("Senko socket path must be absolute")
@@ -190,7 +211,8 @@ class BusClient:
         delay: float = 0.1
         while not self._stopping:
             bus: MessageBus = SenkoBus(
-                bus_address=f"unix:path={quote(str(self.path), safe='/')}", auth_timeout=3,
+                bus_address=f"unix:path={quote(str(self.path), safe='/')}",
+                auth_timeout=3,
             )
             try:
                 await bus.connect()
@@ -221,7 +243,7 @@ class BusClient:
                     if bus.unique_name is not None:
                         try:
                             await asyncio.wait_for(asyncio.shield(bus.wait_for_disconnect()), 3)
-                        except (OSError, EOFError):
+                        except OSError, EOFError:
                             pass
             if not self._stopping:
                 await asyncio.sleep(delay)
@@ -246,18 +268,30 @@ class BusClient:
 
     async def desktops(self) -> list[str]:
         names: list[Any] = await self.call(
-            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames",
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "ListNames",
         )
         return [name for name in names[0] if name.startswith("org.senko.Desktop.u")]
 
-    async def send_signal(self, destination: str, member: str, signature: str, body: list[Any]) -> None:
+    async def send_signal(
+        self, destination: str, member: str, signature: str, body: list[Any]
+    ) -> None:
         bus: MessageBus | None = self.bus
         if bus is None or not bus.connected:
             raise ConnectionError("Senko bus is not ready")
-        await bus.send(Message(
-            message_type=MessageType.SIGNAL, destination=destination, path=CORE_PATH,
-            interface=CORE_INTERFACE, member=member, signature=signature, body=body,
-        ))
+        await bus.send(
+            Message(
+                message_type=MessageType.SIGNAL,
+                destination=destination,
+                path=CORE_PATH,
+                interface=CORE_INTERFACE,
+                member=member,
+                signature=signature,
+                body=body,
+            )
+        )
 
     async def wait_closed(self) -> None:
         if self._worker is None:
@@ -265,8 +299,15 @@ class BusClient:
         await asyncio.shield(self._worker)
 
     async def call(
-        self, name: str, path: str, interface: str, member: str,
-        signature: str = "", body: list[Any] | None = None, *, timeout: float = 10,
+        self,
+        name: str,
+        path: str,
+        interface: str,
+        member: str,
+        signature: str = "",
+        body: list[Any] | None = None,
+        *,
+        timeout: float = 10,
         cancellable: bool = False,
     ) -> list[Any]:
         bus: MessageBus | None = self.bus
@@ -281,8 +322,12 @@ class BusClient:
         self._calls.add(task)
         operation: str = secrets.token_hex(32)
         if member == "SubmitAudio":
-            logging.getLogger(__name__).info("speech_end event=%s monotonic=%.6f detected=%.6f",
-                                            audio_id(operation), speech_end.get() or monotonic(), monotonic())
+            logging.getLogger(__name__).info(
+                "speech_end event=%s monotonic=%.6f detected=%.6f",
+                audio_id(operation),
+                speech_end.get() or monotonic(),
+                monotonic(),
+            )
         # Capabilities and deadlines belong to the business contract, while
         # dbus-fast continues to allocate and correlate transport serials.
         args: list[Any] = list(body or [])
@@ -292,20 +337,34 @@ class BusClient:
             signature = "su" + signature
         try:
             async with asyncio.timeout(timeout):
-                return await checked_call(bus, Message(
-                    destination=name, path=path, interface=interface, member=member,
-                    signature=signature, body=args,
-                ))
-        except (asyncio.CancelledError, TimeoutError):
+                return await checked_call(
+                    bus,
+                    Message(
+                        destination=name,
+                        path=path,
+                        interface=interface,
+                        member=member,
+                        signature=signature,
+                        body=args,
+                    ),
+                )
+        except asyncio.CancelledError, TimeoutError:
             if cancellable and bus.connected:
                 # Use this connection only: never cancel/replay on a new bus.
                 try:
                     async with asyncio.timeout(2):
-                        await checked_call(bus, Message(
-                            destination=name, path=path, interface=interface,
-                            member="Cancel", signature="s", body=[operation],
-                        ))
-                except (OSError, EOFError, DBusError, TimeoutError):
+                        await checked_call(
+                            bus,
+                            Message(
+                                destination=name,
+                                path=path,
+                                interface=interface,
+                                member="Cancel",
+                                signature="s",
+                                body=[operation],
+                            ),
+                        )
+                except OSError, EOFError, DBusError, TimeoutError:
                     logger.warning("Remote cancellation could not be acknowledged")
             raise
         finally:

@@ -15,6 +15,8 @@ def create_client() -> AsyncFishAudio:
 
 async def convert(client: AsyncFishAudio, text: str) -> bytes:
     return await client.tts.convert(
-        text=text, reference_id=os.getenv("SENKO_SAN_VOICE_ID", ""),
-        model="s2.1-pro-free", format="wav",
+        text=text,
+        reference_id=os.getenv("SENKO_SAN_VOICE_ID", ""),
+        model="s2.1-pro-free",
+        format="wav",
     )

@@ -1,4 +1,5 @@
 """Exercise the local Speaker loop with disposable state and a read-only policy."""
+
 import asyncio
 import json
 import os
@@ -16,12 +17,24 @@ from tools.time import TimeTool
 
 
 async def run(root: Path) -> None:
-    with patch.dict(os.environ, SENKO_LOCAL_TOOLS="read", SENKO_MEMORY_ROOT=str(root),
-                    SENKO_USAGE_DB=str(root / "usage.db"), SENKO_TEXT_ROOT=str(root),
-                    SENKO_HYBRID="1", OPENAI_API_KEY="disabled"), patch.multiple(
-        types, HISTORY_DB_PATH=root / "history.db", MAIN_MEMORIES_PATH=root / "absent",
-        NOTES_TO_NEXT_START_PATH=root / "absent",
-    ), patch.object(meter, "begin", side_effect=AssertionError("paid request")):
+    with (
+        patch.dict(
+            os.environ,
+            SENKO_LOCAL_TOOLS="read",
+            SENKO_MEMORY_ROOT=str(root),
+            SENKO_USAGE_DB=str(root / "usage.db"),
+            SENKO_TEXT_ROOT=str(root),
+            SENKO_HYBRID="1",
+            OPENAI_API_KEY="disabled",
+        ),
+        patch.multiple(
+            types,
+            HISTORY_DB_PATH=root / "history.db",
+            MAIN_MEMORIES_PATH=root / "absent",
+            NOTES_TO_NEXT_START_PATH=root / "absent",
+        ),
+        patch.object(meter, "begin", side_effect=AssertionError("paid request")),
+    ):
         (root / "test.txt").write_text("apple\npear\n")
         speaker: Speaker = Speaker()
         assert speaker.qwen
@@ -31,8 +44,10 @@ async def run(root: Path) -> None:
         try:
             prompt: str
             tool: str
-            for prompt, tool in (("Котра зараз година в Берліні?", "time_now"),
-                                 (f"Прочитай перший рядок файлу {root}/test.txt.", "filesystem_read_lines")):
+            for prompt, tool in (
+                ("Котра зараз година в Берліні?", "time_now"),
+                (f"Прочитай перший рядок файлу {root}/test.txt.", "filesystem_read_lines"),
+            ):
                 trace: meter.Trace = meter.Trace("text")
                 meter.activate(trace)
                 await speaker.accept_input(prompt)
@@ -50,9 +65,16 @@ async def run(root: Path) -> None:
                 print([(i.get("name"), i.get("content", i.get("output"))) for i in items])
                 if tool != "time_now":
                     assert any(i.get("name") == tool for i in items)
-                    outputs: list[str] = [i["output"] for i in items if i.get("type") == "function_call_output"]
-                    assert outputs and json.loads(json.loads(outputs[0])["result"])["text"] == "apple\n", items
-                    assert "apple" in items[-1]["content"] and "pear" not in items[-1]["content"], items
+                    outputs: list[str] = [
+                        i["output"] for i in items if i.get("type") == "function_call_output"
+                    ]
+                    assert (
+                        outputs
+                        and json.loads(json.loads(outputs[0])["result"])["text"] == "apple\n"
+                    ), items
+                    assert "apple" in items[-1]["content"] and "pear" not in items[-1]["content"], (
+                        items
+                    )
                 assert items[-1].get("role") == "assistant"
                 assert "<think>" not in str(items)
         finally:

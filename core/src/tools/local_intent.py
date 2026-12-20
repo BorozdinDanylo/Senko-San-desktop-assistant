@@ -1,4 +1,5 @@
 """Recognize narrow, explicit owner requests and check local results independently of model prose."""
+
 from datetime import datetime, timedelta
 import json
 import re
@@ -11,7 +12,12 @@ from senko.phrases import spoken_number
 
 _PREFIX: re.Pattern[str] = re.compile(r"^(?:(?:сен[ь]?ко|сенка)[, ]+)?(?:будь ласка[, ]+)?")
 _OPERATORS: dict[str, str] = {
-    "помножити на": "*", "поділити на": "/", "плюс": "+", "мінус": "-", "×": "*", "÷": "/",
+    "помножити на": "*",
+    "поділити на": "/",
+    "плюс": "+",
+    "мінус": "-",
+    "×": "*",
+    "÷": "/",
 }
 _NUMBER: str = r"-?\d+(?:[.,]\d+)?"
 _EXPRESSION: re.Pattern[str] = re.compile(
@@ -19,9 +25,18 @@ _EXPRESSION: re.Pattern[str] = re.compile(
     rf"([+*/×÷-]|помножити на|поділити на|плюс|мінус)\s*({_NUMBER})[?!.]*"
 )
 _WRITES: tuple[tuple[str, str], ...] = (
-    ("time_create_timer", r"(?:постав|встанови|запусти|увімкни|створи) таймер\b(?: на\b)?|нагадай (?:мені )?через\b"),
-    ("time_create_alarm", r"(?:постав|встанови|створи) будильник\b(?: на\b)?|нагадай (?:мені )?(?:на )?(?:завтра|сьогодні)\b"),
-    ("todo_create", r"(?:додай|запиши|створи|постав) (?:мені )?(?:(?:у|в|до) спис(?:ок|ку) )?(?:завдання|завдань|задачу|справ)\b"),
+    (
+        "time_create_timer",
+        r"(?:постав|встанови|запусти|увімкни|створи) таймер\b(?: на\b)?|нагадай (?:мені )?через\b",
+    ),
+    (
+        "time_create_alarm",
+        r"(?:постав|встанови|створи) будильник\b(?: на\b)?|нагадай (?:мені )?(?:на )?(?:завтра|сьогодні)\b",
+    ),
+    (
+        "todo_create",
+        r"(?:додай|запиши|створи|постав) (?:мені )?(?:(?:у|в|до) спис(?:ок|ку) )?(?:завдання|завдань|задачу|справ)\b",
+    ),
     ("memory_create", r"запам[’'ʼ]?ятай\b"),
 )
 UNCONFIRMED: str = "Не отримала підтвердження дії. Перед повтором варто перевірити результат."
@@ -56,11 +71,15 @@ def missing_details(text: str) -> bool:
     for name, pattern in _WRITES:
         match: re.Match[str] | None = re.match(pattern, body)
         if match:
-            details: str = body[match.end():].strip(" ,.!?:…")
-            if any(requested_write(part) for part in re.split(r"(?:[.!;]| (?:і|та|потім))\s+", details)[1:]):
+            details: str = body[match.end() :].strip(" ,.!?:…")
+            if any(
+                requested_write(part)
+                for part in re.split(r"(?:[.!;]| (?:і|та|потім))\s+", details)[1:]
+            ):
                 return True
             if name == "time_create_alarm" and not re.search(
-                r"\b(?:об? \w+|\d{1,2}:\d{2}|опівдні|опівночі|пів (?:на|після) \w+|\w+ (?:ранку|вечора|дня|ночі))\b", details,
+                r"\b(?:об? \w+|\d{1,2}:\d{2}|опівдні|опівночі|пів (?:на|після) \w+|\w+ (?:ранку|вечора|дня|ночі))\b",
+                details,
             ):
                 return True
             return details in {"", "це", "те", "ось це", "той", "той там", "щось", "будь ласка"}
@@ -69,30 +88,57 @@ def missing_details(text: str) -> bool:
 
 def calendar_hint(now: datetime) -> str:
     tomorrow: str = (now.date() + timedelta(days=1)).isoformat()
-    return (f"\nLocal time {now.isoformat(timespec='minutes')}. Tomorrow {tomorrow}. "
-            "Use local ISO time and zone=null unless the owner requested another timezone.")
+    return (
+        f"\nLocal time {now.isoformat(timespec='minutes')}. Tomorrow {tomorrow}. "
+        "Use local ISO time and zone=null unless the owner requested another timezone."
+    )
 
 
 _DURATIONS: dict[str, int] = {spoken_number(str(i)): i for i in range(1, 61)}
 _DURATIONS.update({"одну": 1, "одна": 1, "дві": 2})
 _HOURS: tuple[str, ...] = (
-    "нульовій", "першій", "другій", "третій", "четвертій", "п’ятій", "шостій",
-    "сьомій", "восьмій", "дев’ятій", "десятій", "одинадцятій", "дванадцятій",
+    "нульовій",
+    "першій",
+    "другій",
+    "третій",
+    "четвертій",
+    "п’ятій",
+    "шостій",
+    "сьомій",
+    "восьмій",
+    "дев’ятій",
+    "десятій",
+    "одинадцятій",
+    "дванадцятій",
 )
 _ALARM_HOURS: tuple[str, ...] = (
-    "нульову", "першу", "другу", "третю", "четверту", "п’яту", "шосту",
-    "сьому", "восьму", "дев’яту", "десяту", "одинадцяту", "дванадцяту",
+    "нульову",
+    "першу",
+    "другу",
+    "третю",
+    "четверту",
+    "п’яту",
+    "шосту",
+    "сьому",
+    "восьму",
+    "дев’яту",
+    "десяту",
+    "одинадцяту",
+    "дванадцяту",
 )
 
 
 def _timer_seconds(body: str) -> int | None:
     match: re.Match[str] | None = re.search(
-        r"(?:таймер на|через) ([\w’]+(?: [\w’]+)?) (секунд|хвилин|годин)[ауи]?\b", body,
+        r"(?:таймер на|через) ([\w’]+(?: [\w’]+)?) (секунд|хвилин|годин)[ауи]?\b",
+        body,
     )
-    if not match or re.search(r"секунд|хвилин|годин|половин", body[match.end():]):
+    if not match or re.search(r"секунд|хвилин|годин|половин", body[match.end() :]):
         return None
     count: int | None = int(match[1]) if match[1].isdecimal() else _DURATIONS.get(match[1])
-    return count * {"секунд": 1, "хвилин": 60, "годин": 3600}[match[2]] if count is not None else None
+    return (
+        count * {"секунд": 1, "хвилин": 60, "годин": 3600}[match[2]] if count is not None else None
+    )
 
 
 def _wall_clock(body: str) -> tuple[int, int] | None:
@@ -100,10 +146,14 @@ def _wall_clock(body: str) -> tuple[int, int] | None:
         return 12, 0
     if "опівночі" in body:
         return 0, 0
-    numeric: re.Match[str] | None = re.search(r"\b(?:об?|на|завтра|сьогодні) (\d{1,2}):(\d{2})\b", body)
+    numeric: re.Match[str] | None = re.search(
+        r"\b(?:об?|на|завтра|сьогодні) (\d{1,2}):(\d{2})\b", body
+    )
     if numeric:
         return int(numeric[1]), int(numeric[2])
-    spoken: re.Match[str] | None = re.search(r"\b(?:об?|на) ([\w’]+) (ранку|дня|вечора|ночі)\b", body)
+    spoken: re.Match[str] | None = re.search(
+        r"\b(?:об?|на) ([\w’]+) (ранку|дня|вечора|ночі)\b", body
+    )
     if not spoken:
         return None
     hour: int
@@ -124,7 +174,8 @@ def check_schedule(text: str, name: str, args: dict[str, Any], now: datetime) ->
     """Do not silently turn a one-off request into a repeated or expired event."""
     body: str = request_body(text).replace("'", "’").replace("ʼ", "’")
     if (args.get("repeat") or args.get("repeat_seconds") is not None) and not re.search(
-        r"щодн|щоде|кожн|щотиж|повтор|щогод|щохвил|щопонед|щовівтор|щосеред|щочетвер|щоп[’ʼ]?ятниц|щосубот|щонеділ", body,
+        r"щодн|щоде|кожн|щотиж|повтор|щогод|щохвил|щопонед|щовівтор|щосеред|щочетвер|щоп[’ʼ]?ятниц|щосубот|щонеділ",
+        body,
     ):
         raise ValueError("No requested recurrence")
     if name == "time_create_timer":
@@ -143,8 +194,13 @@ def check_schedule(text: str, name: str, args: dict[str, Any], now: datetime) ->
     elif re.search(r"\butc\b", body):
         if zone not in {"UTC", "Etc/UTC"}:
             raise ValueError("Expected UTC")
-    elif zone != owner_zone and zone.casefold() not in body and not re.search(
-        r"за \w+ часом|часов\w* пояс|за часом \w+", body,
+    elif (
+        zone != owner_zone
+        and zone.casefold() not in body
+        and not re.search(
+            r"за \w+ часом|часов\w* пояс|за часом \w+",
+            body,
+        )
     ):
         raise ValueError("Unexpected timezone")
     at: datetime = datetime.fromisoformat(args["at"])
@@ -159,7 +215,9 @@ def check_schedule(text: str, name: str, args: dict[str, Any], now: datetime) ->
         raise ValueError("Alarm time differs from the requested time")
     day: re.Match[str] | None = re.search(r"\b(сьогодні|завтра)\b", body)
     if day:
-        expected: datetime = now.astimezone(ZoneInfo(zone)) + timedelta(days=int(day[1] == "завтра"))
+        expected: datetime = now.astimezone(ZoneInfo(zone)) + timedelta(
+            days=int(day[1] == "завтра")
+        )
         if wall.date() != expected.date():
             raise ValueError("Alarm day differs from the requested day")
 
@@ -177,7 +235,11 @@ def confirmed_action(name: str, output: str) -> str:
     if name == "todo_create":
         if details.get("duplicate"):
             return "Таке завдання вже є у списку."
-        return "Додала завдання до списку." if details.get("id") and details.get("task") else UNCONFIRMED
+        return (
+            "Додала завдання до списку."
+            if details.get("id") and details.get("task")
+            else UNCONFIRMED
+        )
     if not details.get("schedule_id"):
         return UNCONFIRMED
     return "Таймер запущено." if name == "time_create_timer" else "Нагадування встановлено."
